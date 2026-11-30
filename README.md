@@ -16,7 +16,8 @@ OpenAI-compatible istemcilerle çalışır.
 > taşınıyor; hedef site yalnız **Agent** trafiğine kalıyor. 21 web taramasıyla
 > doğrulanmış provider envanteri, kota matematiği, 2. hesap stratejisi ve faz
 > planı: **[`docs/FREE_FLEET_ARASTIRMA_2026_11_30.md`](docs/FREE_FLEET_ARASTIRMA_2026_11_30.md)**.
-> **Faz 1 iskeleti hazırdır:** Groq + NVIDIA + Cloudflare sıralı failover eklendi.
+> **Ücretsiz filo hazırdır:** Groq + NVIDIA + Cloudflare + Gemini için ikişer yuva,
+> round-robin başlangıç, cooldown ve çıktı-öncesi failover etkinleştirildi.
 > Hedef-site fallback tamamen kapalıdır; normal API, Telegram, `/v1/ask`, otopilot
 > Max ve keepalive filoya gider. Render Blueprint artık ana hedef `UPSTREAM_CURL`
 > veya reCAPTCHA ayarı istemez; yalnız Agent akışı ayrı kalır. Kurulum:

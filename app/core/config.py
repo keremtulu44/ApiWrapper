@@ -68,9 +68,11 @@ class Settings(BaseSettings):
             "groq-1",
             "nvidia-1",
             "cloudflare-1",
+            "gemini-1",
             "groq-2",
             "nvidia-2",
             "cloudflare-2",
+            "gemini-2",
         ]
     )
     fleet_timeout_seconds: float = 300.0
@@ -96,6 +98,11 @@ class Settings(BaseSettings):
         "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
     )
     cloudflare_model: str = ""
+
+    gemini_api_key: str = ""
+    gemini_api_key_2: str = ""
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    gemini_model: str = ""
 
     # -------------------------------------------------------------- upstream
     #: Tarayıcıdan kopyalanan tam cURL. Render gibi ortamlarda secret olarak

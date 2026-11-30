@@ -1,4 +1,4 @@
-"""Groq, NVIDIA ve Cloudflare için OpenAI-uyumlu sağlayıcı adaptörü."""
+"""Groq, NVIDIA, Cloudflare ve Gemini için OpenAI-uyumlu adaptör."""
 
 from __future__ import annotations
 

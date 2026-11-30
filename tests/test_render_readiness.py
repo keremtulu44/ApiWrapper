@@ -128,7 +128,8 @@ def test_render_blueprint_is_single_instance_free_plan_and_secret_free():
     assert env["TARGET_AGENT_ONLY"]["value"] == "true"
     assert env["FLEET_ENABLED"]["value"] == "true"
     assert env["PROVIDER_ORDER"]["value"] == (
-        "groq-1,nvidia-1,cloudflare-1,groq-2,nvidia-2,cloudflare-2"
+        "groq-1,nvidia-1,cloudflare-1,gemini-1,"
+        "groq-2,nvidia-2,cloudflare-2,gemini-2"
     )
     for key in (
         "GROQ_API_KEY",
@@ -142,6 +143,9 @@ def test_render_blueprint_is_single_instance_free_plan_and_secret_free():
         "CLOUDFLARE_API_KEY_2",
         "CLOUDFLARE_ACCOUNT_ID_2",
         "CLOUDFLARE_MODEL",
+        "GEMINI_API_KEY",
+        "GEMINI_API_KEY_2",
+        "GEMINI_MODEL",
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_ALLOWED_CHAT_IDS",
         "TELEGRAM_ALERT_CHAT_ID",

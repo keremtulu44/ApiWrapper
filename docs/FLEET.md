@@ -9,13 +9,13 @@ filosuna gider. Hedef web-site fallback'i yoktur. Agent, ayrı
 Varsayılan sıra:
 
 ```env
-PROVIDER_ORDER=groq-1,nvidia-1,cloudflare-1,groq-2,nvidia-2,cloudflare-2
+PROVIDER_ORDER=groq-1,nvidia-1,cloudflare-1,gemini-1,groq-2,nvidia-2,cloudflare-2,gemini-2
 ```
 
 Her yuva ayrı hesap/API anahtarıdır. İstek başlangıcı yuvalar arasında round-robin
 döner. `401/403` 300 saniye, diğer geçici hata en az 30 saniye; `429` varsa
 `Retry-After` kadar cooldown uygular. Failover yalnız istemciye ilk görünür metin
-gitmeden yapılır; kısmi iki yanıt asla birleştirilmez. Altı yuva da beklemedeyse
+gitmeden yapılır; kısmi iki yanıt asla birleştirilmez. Sekiz yuva da beklemedeyse
 503 ve en erken tekrar süresi döner.
 
 `FLEET_RPM_PER_SLOT=20`, sağlayıcıların modele ve hesap türüne göre değişen canlı
@@ -41,10 +41,15 @@ CLOUDFLARE_ACCOUNT_ID=...
 CLOUDFLARE_API_KEY_2=...
 CLOUDFLARE_ACCOUNT_ID_2=...
 CLOUDFLARE_MODEL=...
+GEMINI_API_KEY=...
+GEMINI_API_KEY_2=...
+GEMINI_MODEL=...
 ```
 
 Anahtar veya model boşsa ilgili yuva kurulmaz. Cloudflare'da key ve Account ID
-aynı hesaba ait olmalıdır. Hiç yuva yoksa readiness ve istek 503 verir; hedefe
+aynı hesaba ait olmalıdır. Gemini kotası API key'den çok Google Cloud projesi ve
+model bazında uygulanabildiğinden ikinci key bağımsız projeye ait değilse ek kota
+sağlamayabilir. Hiç yuva yoksa readiness ve istek 503 verir; hedefe
 düşmez.
 
 ## Hata matrisi

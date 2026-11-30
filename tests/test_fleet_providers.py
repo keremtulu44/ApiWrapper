@@ -243,12 +243,13 @@ def test_normal_chat_cannot_fall_back_to_target_when_fleet_is_empty() -> None:
     assert response.json()["error"]["code"] == "upstream_unavailable"
 
 
-def test_admin_provider_status_lists_all_six_slots() -> None:
+def test_admin_provider_status_lists_all_eight_slots() -> None:
     app = create_app(
         make_settings(
             fleet_enabled=True,
             provider_order=(
-                "groq-1,nvidia-1,cloudflare-1,groq-2,nvidia-2,cloudflare-2"
+                "groq-1,nvidia-1,cloudflare-1,gemini-1,"
+                "groq-2,nvidia-2,cloudflare-2,gemini-2"
             ),
             groq_api_key="g1",
             groq_api_key_2="g2",
@@ -261,6 +262,9 @@ def test_admin_provider_status_lists_all_six_slots() -> None:
             cloudflare_api_key_2="c2",
             cloudflare_account_id_2="a2",
             cloudflare_model="@cf/model",
+            gemini_api_key="m1",
+            gemini_api_key_2="m2",
+            gemini_model="gemini-model",
         )
     )
     with TestClient(app) as client:
@@ -274,11 +278,33 @@ def test_admin_provider_status_lists_all_six_slots() -> None:
         "groq-1",
         "nvidia-1",
         "cloudflare-1",
+        "gemini-1",
         "groq-2",
         "nvidia-2",
         "cloudflare-2",
+        "gemini-2",
     ]
     assert all(item["configured"] for item in providers)
+
+
+def test_gemini_builds_two_independent_slots() -> None:
+    settings = Settings(
+        _env_file=None,
+        fleet_enabled=True,
+        provider_order="gemini-1,gemini-2",
+        gemini_api_key="key-one",
+        gemini_api_key_2="key-two",
+        gemini_model="gemini-model",
+    )
+    router = build_fleet_router(settings)
+    assert router is not None
+    assert [provider.name for provider in router.providers] == ["gemini-1", "gemini-2"]
+    assert all(
+        provider.base_url
+        == "https://generativelanguage.googleapis.com/v1beta/openai"
+        for provider in router.providers
+        if isinstance(provider, OpenAICompatProvider)
+    )
 
 
 def test_cloudflare_requires_account_id() -> None:

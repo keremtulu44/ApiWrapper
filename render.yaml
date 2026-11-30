@@ -27,7 +27,7 @@ services:
       - key: FLEET_ENABLED
         value: "true"
       - key: PROVIDER_ORDER
-        value: groq-1,nvidia-1,cloudflare-1,groq-2,nvidia-2,cloudflare-2
+        value: groq-1,nvidia-1,cloudflare-1,gemini-1,groq-2,nvidia-2,cloudflare-2,gemini-2
       - key: FLEET_RPM_PER_SLOT
         value: "20"
       - key: REQUEST_QUEUE_ENABLED
@@ -48,6 +48,8 @@ services:
         sync: false
       - key: CLOUDFLARE_ACCOUNT_ID
         sync: false
+      - key: GEMINI_API_KEY
+        sync: false
       # 2. hesaplar
       - key: GROQ_API_KEY_2
         sync: false
@@ -57,12 +59,16 @@ services:
         sync: false
       - key: CLOUDFLARE_ACCOUNT_ID_2
         sync: false
+      - key: GEMINI_API_KEY_2
+        sync: false
       # İki hesap aynı doğrulanmış model kimliğini kullanır.
       - key: GROQ_MODEL
         sync: false
       - key: NVIDIA_MODEL
         sync: false
       - key: CLOUDFLARE_MODEL
+        sync: false
+      - key: GEMINI_MODEL
         sync: false
 
       # Gömülü Telegram botu ve arıza bildirim hedefi.

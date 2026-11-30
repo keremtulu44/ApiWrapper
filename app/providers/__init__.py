@@ -13,7 +13,7 @@ def _cloudflare_url(settings: Settings, account_id: str) -> str:
 
 
 def build_fleet_router(settings: Settings) -> FleetRouter | None:
-    """Ortam ayarlarından çekirdek-3 sağlayıcının iki hesap yuvasını kur."""
+    """Ortam ayarlarından dört sağlayıcının ikişer hesap yuvasını kur."""
     if not settings.fleet_enabled:
         return None
 
@@ -59,6 +59,20 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             base_url=_cloudflare_url(settings, settings.cloudflare_account_id_2),
             api_key=settings.cloudflare_api_key_2,
             model=settings.cloudflare_model,
+            timeout=timeout,
+        ),
+        OpenAICompatProvider(
+            name="gemini-1",
+            base_url=settings.gemini_base_url,
+            api_key=settings.gemini_api_key,
+            model=settings.gemini_model,
+            timeout=timeout,
+        ),
+        OpenAICompatProvider(
+            name="gemini-2",
+            base_url=settings.gemini_base_url,
+            api_key=settings.gemini_api_key_2,
+            model=settings.gemini_model,
             timeout=timeout,
         ),
     ]

@@ -46,9 +46,23 @@ görünen modeli env'e yazar ve `scripts/verify_fleet.py` ile sınar.
 - Env: `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_MODEL`;
   ikinci hesap için `_2` key ve account ID.
 
+## Google Gemini Developer API
+
+- API key oluşturma: https://aistudio.google.com/app/apikey
+- OpenAI uyumluluk belgesi:
+  https://ai.google.dev/gemini-api/docs/openai
+- OpenAI uyumlu base: `https://generativelanguage.googleapis.com/v1beta/openai`.
+- Ücretsiz katmandaki model erişimi ve RPM/TPM/RPD sınırları model ve Google
+  Cloud projesine göre değişebilir; AI Studio'daki aktif proje limitleri esas
+  alınır. Aynı projede oluşturulan iki API key bağımsız kota sayılmaz.
+- Env: `GEMINI_API_KEY`, `GEMINI_MODEL`; ikinci bağımsız hesap/proje için
+  `GEMINI_API_KEY_2`.
+- Ücretsiz katmanın veri kullanımı şartları, hassas veri gönderilmeden önce Google
+  AI Studio koşullarından ayrıca değerlendirilmelidir.
+
 ## Kod kararları
 
-- Her sağlayıcıdan iki ayrı hesapla altı bağımsız yuva.
+- Dört sağlayıcının her birinden iki hesap/proje anahtarıyla sekiz bağımsız yuva.
 - Provider panel limitleri eşit veya sabit varsayılmadı; varsayılan yerel sınır
   yuva başına 20 RPM'dir (`FLEET_RPM_PER_SLOT`). Bu, kesin sağlayıcı kotası
   iddiası değil güvenlik payıdır.

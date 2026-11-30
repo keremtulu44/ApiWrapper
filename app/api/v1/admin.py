@@ -273,6 +273,8 @@ async def provider_status(request: Request) -> dict[str, Any]:
             and settings.cloudflare_account_id_2
             and settings.cloudflare_model
         ),
+        "gemini-1": bool(settings.gemini_api_key and settings.gemini_model),
+        "gemini-2": bool(settings.gemini_api_key_2 and settings.gemini_model),
     }
     providers: list[dict[str, Any]] = []
     for name in settings.provider_order:
@@ -334,6 +336,8 @@ async def effective_config(request: Request) -> dict[str, Any]:
                         and settings.cloudflare_model
                     )
                 ),
+                "gemini": int(bool(settings.gemini_api_key and settings.gemini_model))
+                + int(bool(settings.gemini_api_key_2 and settings.gemini_model)),
             },
         },
         "quota": {

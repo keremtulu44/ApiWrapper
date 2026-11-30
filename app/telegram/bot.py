@@ -40,7 +40,7 @@ _HELP = (
     "ApiWrapper botu aktif.\n"
     "Normal metin gönderin; /v1/chat/completions üzerinden tek turluk yanıt üretilir.\n\n"
     "🌐 Ücretsiz Sağlayıcı Filosu:\n"
-    "• /saglayicilar — Groq/NVIDIA/Cloudflare sağlık, sayaç ve cooldown durumu\n"
+    "• /saglayicilar — Groq/NVIDIA/Cloudflare/Gemini sağlık, sayaç ve cooldown durumu\n"
     "• Normal mesajlar ve otopilot Max filoya gider; hedef-site fallback yoktur.\n\n"
     "🤖 Otopilot (Model A — Agent Mode Proje):\n"
     "• /agent_curl (veya /curl) — Agent Mode '/input' cURL'ünü yapıştır (+ /bitir)\n"

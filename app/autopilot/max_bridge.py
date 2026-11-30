@@ -9,7 +9,7 @@ sağlar; `max` tarafında kesinlikle konuşma geçmişi (`conversation_id`) tutu
 2. ``InProcessMaxBridge``: Aynı süreçteki ücretsiz filoyu doğrudan çağırır.
 
 Eski ``MAX_CURL``/hedef-site köprüsü kaldırılmıştır; otopilot Max tarafı daima
-Groq/NVIDIA/Cloudflare filosunu kullanır.
+Groq/NVIDIA/Cloudflare/Gemini filosunu kullanır.
 """
 
 from __future__ import annotations
