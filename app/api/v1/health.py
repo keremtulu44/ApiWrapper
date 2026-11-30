@@ -67,13 +67,25 @@ def _deployment_issues(
     target_disabled = settings.target_agent_only
     if target_disabled:
         configured_fleet = bool(
-            (settings.groq_api_key.strip() and settings.groq_model.strip())
-            or (settings.nvidia_api_key.strip() and settings.nvidia_model.strip())
-            or (
-                settings.cloudflare_api_key.strip()
-                and settings.cloudflare_account_id.strip()
-                and settings.cloudflare_model.strip()
+            (
+                (settings.groq_api_key.strip() or settings.groq_api_key_2.strip())
+                and settings.groq_model.strip()
             )
+            or (
+                (settings.nvidia_api_key.strip() or settings.nvidia_api_key_2.strip())
+                and settings.nvidia_model.strip()
+            )
+            or (
+                (
+                    settings.cloudflare_api_key.strip()
+                    and settings.cloudflare_account_id.strip()
+                )
+                or (
+                    settings.cloudflare_api_key_2.strip()
+                    and settings.cloudflare_account_id_2.strip()
+                )
+            )
+            and settings.cloudflare_model.strip()
         )
         if not settings.fleet_enabled:
             issues.append("fleet_disabled")

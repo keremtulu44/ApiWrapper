@@ -164,6 +164,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.registry = registry
     app.state.accounts = accounts
     app.state.lanes = lanes
+    app.state.fleet = fleet
     #: Hesap rotasyon motoru (kapalıysa `None`): `/v1/admin/accounts` ve
     #: Telegram `/hesaplar` buradan "hangi kural işliyor" bilgisini okur.
     app.state.rotation = lanes.rotation
@@ -260,6 +261,46 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("application_stopped")
 
 
+def _disable_target_runtime(settings: Settings) -> Settings:
+    """Agent-yalnız düzende eski hedef-site env'lerinin yeniden canlanmasını engelle.
+
+    Render eski secret'ları Blueprint'ten silse bile servis ortamında bırakabilir.
+    Bu temizlik cURL/cookie/captcha/keepalive/rotasyon yolunu çalışma zamanında
+    etkisizleştirir. Agent Mode kendi `/agent_curl` oturumunu kullanır; bu alanlara
+    bağlı değildir. Filo sırası korunur ama hedefe özgü 15-30 sn gönderme aralığı
+    ücretsiz API çağrılarına uygulanmaz.
+    """
+    if not settings.target_agent_only:
+        return settings
+    updates: dict[str, object] = {
+        "upstream_curl": "",
+        "upstream_curl_2": "",
+        "upstream_curl_3": "",
+        "upstream_curl_4": "",
+        "upstream_cookie": "",
+        "upstream_cookie_2": "",
+        "upstream_cookie_3": "",
+        "upstream_cookie_4": "",
+        "upstream_access_token": "",
+        "upstream_access_token_2": "",
+        "upstream_access_token_3": "",
+        "upstream_access_token_4": "",
+        "recaptcha_provider": "noop",
+        "recaptcha_static_token": "",
+        "recaptcha_static_token_2": "",
+        "recaptcha_static_token_3": "",
+        "recaptcha_static_token_4": "",
+        "upstream_keepalive_interval_seconds": 0.0,
+        "upstream_login_enabled": False,
+        "account_rotation_enabled": False,
+        "account_slot_roles": "",
+        "request_queue_enabled": False,
+        "request_gap_min_seconds": 0.0,
+        "request_gap_max_seconds": 0.0,
+    }
+    return settings.model_copy(update=updates)
+
+
 def _prenormalize_startup_curls(settings: Settings) -> Settings:
     """Render ortam değişkenine mobilden yapıştırılan `$'...'` cURL'lerini normalize eder."""
     updates: dict[str, object] = {}
@@ -276,6 +317,7 @@ def _prenormalize_startup_curls(settings: Settings) -> Settings:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Uygulamayı oluşturur (testler kendi Settings'ini geçebilir)."""
     settings = settings or get_settings()
+    settings = _disable_target_runtime(settings)
     settings = _prenormalize_startup_curls(settings)
     settings, upstream_curl_model_id = apply_upstream_curl(settings)
     configure_logging(settings.log_level, settings.log_json)

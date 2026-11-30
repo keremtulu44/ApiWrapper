@@ -17,7 +17,6 @@ from typing import Any, Literal
 
 from app.autopilot.agent_client import AgentSessionClient
 from app.autopilot.max_bridge import (
-    DirectCurlMaxBridge,
     ExternalHttpMaxBridge,
     InProcessMaxBridge,
     MaxBridge,
@@ -217,12 +216,11 @@ class AutopilotManager:
         gap_min_seconds: float = TURN_GAP_MIN_SECONDS,
         gap_max_seconds: float = TURN_GAP_MAX_SECONDS,
         agent_turn_timeout: float | None = None,
-        max_mode: Literal["in_process", "external_http", "direct_curl"] = "in_process",
+        max_mode: Literal["in_process", "external_http"] = "in_process",
         in_process_service: CompletionService | None = None,
         external_max_url: str = "",
         external_max_api_key: str = "",
         external_endpoint_mode: Literal["chat", "ask"] = "chat",
-        direct_max_curl: str = "",
         alerter: TelegramAlerter | None = None,
         allow_same_account_agent_max: bool = False,
     ) -> AutopilotRunState:
@@ -245,8 +243,6 @@ class AutopilotManager:
                 external_max_api_key,
                 endpoint_mode=external_endpoint_mode,
             )
-        elif max_mode == "direct_curl":
-            bridge = DirectCurlMaxBridge(direct_max_curl)
         else:
             if in_process_service is None:
                 raise ValueError("Süreç içi CompletionService hazır değil.")

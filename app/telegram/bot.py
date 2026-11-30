@@ -39,13 +39,9 @@ logger = get_logger(__name__)
 _HELP = (
     "ApiWrapper botu aktif.\n"
     "Normal metin gönderin; /v1/chat/completions üzerinden tek turluk yanıt üretilir.\n\n"
-    "🔑 Canlı Hesap & cURL Yönetimi (Deploy Gerekmez):\n"
-    "• /upstream_curl — 1. ana Max hesabının cURL'ünü canlı güncelle (+ /bitir)\n"
-    "• /upstream_curl2 — Gündüz 2. Max hesabını canlı ekle/güncelle (+ /bitir)\n"
-    "• /upstream_curl2 kapat — 2. Max hesabının bağlantısını ve keepalive'ını kökten kes\n"
-    "• /hesaplar — Açık Max yuvalarını, rollerini ve bağlantı durumunu görüntüle\n"
-    "• /rotasyon [a b] — İki Max yuvasının yerini değiştir (3 hesap dönüşümü)\n"
-    "• /rol <yuva> <max|yedek|agent> — Hesabı KAPATMADAN görevini değiştir\n\n"
+    "🌐 Ücretsiz Sağlayıcı Filosu:\n"
+    "• /saglayicilar — Groq/NVIDIA/Cloudflare sağlık, sayaç ve cooldown durumu\n"
+    "• Normal mesajlar ve otopilot Max filoya gider; hedef-site fallback yoktur.\n\n"
     "🤖 Otopilot (Model A — Agent Mode Proje):\n"
     "• /agent_curl (veya /curl) — Agent Mode '/input' cURL'ünü yapıştır (+ /bitir)\n"
     "• /agent_test — Bellekteki Agent cURL oturumunun canlı sağlığını tekrar test et\n"
@@ -141,11 +137,7 @@ _KNOWN_BOT_COMMANDS: frozenset[str] = frozenset(
         "/curl",
         "/agent_curl",
         "/agent_test",
-        "/upstream_curl",
-        "/upstream_curl2",
-        "/hesaplar",
-        "/rotasyon",
-        "/rol",
+        "/saglayicilar",
         "/bitir",
         "/curl_bitir",
         "/curlbitir",
@@ -171,7 +163,7 @@ _KNOWN_BOT_COMMANDS: frozenset[str] = frozenset(
     }
 )
 _LONG_ARG_COMMANDS: frozenset[str] = frozenset(
-    {"/upstream_curl", "/upstream_curl2", "/agent_curl", "/curl", "/proje", "/baslat"}
+    {"/agent_curl", "/curl", "/proje", "/baslat"}
 )
 _CMD_PREFIX_RE = re.compile(r"^\s*(/[^\s@]+)(?:@\S+)?(?:[ \t]+|\r?\n|$)")
 
@@ -268,7 +260,7 @@ class TelegramSettings(BaseSettings):
     telegram_allowed_chat_ids: str = ""
     #: Arıza bildirimlerinin gideceği sohbet. Boşsa ilk allowlist kaydı kullanılır.
     telegram_alert_chat_id: str = ""
-    telegram_model: str = "max"
+    telegram_model: str = "fleet"
     telegram_poll_timeout: int = Field(default=30, ge=1, le=50)
     telegram_request_timeout: float = Field(default=180.0, gt=0)
     telegram_max_reply_chars: int = Field(default=12000, ge=1000, le=50000)
@@ -535,8 +527,8 @@ class TelegramBot:
                     "🧹 Bekleyen cURL/proje girişi temizlendi. Normal sohbet modundasınız.",
                 )
                 return
-            if command == "/hesaplar":
-                await self._show_accounts_status(chat_id)
+            if command == "/saglayicilar":
+                await self._show_provider_status(chat_id)
                 return
             if command == "/upstream_curl":
                 await self._handle_upstream_curl_command(
@@ -742,6 +734,44 @@ class TelegramBot:
             "🌙 Artık bu 2. Google hesabını çakışma olmadan /agent_curl ile gece "
             "Agent Mode projelerinde kullanabilirsiniz.",
         )
+
+    async def _show_provider_status(self, chat_id: int) -> None:
+        """Ücretsiz filo durumunu secret göstermeden okunur biçimde sun."""
+        try:
+            response = await self.wrapper.get("/v1/admin/providers")
+        except httpx.HTTPError as exc:
+            logger.warning("telegram_provider_status_failed", error_type=type(exc).__name__)
+            await self.send_text(chat_id, "Sağlayıcı durumuna ulaşılamadı.")
+            return
+        if response.status_code != 200:
+            await self.send_text(chat_id, f"Sağlayıcı durumu HTTP {response.status_code} döndürdü.")
+            return
+        try:
+            data = response.json()
+            providers = data.get("providers") or []
+        except (ValueError, AttributeError):
+            await self.send_text(chat_id, "Sağlayıcı durum yanıtı okunamadı.")
+            return
+        lines = ["🌐 Ücretsiz sağlayıcı filosu (hedef fallback: kapalı)"]
+        for item in providers:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "?").upper()
+            if not item.get("configured"):
+                lines.append(f"• {name}: yapılandırılmadı")
+                continue
+            if item.get("available"):
+                status = "hazır"
+            else:
+                wait = float(item.get("cooldown_remaining_seconds") or 0.0)
+                status = f"cooldown {int(wait + 0.999)} sn" if wait > 0 else "kullanılamıyor"
+            lines.append(
+                f"• {name}: {status} · bugün {int(item.get('daily_attempts') or 0)} deneme · "
+                f"başarı {int(item.get('successes') or 0)} · hata {int(item.get('failures') or 0)}"
+            )
+        if len(lines) == 1:
+            lines.append("• Yapılandırılmış sağlayıcı yok.")
+        await self.send_text(chat_id, "\n".join(lines))
 
     async def _show_accounts_status(self, chat_id: int) -> None:
         try:

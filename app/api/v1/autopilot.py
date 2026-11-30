@@ -83,6 +83,11 @@ def _get_manager(request: Request) -> AutopilotManager:
 
 
 def _get_slot_manager(request: Request) -> UpstreamSlotRuntimeManager:
+    settings = getattr(request.app.state, "settings", None)
+    if settings is not None and settings.target_agent_only:
+        raise InvalidRequestError(
+            "Hedef-site hesap yuvaları kaldırıldı; ücretsiz provider filosunu kullanın."
+        )
     slot_mgr: UpstreamSlotRuntimeManager | None = getattr(
         request.app.state, "slot_manager", None
     )
@@ -140,11 +145,10 @@ class StartAutopilotRequest(BaseModel):
     gap_min_seconds: float = Field(default=TURN_GAP_MIN_SECONDS, ge=0.0, le=120.0)
     gap_max_seconds: float = Field(default=TURN_GAP_MAX_SECONDS, ge=0.0, le=180.0)
     agent_turn_timeout: float | None = Field(default=None, ge=0.0)
-    max_mode: Literal["in_process", "external_http", "direct_curl"] = "in_process"
+    max_mode: Literal["in_process", "external_http"] = "in_process"
     max_base_url: str = ""
     max_api_key: str = ""
     max_endpoint_mode: Literal["chat", "ask"] = "chat"
-    max_curl: str = ""
 
 
 @router.post("/autopilot/inspect-curl")
@@ -429,7 +433,6 @@ async def start_autopilot_run(
             external_max_url=body.max_base_url,
             external_max_api_key=body.max_api_key,
             external_endpoint_mode=body.max_endpoint_mode,
-            direct_max_curl=body.max_curl,
             alerter=alerter,
             allow_same_account_agent_max=_same_account_guard_disabled(
                 getattr(request.app.state, "settings", None)

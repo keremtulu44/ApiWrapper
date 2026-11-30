@@ -14,6 +14,13 @@ from app.services.account import load_accounts
 from app.upstream.curl_runtime import apply_upstream_curl
 from tests.conftest import make_settings
 
+
+@pytest.fixture(autouse=True)
+def _legacy_target_compatibility_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TARGET_AGENT_ONLY", "false")
+    monkeypatch.setenv("FLEET_ENABLED", "false")
+
+
 MODEL_ID = "019b24bb-5caf-71c3-b854-37d0c7086f21"
 
 
@@ -216,7 +223,8 @@ def test_app_lifespan_uses_curl_model_id_for_default_max_model():
 
     with TestClient(app):
         assert app.state.settings.target_domain == "upstream.test"
-        assert app.state.registry.resolve(None).id == "max"
+        # Uyumluluk modunda cURL model kimliği sanal kayıt üzerinde uygulanır.
+        assert app.state.registry.resolve(None).id == "fleet"
         assert app.state.registry.resolve(None).upstream_id == MODEL_ID
 
 

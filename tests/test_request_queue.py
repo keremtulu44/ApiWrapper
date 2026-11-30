@@ -147,12 +147,12 @@ async def test_swapped_gap_bounds_are_normalised():
     assert (queue.min_gap, queue.max_gap) == (5.0, 10.0)
 
 
-def test_production_defaults_match_the_requested_five_to_ten_seconds():
-    """Üretim varsayılanları (testlerdeki aralık sıfırlaması olmadan)."""
+def test_production_defaults_disable_legacy_target_pacing():
+    """Ücretsiz API filosu hedef-siteye özgü seri sıra/gecikme kullanmaz."""
     production = Settings(_env_file=None, target_domain="example.test")
     queue = RequestQueue.from_settings(production)
-    assert queue.enabled is True
-    assert (queue.min_gap, queue.max_gap) == (15.0, 30.0)
+    assert queue.enabled is False
+    assert (queue.min_gap, queue.max_gap) == (0.0, 0.0)
     assert queue.max_waiting == 20
     assert queue.max_hold == 1800.0
 

@@ -42,6 +42,8 @@ def make_settings(**overrides) -> Settings:
         # `True`dır; Agent-yalnız politikasının testleri bunu ayrıca açar.
         "target_agent_only": False,
         "rate_limit_enabled": False,
+        "metrics_require_auth": False,
+        "ask_default_model": "",
         "log_json": True,
         "log_level": "WARNING",
         "models_file": "tests/data/models.yaml",
@@ -52,9 +54,9 @@ def make_settings(**overrides) -> Settings:
         "retry_max_delay": 0.02,
         "stream_idle_timeout": 5.0,
         "breaker_enabled": False,
-        # İstek sırası testlerde de AÇIK kalır (bütün testler sıradan geçer);
-        # yalnız istekler arası 5-10 sn'lik bekleme kapatılır. Aralığı sınayan
-        # testler bu iki değeri açıkça verir.
+        # İstek sırası tarihsel testlerde açık kalır; üretim filosunda kapalıdır.
+        "request_queue_enabled": True,
+        # Yalnız istekler arası bekleme kapatılır. Aralığı sınayan testler açar.
         "request_gap_min_seconds": 0.0,
         "request_gap_max_seconds": 0.0,
     }

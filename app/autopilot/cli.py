@@ -1,8 +1,7 @@
 """Komut satırı arayüzü: `python -m app.autopilot <komut>`.
 
 Alt komutlar:
-* ``inspect``     : Ağa çıkmadan Agent (ve varsa Max) cURL'ünü doğrular, iki hesabın
-                    ayrı Google hesabı olup olmadığını kontrol eder.
+* ``inspect``     : Ağa çıkmadan Agent cURL'ünü doğrular.
 * ``check-agent`` : Agent sohbetine bağlanıp (`?recoverRun=false`) oturumun canlı
                     olduğunu doğrular (mesaj göndermez).
 * ``run``         : Yeni bir kendi kendine yürüyen `max` ↔ Agent Mode projesi başlatır.
@@ -20,19 +19,14 @@ from pathlib import Path
 from typing import Literal
 
 from app.autopilot.agent_client import AgentSessionClient
-from app.autopilot.curl_parse import extract_identity_subject, parse_agent_curl
+from app.autopilot.curl_parse import parse_agent_curl
 from app.autopilot.events_parser import AgentStreamDelta
-from app.autopilot.max_bridge import (
-    DirectCurlMaxBridge,
-    ExternalHttpMaxBridge,
-    MaxBridge,
-)
+from app.autopilot.max_bridge import ExternalHttpMaxBridge, MaxBridge
 from app.autopilot.orchestrator import (
     AutopilotConfig,
     AutopilotOrchestrator,
     AutopilotRunState,
 )
-from app.upstream.curl_import import build_settings, parse_curl
 
 
 def _read_secret_input(
@@ -70,15 +64,6 @@ def _read_idea(idea: str | None, idea_file: str | None) -> str:
 
 
 def _build_max_bridge_from_args(args: argparse.Namespace) -> MaxBridge:
-    max_curl = _read_secret_input(
-        file_path=getattr(args, "max_curl_file", None),
-        env_name="MAX_CURL",
-        label="Max cURL",
-        required=False,
-    )
-    if max_curl:
-        return DirectCurlMaxBridge(max_curl)
-
     max_url = (
         getattr(args, "max_url", None)
         or os.environ.get("MAX_BASE_URL")
@@ -93,8 +78,7 @@ def _build_max_bridge_from_args(args: argparse.Namespace) -> MaxBridge:
     ).strip()
     if not max_url or not max_key:
         raise SystemExit(
-            "HATA: Max bağlantısı için ya (--max-url + --max-api-key) ya da "
-            "(--max-curl-file / MAX_CURL) verilmelidir."
+            "HATA: Ücretsiz filo bağlantısı için --max-url + --max-api-key verilmelidir."
         )
     endpoint_mode: Literal["chat", "ask"] = (
         "ask" if getattr(args, "max_endpoint", "chat") == "ask" else "chat"
@@ -135,31 +119,6 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         for w in cfg.warnings:
             print(f"    ⚠️  {w}")
 
-    raw_max = _read_secret_input(
-        file_path=args.max_curl_file,
-        env_name="MAX_CURL",
-        label="Max cURL",
-        required=False,
-    )
-    if raw_max:
-        parsed_max = parse_curl(raw_max)
-        env_max, _, model_id = build_settings(parsed_max)
-        max_sub = extract_identity_subject(
-            env_max.get("UPSTREAM_COOKIE", ""),
-            env_max.get("UPSTREAM_ACCESS_TOKEN", ""),
-        )
-        print("\n=== Max cURL Karşılaştırması ===")
-        print(f"  Hedef alan adı      : {env_max.get('TARGET_DOMAIN') or '(yok)'}")
-        print(f"  Akış yolu           : {env_max.get('UPSTREAM_STREAM_PATH') or '(yok)'}")
-        print(f"  modelAId            : {model_id or '(yok)'}")
-        if agent_sub and max_sub:
-            if agent_sub == max_sub:
-                print(
-                    "  ❌ HATA: Agent ve Max cURL'leri AYNI Google hesabına ait! "
-                    "Ayrı hesap kullanın."
-                )
-                return 2
-            print("  ✅ İki cURL FARKLI Google hesaplarına ait (güvenli).")
     return 0
 
 
@@ -262,14 +221,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     # inspect
     p_ins = sub.add_parser(
-        "inspect", help="Agent (ve Max) cURL dosyasını ağa çıkmadan doğrular."
+        "inspect", help="Agent cURL dosyasını ağa çıkmadan doğrular."
     )
     p_ins.add_argument(
         "--agent-curl-file", help="Agent Mode cURL metin dosyası (veya AGENT_CURL env)"
-    )
-    p_ins.add_argument(
-        "--max-curl-file",
-        help="İsteğe bağlı Max cURL dosyası (hesap ayrılığı kontrolü için)",
     )
     p_ins.add_argument("--chat-id", help="cURL'de yoksa Agent sohbet UUID'si")
 
@@ -302,10 +257,6 @@ def build_parser() -> argparse.ArgumentParser:
         )
         target.add_argument(
             "--max-model", default="max", help="Max model adı (varsayılan: max)"
-        )
-        target.add_argument(
-            "--max-curl-file",
-            help="Sunucusuz kullanım için ayrı Google hesabından Max cURL dosyası",
         )
         target.add_argument(
             "--max-turns", type=int, default=12, help="Üst tur sınırı (varsayılan: 12)"

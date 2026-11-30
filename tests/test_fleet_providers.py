@@ -121,6 +121,46 @@ async def test_router_fails_over_before_first_text() -> None:
 
 
 @pytest.mark.asyncio
+async def test_router_round_robins_starting_provider() -> None:
+    first = FakeProvider("groq", [StreamEvent(EventType.TEXT, text="g")])
+    second = FakeProvider("nvidia", [StreamEvent(EventType.TEXT, text="n")])
+    router = FleetRouter([first, second], ["groq", "nvidia"])
+
+    one = [event.text async for event in router.stream(request())]
+    two = [event.text async for event in router.stream(request())]
+
+    assert one == ["g"]
+    assert two == ["n"]
+    assert first.calls == second.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_provider_is_skipped_while_cooling_down() -> None:
+    failed = FakeProvider("groq", fail=True)
+    healthy = FakeProvider("nvidia", [StreamEvent(EventType.TEXT, text="ok")])
+    router = FleetRouter([failed, healthy], ["groq", "nvidia"])
+
+    _ = [event async for event in router.stream(request())]
+    _ = [event async for event in router.stream(request())]
+
+    assert failed.calls == 1
+    assert healthy.calls == 2
+    assert router.snapshot()[0]["available"] is False
+
+
+@pytest.mark.asyncio
+async def test_router_fails_over_on_empty_stream() -> None:
+    empty = FakeProvider("groq", [])
+    healthy = FakeProvider("nvidia", [StreamEvent(EventType.TEXT, text="ok")])
+    router = FleetRouter([empty, healthy], ["groq", "nvidia"])
+
+    events = [event async for event in router.stream(request())]
+
+    assert [event.text for event in events] == ["ok"]
+    assert empty.calls == healthy.calls == 1
+
+
+@pytest.mark.asyncio
 async def test_router_does_not_mix_answers_after_first_text() -> None:
     first = FakeProvider(
         "groq", [StreamEvent(EventType.TEXT, text="partial")], fail_after=True
@@ -155,12 +195,35 @@ def test_target_is_reserved_for_agent_labels() -> None:
     app = create_app(make_settings(target_agent_only=True))
     with TestClient(app) as client:
         service = client.app.state.completion_service
-        assert service._is_target_traffic(Admission(label="agent")) is True
+        assert service._is_target_traffic(Admission(label="agent")) is False
         assert service._is_target_traffic(Admission(label="autopilot")) is False
         assert service._is_target_traffic(Admission(label="keepalive")) is False
         assert service._is_target_traffic(Admission(label="api")) is False
         assert service._is_target_traffic(Admission(label="ask")) is False
         assert service._is_target_traffic(Admission(label="telegram")) is False
+
+
+def test_strict_fleet_erases_stale_target_secrets_and_pacing() -> None:
+    app = create_app(
+        make_settings(
+            target_agent_only=True,
+            upstream_curl="curl https://old-target.test -H 'cookie: secret=old'",
+            upstream_cookie="secret=old",
+            recaptcha_static_token="old-captcha",
+            upstream_keepalive_interval_seconds=60,
+            request_queue_enabled=True,
+            request_gap_min_seconds=15,
+            request_gap_max_seconds=30,
+        )
+    )
+    settings = app.state.settings
+    assert settings.upstream_curl == ""
+    assert settings.upstream_cookie == ""
+    assert settings.recaptcha_static_token == ""
+    assert settings.recaptcha_provider == "noop"
+    assert settings.upstream_keepalive_interval_seconds == 0
+    assert settings.request_queue_enabled is False
+    assert settings.request_gap_min_seconds == settings.request_gap_max_seconds == 0
 
 
 def test_normal_chat_cannot_fall_back_to_target_when_fleet_is_empty() -> None:
@@ -180,11 +243,49 @@ def test_normal_chat_cannot_fall_back_to_target_when_fleet_is_empty() -> None:
     assert response.json()["error"]["code"] == "upstream_unavailable"
 
 
+def test_admin_provider_status_lists_all_six_slots() -> None:
+    app = create_app(
+        make_settings(
+            fleet_enabled=True,
+            provider_order=(
+                "groq-1,nvidia-1,cloudflare-1,groq-2,nvidia-2,cloudflare-2"
+            ),
+            groq_api_key="g1",
+            groq_api_key_2="g2",
+            groq_model="groq-model",
+            nvidia_api_key="n1",
+            nvidia_api_key_2="n2",
+            nvidia_model="nvidia-model",
+            cloudflare_api_key="c1",
+            cloudflare_account_id="a1",
+            cloudflare_api_key_2="c2",
+            cloudflare_account_id_2="a2",
+            cloudflare_model="@cf/model",
+        )
+    )
+    with TestClient(app) as client:
+        response = client.get(
+            "/v1/admin/providers",
+            headers={"authorization": f"Bearer {TEST_API_KEY}"},
+        )
+    assert response.status_code == 200
+    providers = response.json()["providers"]
+    assert [item["name"] for item in providers] == [
+        "groq-1",
+        "nvidia-1",
+        "cloudflare-1",
+        "groq-2",
+        "nvidia-2",
+        "cloudflare-2",
+    ]
+    assert all(item["configured"] for item in providers)
+
+
 def test_cloudflare_requires_account_id() -> None:
     settings = Settings(
         _env_file=None,
         fleet_enabled=True,
-        provider_order="cloudflare",
+        provider_order="cloudflare-1",
         cloudflare_api_key="secret",
         cloudflare_model="@cf/model",
         cloudflare_account_id="",

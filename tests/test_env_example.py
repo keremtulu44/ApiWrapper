@@ -25,23 +25,8 @@ ABSENT_MARK = "[bu sürümde yok]"
 _ACTIVE = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
 _COMMENTED = re.compile(r"^#\s*(?:⛔\s*)?(\[bu sürümde yok\]\s*)?([A-Z][A-Z0-9_]*)=")
 
-#: `.env.example` içinde koddaki varsayılandan BİLEREK farklı olan satırlar: hepsi
-#: gözlenen hedefe özgü örnek değerlerdir (kodun varsayılanı hedef-bağımsız kalır).
-_TARGET_SPECIFIC = frozenset(
-    {
-        "TARGET_DOMAIN",
-        "UPSTREAM_STREAM_PATH",
-        "UPSTREAM_REFERER_PATH",
-        "UPSTREAM_MODE",
-        "UPSTREAM_ACCEPT_LANGUAGE",
-        "UPSTREAM_USER_AGENT",
-        "UPSTREAM_EXTRA_HEADERS",
-        "UPSTREAM_ACCOUNT_NAME",
-        "RECAPTCHA_SITE_KEY",
-        "RECAPTCHA_VERSION",
-        "RECAPTCHA_ACTION",
-    }
-)
+#: Hedef-site örnekleri yeni üretim şablonundan tamamen kaldırıldı.
+_TARGET_SPECIFIC: frozenset[str] = frozenset()
 
 
 def _known_fields() -> dict[str, object]:
@@ -133,19 +118,20 @@ def test_env_example_defaults_match_the_code() -> None:
     assert not stale, f"_TARGET_SPECIFIC içinde şablonda olmayan ad var: {stale}"
 
 
-def test_env_example_keeps_the_measured_recaptcha_provider() -> None:
-    """`static` kalıcı değerdir: `browser` hedefte 403 alıyor (docs/LESSONS §3).
-
-    Şablonda `browser` yazılıysa cURL içe aktarımı statik token'ı atar
-    (`curl_import.build_settings`) ve kurulum hiç cevap veremez.
-    """
-    values = {
-        match.group(1): match.group(2).strip()
+def test_env_example_contains_no_target_site_credentials() -> None:
+    """Üretim şablonu kaldırılan hedef-site oturumunu yeniden açmamalı."""
+    names = {
+        match.group(1)
         for _, line in _lines(".env.example")
         if (match := _ACTIVE.match(line))
     }
-    assert values["RECAPTCHA_PROVIDER"] == "static"
-    assert Settings.model_fields["recaptcha_provider"].default == "static"
+    assert not {
+        "UPSTREAM_CURL",
+        "UPSTREAM_COOKIE",
+        "RECAPTCHA_PROVIDER",
+        "RECAPTCHA_STATIC_TOKEN",
+        "TARGET_DOMAIN",
+    } & names
 
 
 def test_deployment_canary_settings_have_no_upstream_prefix() -> None:

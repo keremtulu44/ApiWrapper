@@ -416,9 +416,9 @@ class CompletionService:
 
     def _is_target_traffic(self, admission: Admission) -> bool:
         """Bu isteğin hedef web sitesine gitmesine açıkça izin var mı?"""
-        if not self.settings.target_agent_only:
-            return True
-        return admission.label.strip().lower() == "agent"
+        # Agent Mode kendi AgentSessionClient cURL'ünü kullanır; CompletionService
+        # içindeki eski web-upstream yolu strict düzende hiçbir etikete açık değildir.
+        return not self.settings.target_agent_only
 
     def _uses_fleet(self, admission: Admission) -> bool:
         return bool(

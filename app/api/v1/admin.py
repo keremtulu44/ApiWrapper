@@ -252,6 +252,51 @@ async def queue_status(request: Request) -> dict[str, Any]:
     }
 
 
+@router.get("/providers", summary="Free fleet provider status")
+async def provider_status(request: Request) -> dict[str, Any]:
+    """Anahtarları göstermeden filo sırası, sağlık ve sayaçları döndürür."""
+    settings = request.app.state.settings
+    fleet = getattr(request.app.state, "fleet", None)
+    active = {item["name"]: item for item in (fleet.snapshot() if fleet else [])}
+    configured = {
+        "groq-1": bool(settings.groq_api_key and settings.groq_model),
+        "groq-2": bool(settings.groq_api_key_2 and settings.groq_model),
+        "nvidia-1": bool(settings.nvidia_api_key and settings.nvidia_model),
+        "nvidia-2": bool(settings.nvidia_api_key_2 and settings.nvidia_model),
+        "cloudflare-1": bool(
+            settings.cloudflare_api_key
+            and settings.cloudflare_account_id
+            and settings.cloudflare_model
+        ),
+        "cloudflare-2": bool(
+            settings.cloudflare_api_key_2
+            and settings.cloudflare_account_id_2
+            and settings.cloudflare_model
+        ),
+    }
+    providers: list[dict[str, Any]] = []
+    for name in settings.provider_order:
+        if name not in configured or any(item["name"] == name for item in providers):
+            continue
+        providers.append(
+            active.get(
+                name,
+                {
+                    "name": name,
+                    "configured": configured[name],
+                    "available": False,
+                    "reason": "not_configured",
+                },
+            )
+        )
+    return {
+        "enabled": settings.fleet_enabled,
+        "target_fallback": False,
+        "strategy": "round_robin_with_cooldown",
+        "providers": providers,
+    }
+
+
 @router.get("/config", summary="Effective non-sensitive configuration")
 async def effective_config(request: Request) -> dict[str, Any]:
     settings = request.app.state.settings
@@ -270,13 +315,24 @@ async def effective_config(request: Request) -> dict[str, Any]:
             "target_agent_only": settings.target_agent_only,
             "target_fallback": False if settings.target_agent_only else None,
             "order": list(settings.provider_order),
-            "configured": {
-                "groq": bool(settings.groq_api_key and settings.groq_model),
-                "nvidia": bool(settings.nvidia_api_key and settings.nvidia_model),
-                "cloudflare": bool(
-                    settings.cloudflare_api_key
-                    and settings.cloudflare_account_id
-                    and settings.cloudflare_model
+            "configured_slots": {
+                "groq": int(bool(settings.groq_api_key and settings.groq_model))
+                + int(bool(settings.groq_api_key_2 and settings.groq_model)),
+                "nvidia": int(bool(settings.nvidia_api_key and settings.nvidia_model))
+                + int(bool(settings.nvidia_api_key_2 and settings.nvidia_model)),
+                "cloudflare": int(
+                    bool(
+                        settings.cloudflare_api_key
+                        and settings.cloudflare_account_id
+                        and settings.cloudflare_model
+                    )
+                )
+                + int(
+                    bool(
+                        settings.cloudflare_api_key_2
+                        and settings.cloudflare_account_id_2
+                        and settings.cloudflare_model
+                    )
                 ),
             },
         },

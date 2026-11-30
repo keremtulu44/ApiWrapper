@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -43,10 +42,10 @@ def test_defaults_match_what_was_agreed_with_the_operator():
     assert settings.ask_request_timeout_seconds == 180.0
     assert settings.ask_max_queue_wait_seconds == 600.0
     assert settings.ask_problem_hold_seconds == 300.0
-    # Tek sıra + rastgele 15–30 sn.
-    assert settings.request_queue_enabled is True
-    assert settings.request_gap_min_seconds == 15.0
-    assert settings.request_gap_max_seconds == 30.0
+    # Ücretsiz filo yapay hedef-site sırası/gecikmesi kullanmaz.
+    assert settings.request_queue_enabled is False
+    assert settings.request_gap_min_seconds == 0.0
+    assert settings.request_gap_max_seconds == 0.0
     assert settings.request_queue_max_waiting == 20
     assert settings.upstream_keepalive_skip_when_active is True
 
@@ -67,16 +66,9 @@ LIVE_QUOTA_MARKERS = [
 SPEND_LIMIT_BODY = b'{"error":"daily spend limit reached"}'
 
 
-def _documented_opt_in() -> str:
-    """`.env.example`'daki yorum satırı: 18 Kasım gövdesini kota sayan tam liste."""
-    template = (Path(__file__).resolve().parents[1] / ".env.example").read_text("utf-8")
-    lines = [
-        line[2:].split("=", 1)[1]
-        for line in template.splitlines()
-        if line.startswith("# UPSTREAM_LIMIT_MARKERS=")
-    ]
-    assert len(lines) == 1, "şablonda tek bir isteğe bağlı UPSTREAM_LIMIT_MARKERS satırı olmalı"
-    return lines[0]
+def _legacy_quota_opt_in() -> str:
+    """Kaldırılan hedef-site adaptörünün doğrudan birim testi için tam liste."""
+    return ",".join([*LIVE_QUOTA_MARKERS, "spend limit reached"])
 
 
 def test_default_quota_markers_are_exactly_the_live_list():
@@ -111,7 +103,7 @@ def test_daily_spend_limit_is_retried_by_default_like_the_live_version():
 @respx.mock
 def test_daily_spend_limit_is_answered_at_once_when_the_operator_lists_it():
     """18 Kasım koruması isteğe bağlıdır: `.env.example`'daki satırla açılır."""
-    value = _documented_opt_in()
+    value = _legacy_quota_opt_in()
     settings = Settings(_env_file=None, target_domain="example.test", upstream_limit_markers=value)
     assert settings.upstream_limit_markers == [*LIVE_QUOTA_MARKERS, "spend limit reached"]
 
@@ -127,22 +119,9 @@ def test_daily_spend_limit_is_answered_at_once_when_the_operator_lists_it():
     assert route.call_count == 1  # tekrar denenmedi
 
 
-def test_the_env_line_in_the_runbook_is_the_tested_one_and_shows_in_admin_config(monkeypatch):
-    """Operatör korumayı env ile açar (karar: 19 Kasım 2026).
-
-    Canlıya alma adımlarında (`ROLLBACK §13.3`) kopyalanacak değer şablondaki
-    sınanmış satırla aynıdır; ortam değişkeni olarak girildiğinde uygulama onu
-    dokuz ifade olarak okur ve belgede söylenen doğrulama ucu bunu gösterir.
-    """
-    runbook = (Path(__file__).resolve().parents[1] / "docs" / "ROLLBACK_2026_11_16.md").read_text(
-        "utf-8"
-    )
-    lines = runbook.splitlines()
-    at = lines.index("Key:    UPSTREAM_LIMIT_MARKERS")
-    assert lines[at + 1].startswith("Value:  ")
-    value = lines[at + 1].removeprefix("Value:  ")
-    assert value == _documented_opt_in()
-
+def test_legacy_quota_override_still_shows_in_admin_config(monkeypatch):
+    """Uyumluluk ayarı env'den okunur; yeni filo şablonunda teşvik edilmez."""
+    value = _legacy_quota_opt_in()
     monkeypatch.setenv("UPSTREAM_LIMIT_MARKERS", value)
     expected = [*LIVE_QUOTA_MARKERS, "spend limit reached"]
     with TestClient(create_app(make_settings())) as client:
@@ -150,14 +129,6 @@ def test_the_env_line_in_the_runbook_is_the_tested_one_and_shows_in_admin_config
             "/v1/admin/config", headers={"Authorization": f"Bearer {TEST_API_KEY}"}
         ).json()["quota"]["markers"]
     assert shown == expected
-
-    # Belgedeki iki uyarının gerekçesi: tırnak değerin parçası olur; yalnız yeni
-    # ifadeyi yazmak öbür sekizini siler (env listesi varsayılanın YERİNE geçer).
-    monkeypatch.setenv("UPSTREAM_LIMIT_MARKERS", f'"{value}"')
-    quoted = make_settings().upstream_limit_markers
-    assert quoted[0] == '"upstream limit reached' and quoted[-1] == 'spend limit reached"'
-    monkeypatch.setenv("UPSTREAM_LIMIT_MARKERS", "spend limit reached")
-    assert make_settings().upstream_limit_markers == ["spend limit reached"]
 
 
 # ---------------------------------------------------------------- bağlantı

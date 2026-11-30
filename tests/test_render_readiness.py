@@ -97,11 +97,13 @@ def test_static_captcha_can_come_from_the_only_configured_account():
     assert "recaptcha_static_token_missing" not in issues
 
 
-def test_shipped_max_model_uses_the_observed_stable_upstream_id():
+def test_shipped_model_exposes_fleet_with_legacy_aliases():
     registry = ModelRegistry.from_file("config/models.yaml")
-    entry = registry.resolve("max")
-    assert entry.upstream_id == "019b24bb-5caf-71c3-b854-37d0c7086f21"
+    entry = registry.resolve("fleet")
+    assert entry.upstream_id == "fleet"
+    assert registry.resolve("max") is entry
     assert registry.resolve("max-auto") is entry
+    assert registry.resolve("free") is entry
     assert registry.resolve(None) is entry
 
 
@@ -125,15 +127,24 @@ def test_render_blueprint_is_single_instance_free_plan_and_secret_free():
     assert env["AUTH_DISABLED"]["value"] == "false"
     assert env["TARGET_AGENT_ONLY"]["value"] == "true"
     assert env["FLEET_ENABLED"]["value"] == "true"
-    assert env["PROVIDER_ORDER"]["value"] == "groq,nvidia,cloudflare"
+    assert env["PROVIDER_ORDER"]["value"] == (
+        "groq-1,nvidia-1,cloudflare-1,groq-2,nvidia-2,cloudflare-2"
+    )
     for key in (
         "GROQ_API_KEY",
+        "GROQ_API_KEY_2",
         "GROQ_MODEL",
         "NVIDIA_API_KEY",
+        "NVIDIA_API_KEY_2",
         "NVIDIA_MODEL",
         "CLOUDFLARE_API_KEY",
         "CLOUDFLARE_ACCOUNT_ID",
+        "CLOUDFLARE_API_KEY_2",
+        "CLOUDFLARE_ACCOUNT_ID_2",
         "CLOUDFLARE_MODEL",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_ALLOWED_CHAT_IDS",
+        "TELEGRAM_ALERT_CHAT_ID",
     ):
         assert env[key]["sync"] is False
         assert "value" not in env[key]
@@ -151,6 +162,14 @@ def test_render_blueprint_is_single_instance_free_plan_and_secret_free():
         "RECAPTCHA_ACTION",
         "RECAPTCHA_BROWSER_TIMEOUT",
     } & env.keys()
+
+
+def test_main_dockerfile_has_no_browser_stack_and_uses_lock_subset():
+    dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
+    assert "playwright install" not in dockerfile
+    assert '".[tokens,browser]"' not in dockerfile
+    assert "libx11" not in dockerfile
+    assert "--subset" in dockerfile
 
 
 def test_telegram_worker_dockerfile_starts_bot_without_a_start_command():

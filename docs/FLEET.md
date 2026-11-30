@@ -1,78 +1,76 @@
-# Ücretsiz Sağlayıcı Filosu (Faz 1)
+# Ücretsiz Sağlayıcı Filosu
 
-> Durum: Kod iskeleti hazır; varsayılan kapalıdır. Canlı anahtar/model adları
-> girilip gerçek sağlayıcılara karşı doğrulanmadan açılmamalıdır.
+Normal OpenAI API, `/v1/ask`, Telegram ve otopilot Max yalnız ücretsiz API
+filosuna gider. Hedef web-site fallback'i yoktur. Agent, ayrı
+`app/autopilot/agent_client.py` taşımasını ve mevcut wire contract'ını korur.
 
-## Amaç
+## Sıra ve yuvalar
 
-Normal sohbet, `/v1/ask` ve Telegram trafiğini sırasıyla Groq, NVIDIA ve
-Cloudflare'a aktarır. Bir sağlayıcı ilk metin parçasından önce `401`, `429`, ağ
-hatası veya `5xx` verirse sıradaki sağlayıcı denenir. Hepsi tükenirse istek hata
-alır; hedef siteye kesinlikle düşmez.
+Varsayılan sıra:
 
-Yalnız açık Agent trafiği hedef web LLM'de kalır. Otopilotun Max tarafı filoya
-gider; hedef keepalive'ları kapatılır. Dış API yolu ve OpenAI istek/yanıt biçimi
-değişmez.
+```env
+PROVIDER_ORDER=groq-1,nvidia-1,cloudflare-1,groq-2,nvidia-2,cloudflare-2
+```
+
+Her yuva ayrı hesap/API anahtarıdır. İstek başlangıcı yuvalar arasında round-robin
+döner. `401/403` 300 saniye, diğer geçici hata en az 30 saniye; `429` varsa
+`Retry-After` kadar cooldown uygular. Failover yalnız istemciye ilk görünür metin
+gitmeden yapılır; kısmi iki yanıt asla birleştirilmez. Altı yuva da beklemedeyse
+503 ve en erken tekrar süresi döner.
+
+`FLEET_RPM_PER_SLOT=20`, sağlayıcıların modele ve hesap türüne göre değişen canlı
+limitleri panelden doğrulanana dek muhafazakâr süreç-içi sınırdır. Günlük sayaçlar
+00:00 UTC'de sıfırlanır. `/v1/admin/providers`, Telegram `/saglayicilar` ve
+metrikler yuva durumunu gösterir. Sayaç/cooldown bellektedir; tek Uvicorn worker
+kullanılması bu nedenle kasıtlıdır.
 
 ## Ortam değişkenleri
 
 ```env
 TARGET_AGENT_ONLY=true
 FLEET_ENABLED=true
-PROVIDER_ORDER=groq,nvidia,cloudflare
-FLEET_TIMEOUT_SECONDS=300
-
+FLEET_RPM_PER_SLOT=20
 GROQ_API_KEY=...
+GROQ_API_KEY_2=...
 GROQ_MODEL=...
-
 NVIDIA_API_KEY=...
+NVIDIA_API_KEY_2=...
 NVIDIA_MODEL=...
-
 CLOUDFLARE_API_KEY=...
 CLOUDFLARE_ACCOUNT_ID=...
+CLOUDFLARE_API_KEY_2=...
+CLOUDFLARE_ACCOUNT_ID_2=...
 CLOUDFLARE_MODEL=...
 ```
 
-Base URL'ler `.env.example` içindeki varsayılanlarda bulunur ve gerekirse
-`*_BASE_URL` ile değiştirilebilir. Bir sağlayıcının anahtarı veya modeli boşsa o
-sağlayıcı sıradan sessizce çıkarılır. Hiç dış sağlayıcı yapılandırılmadıysa
-mevcut hedef-site davranışı korunur.
+Anahtar veya model boşsa ilgili yuva kurulmaz. Cloudflare'da key ve Account ID
+aynı hesaba ait olmalıdır. Hiç yuva yoksa readiness ve istek 503 verir; hedefe
+düşmez.
 
-## Güvenlik ve failover kuralları
+## Hata matrisi
 
-- API anahtarları yalnız ortam değişkeninden okunur; hata yanıtına veya loga
-  yazılmaz.
-- Failover yalnız istemciye henüz metin gitmediyse yapılır. Kısmi iki yanıt
-  birbirine karıştırılmaz.
-- Kalıcı istek hataları (`400`, `403`, `404` vb.) başka sağlayıcıda tekrarlanmaz.
-- `401`, `429`, ağ hataları ve `5xx` geçici kabul edilir.
-- `Retry-After` son hata istemciye dönerse korunur.
-- `target`, `PROVIDER_ORDER` içine yanlışlıkla yazılsa bile filo yönlendiricisi
-  tarafından yok sayılır; hedef-site fallback yolu yoktur.
-- Filo kapalı/boşsa normal API, Telegram ve `/v1/ask` açık `503` alır; hedef
-  hesap kullanılmaz.
-- Hedef sitenin Agent wire contract'ı değiştirilmemiştir.
+- `400/404/422` gibi kalıcı istek/model hatası: istemciye doğrudan hata; aynı
+  bozuk istek diğer provider'larda kota tüketmez.
+- `401/403`: anahtar/izin hatası, yuva cooldown'a alınır ve sonraki yuva denenir.
+- `408/409/425/429`, `5xx`, bağlantı/okuma/yazma/protokol hatası: sonraki yuva.
+- Bozuk JSON/SSE veya metinsiz bitiş: ilk metinden önceyse sonraki yuva.
+- İlk metinden sonraki timeout/bozuk stream: failover yok; karışık cevap önlenir.
+- Tüm yuvalar kapalı/eksik: açık 503; hedef-site fallback'i hiçbir koşulda yok.
 
-## Canlıya alma
+## Canlı doğrulama
 
-1. Faz 0 listesinden gerçek hesap limitlerini ve geçerli model adlarını doğrula.
-2. Anahtarları Render secret olarak ekle; repoya veya belgeye yazma.
-3. Önce yalnız bir dış sağlayıcıyla aç.
-4. Basit non-stream, stream, Telegram ve `/v1/ask` isteğini doğrula.
-5. Sağlayıcıda bilinçli `429` üretip isteğin hedef siteye düşmeden hata aldığını doğrula.
-6. Sonra kalan iki sağlayıcıyı `PROVIDER_ORDER` listesine ekle.
-
-Render Blueprint ana hedef `UPSTREAM_CURL` ve reCAPTCHA değişkenlerini artık
-istemez. Agent cURL'ü gerektiğinde Telegram `/agent_curl` akışından verilir.
-Provider secret/model değişiklikleri yine restart üretir; toplu uygulanmalıdır.
-
-## Test
+Secret'ların bulunduğu Render Shell'de, her yapılandırılmış yuvayı tek tek küçük
+bir gerçek istekle sınayın:
 
 ```bash
-pytest -q tests/test_fleet_providers.py
-ruff check app tests scripts
-mypy app
+python scripts/verify_fleet.py
 ```
 
-MockTransport testleri OpenAI SSE dönüşümünü, model eşlemesini, `429`
-sınıflandırmasını, sağlayıcılar arası geçişi ve hedef-site son yedeğini kapsar.
+Bağımlılık ağacını yeniden üretmek için:
+
+```bash
+python scripts/generate_architecture.py
+```
+
+Merkez artefakt `architecture.svg`, kaynak ağ `architecture.dot` dosyasıdır.
+Referans araç: [pydeps](https://github.com/thebjorn/pydeps).

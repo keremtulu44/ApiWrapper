@@ -62,7 +62,14 @@ class OpenAICompatProvider(BaseProvider):
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", errors="replace")[:500]
-                    retryable = response.status_code in {401, 429} or response.status_code >= 500
+                    retryable = response.status_code in {
+                        401,
+                        403,
+                        408,
+                        409,
+                        425,
+                        429,
+                    } or response.status_code >= 500
                     metrics.inc(
                         "apiwrapper_upstream_errors_total",
                         labels={"provider": self.name, "status": str(response.status_code)},
@@ -112,7 +119,7 @@ class OpenAICompatProvider(BaseProvider):
                         yield StreamEvent(EventType.FINISH, usage=usage)
         except ProviderError:
             raise
-        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+        except httpx.TransportError as exc:
             metrics.inc(
                 "apiwrapper_upstream_errors_total",
                 labels={"provider": self.name, "status": "network"},
