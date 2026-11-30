@@ -127,6 +127,20 @@ _CURL_SESSION_TTL_SECONDS = 1800.0
 _MAX_CURL_CHUNKS = 25
 _MAX_CURL_BUFFER_CHARS = 250_000
 
+_TELEGRAM_COMMAND_MENU: tuple[dict[str, str], ...] = (
+    {"command": "start", "description": "Yardım ve erişim durumunu göster"},
+    {"command": "ping", "description": "ApiWrapper bağlantısını kontrol et"},
+    {"command": "saglayicilar", "description": "Ücretsiz filo sağlık ve kotaları"},
+    {"command": "agent_curl", "description": "Agent Mode oturum cURL'ünü yükle"},
+    {"command": "agent_test", "description": "Agent oturumunu canlı doğrula"},
+    {"command": "proje", "description": "Yeni otopilot projesi başlat"},
+    {"command": "projeler", "description": "Otopilot projelerini listele"},
+    {"command": "durum", "description": "Aktif proje durumunu göster"},
+    {"command": "rapor", "description": "Proje teslim raporunu göster"},
+    {"command": "durdur", "description": "Aktif projeyi durdur"},
+    {"command": "temizle", "description": "Tamamlanan proje kayıtlarını temizle"},
+)
+
 _KNOWN_BOT_COMMANDS: frozenset[str] = frozenset(
     {
         "/start",
@@ -2154,6 +2168,35 @@ class TelegramBot:
             return
         await self.send_text(chat_id, content)
 
+    async def configure_polling(self) -> None:
+        """Webhook çakışmasını kaldır ve güvenli komut menüsünü Telegram'a yaz."""
+        webhook = await self.telegram.post(
+            f"{self.telegram_api_url}/deleteWebhook",
+            json={"drop_pending_updates": False},
+        )
+        try:
+            webhook_data = webhook.json()
+        except ValueError as exc:
+            raise RuntimeError("Telegram deleteWebhook response is not JSON") from exc
+        if webhook.status_code >= 400 or not isinstance(webhook_data, dict) or not webhook_data.get(
+            "ok"
+        ):
+            raise RuntimeError("Telegram webhook could not be disabled")
+
+        menu = await self.telegram.post(
+            f"{self.telegram_api_url}/setMyCommands",
+            json={"commands": list(_TELEGRAM_COMMAND_MENU)},
+        )
+        try:
+            menu_data = menu.json()
+        except ValueError:
+            menu_data = None
+        if menu.status_code >= 400 or not isinstance(menu_data, dict) or not menu_data.get("ok"):
+            # Menü yardımcıdır; başarısızlığı mesaj alımını durdurmamalı.
+            logger.warning("telegram_command_menu_rejected", status_code=menu.status_code)
+        else:
+            logger.info("telegram_command_menu_configured", commands=len(_TELEGRAM_COMMAND_MENU))
+
     async def poll_once(self, offset: int | None) -> int | None:
         payload: dict[str, Any] = {
             "timeout": self.settings.telegram_poll_timeout,
@@ -2190,10 +2233,22 @@ class TelegramBot:
 
     async def run(self) -> None:
         offset: int | None = None
+        while True:
+            try:
+                await self.configure_polling()
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "telegram_configuration_retry", error_type=type(exc).__name__
+                )
+                await asyncio.sleep(5)
         logger.info(
             "telegram_bot_started",
             model=self.settings.telegram_model,
             allowlist_configured=bool(self.settings.allowed_chat_ids),
+            transport="long_polling",
         )
         while True:
             try:

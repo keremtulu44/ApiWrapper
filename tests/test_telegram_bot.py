@@ -132,6 +132,28 @@ async def test_wrapper_errors_are_short_and_structured(status, code, expected):
 
 
 @pytest.mark.asyncio
+async def test_polling_bootstrap_removes_webhook_and_registers_safe_menu():
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def telegram_handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.url.path, json.loads(request.content)))
+        return ok_telegram(request)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(telegram_handler)
+    ) as telegram:
+        bot = TelegramBot(make_settings(), telegram, telegram)
+        await bot.configure_polling()
+
+    assert calls[0][0].endswith("/deleteWebhook")
+    assert calls[0][1] == {"drop_pending_updates": False}
+    assert calls[1][0].endswith("/setMyCommands")
+    commands = {item["command"] for item in calls[1][1]["commands"]}
+    assert {"start", "saglayicilar", "agent_curl", "proje", "durum"} <= commands
+    assert "upstream_curl" not in commands
+
+
+@pytest.mark.asyncio
 async def test_poll_advances_offset_and_processes_message():
     sent: list[dict[str, Any]] = []
     polls: list[dict[str, Any]] = []
