@@ -317,6 +317,13 @@ async def effective_config(request: Request) -> dict[str, Any]:
             "target_agent_only": settings.target_agent_only,
             "target_fallback": False if settings.target_agent_only else None,
             "order": list(settings.provider_order),
+            "rpm_per_slot": {
+                "groq": settings.groq_rpm_per_slot,
+                "nvidia": settings.nvidia_rpm_per_slot,
+                "cloudflare": settings.cloudflare_rpm_per_slot,
+                "gemini": settings.gemini_rpm_per_slot,
+            },
+            "max_output_tokens": settings.fleet_max_output_tokens,
             "configured_slots": {
                 "groq": int(bool(settings.groq_api_key and settings.groq_model))
                 + int(bool(settings.groq_api_key_2 and settings.groq_model)),

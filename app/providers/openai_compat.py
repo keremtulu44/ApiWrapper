@@ -25,6 +25,7 @@ class OpenAICompatProvider(BaseProvider):
         api_key: str,
         model: str,
         timeout: float = 300.0,
+        max_output_tokens: int = 8192,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.name = name.strip().lower()
@@ -33,6 +34,7 @@ class OpenAICompatProvider(BaseProvider):
         self.model = model.strip()
         self._owns_client = client is None
         self._timeout = timeout
+        self._max_output_tokens = max(1, int(max_output_tokens))
         self._client = client
 
     @property
@@ -43,6 +45,12 @@ class OpenAICompatProvider(BaseProvider):
         payload = request.model_dump(exclude_none=True)
         payload.pop("conversation_id", None)
         payload.pop("stream_options", None)
+        requested_tokens = payload.pop("max_completion_tokens", None) or payload.get(
+            "max_tokens"
+        )
+        payload["max_tokens"] = min(
+            int(requested_tokens or self._max_output_tokens), self._max_output_tokens
+        )
         payload["model"] = self.model
         payload["stream"] = True
         return payload

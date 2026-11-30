@@ -54,10 +54,35 @@ async def test_openai_compat_translates_sse_and_maps_model() -> None:
 
     assert seen["model"] == "free-model"
     assert seen["stream"] is True
+    assert seen["max_tokens"] == 8192
     assert "conversation_id" not in seen
     assert [(event.type, event.text) for event in events[:1]] == [(EventType.TEXT, "selam")]
     assert events[-1].finish_reason == "stop"
     assert events[-1].usage["total_tokens"] == 3
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_clamps_output_to_shared_fleet_envelope() -> None:
+    seen: dict = {}
+
+    async def handler(req: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(req.content))
+        return httpx.Response(200, text="data: [DONE]\n\n")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = OpenAICompatProvider(
+        name="gemini",
+        base_url="https://gemini.test/v1",
+        api_key="secret",
+        model="model",
+        max_output_tokens=8192,
+        client=client,
+    )
+    large = request().model_copy(update={"max_completion_tokens": 50000})
+    _ = [event async for event in provider.stream(large)]
+    assert seen["max_tokens"] == 8192
+    assert "max_completion_tokens" not in seen
     await client.aclose()
 
 
@@ -305,6 +330,7 @@ def test_gemini_builds_two_independent_slots() -> None:
         for provider in router.providers
         if isinstance(provider, OpenAICompatProvider)
     )
+    assert [item["rpm_limit"] for item in router.snapshot()] == [5, 5]
 
 
 def test_cloudflare_requires_account_id() -> None:

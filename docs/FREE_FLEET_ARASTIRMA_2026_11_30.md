@@ -60,6 +60,28 @@ görünen modeli env'e yazar ve `scripts/verify_fleet.py` ile sınar.
 - Ücretsiz katmanın veri kullanımı şartları, hassas veri gönderilmeden önce Google
   AI Studio koşullarından ayrıca değerlendirilmelidir.
 
+## Dengeli model seçimi
+
+| Sağlayıcı | Seçim | Rol | Ortak uyumluluk |
+|---|---|---|---|
+| Groq | `openai/gpt-oss-120b` | Güçlü reasoning ve çok hızlı çıkarım | OpenAI chat/SSE, yaklaşık 128K sınıfı bağlam |
+| NVIDIA | `meta/llama-3.3-70b-instruct` | Kararlı genel sohbet, talimat ve kod | OpenAI chat/SSE, reasoning-özel parametre gerektirmez |
+| Cloudflare | `@cf/zai-org/glm-4.7-flash` | Kota verimli çok dilli hızlı model | 131.072 bağlam, streaming ve tool calling |
+| Gemini | `gemini-2.5-flash` | Uzun bağlam ve güçlü genel/multimodal aile | OpenAI uyumlu chat; bu servis metin yolunu kullanır |
+
+Cloudflare'ın 30 Kasım 2026 resmî model kataloğu GLM-4.7-Flash için 131.072
+bağlam, 100+ dil, multi-turn tool calling ve fiyat tablosunda milyon input başına
+5.500, output başına 36.400 neuron bildiriyor. Bu, 10.000 neuron/gün ücretsiz
+havuzunda Llama 3.3 70B fast'ten (26.668 / 204.805 neuron) belirgin şekilde daha
+verimli olduğu için Cloudflare seçimi olarak GLM kullanıldı.
+
+Model erişimi hesap panelinde değişebileceğinden deploy öncesi tam kimlik panelde
+aranmalı; `model_not_found` alınırsa sağlayıcının güncel eşdeğeri seçilmelidir.
+Dört sağlayıcının kesişim kümesini güvenli tutmak için çıktı 8.192 token ile
+sınırlandı. Yerel RPM tavanları sırasıyla Groq 10, NVIDIA 5, Cloudflare 10,
+Gemini 5'tir; bunlar resmî kota iddiası değil, canlı hesaba özel panel limiti
+ölçülene kadar koruyucu başlangıç değerleridir.
+
 ## Kod kararları
 
 - Dört sağlayıcının her birinden iki hesap/proje anahtarıyla sekiz bağımsız yuva.

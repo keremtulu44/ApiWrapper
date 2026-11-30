@@ -25,6 +25,7 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             api_key=settings.groq_api_key,
             model=settings.groq_model,
             timeout=timeout,
+            max_output_tokens=settings.fleet_max_output_tokens,
         ),
         OpenAICompatProvider(
             name="groq-2",
@@ -32,6 +33,7 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             api_key=settings.groq_api_key_2,
             model=settings.groq_model,
             timeout=timeout,
+            max_output_tokens=settings.fleet_max_output_tokens,
         ),
         OpenAICompatProvider(
             name="nvidia-1",
@@ -39,6 +41,7 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             api_key=settings.nvidia_api_key,
             model=settings.nvidia_model,
             timeout=timeout,
+            max_output_tokens=settings.fleet_max_output_tokens,
         ),
         OpenAICompatProvider(
             name="nvidia-2",
@@ -46,6 +49,7 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             api_key=settings.nvidia_api_key_2,
             model=settings.nvidia_model,
             timeout=timeout,
+            max_output_tokens=settings.fleet_max_output_tokens,
         ),
         OpenAICompatProvider(
             name="cloudflare-1",
@@ -53,6 +57,7 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             api_key=settings.cloudflare_api_key,
             model=settings.cloudflare_model,
             timeout=timeout,
+            max_output_tokens=settings.fleet_max_output_tokens,
         ),
         OpenAICompatProvider(
             name="cloudflare-2",
@@ -60,6 +65,7 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             api_key=settings.cloudflare_api_key_2,
             model=settings.cloudflare_model,
             timeout=timeout,
+            max_output_tokens=settings.fleet_max_output_tokens,
         ),
         OpenAICompatProvider(
             name="gemini-1",
@@ -67,6 +73,7 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             api_key=settings.gemini_api_key,
             model=settings.gemini_model,
             timeout=timeout,
+            max_output_tokens=settings.fleet_max_output_tokens,
         ),
         OpenAICompatProvider(
             name="gemini-2",
@@ -74,6 +81,7 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             api_key=settings.gemini_api_key_2,
             model=settings.gemini_model,
             timeout=timeout,
+            max_output_tokens=settings.fleet_max_output_tokens,
         ),
     ]
     configured: list[BaseProvider] = [
@@ -86,8 +94,20 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             and not provider.base_url.endswith("/accounts//ai/v1")
         )
     ]
+    rpm_limits = {
+        **{f"groq-{slot}": settings.groq_rpm_per_slot for slot in (1, 2)},
+        **{f"nvidia-{slot}": settings.nvidia_rpm_per_slot for slot in (1, 2)},
+        **{
+            f"cloudflare-{slot}": settings.cloudflare_rpm_per_slot
+            for slot in (1, 2)
+        },
+        **{f"gemini-{slot}": settings.gemini_rpm_per_slot for slot in (1, 2)},
+    }
     return FleetRouter(
-        configured, settings.provider_order, rpm_per_slot=settings.fleet_rpm_per_slot
+        configured,
+        settings.provider_order,
+        rpm_per_slot=settings.fleet_rpm_per_slot,
+        rpm_limits=rpm_limits,
     )
 
 

@@ -79,6 +79,15 @@ class Settings(BaseSettings):
     #: Resmî limitler modele/hesaba göre değişir; canlı panel doğrulanana kadar
     #: hesap yuvası başına muhafazakâr yerel tavan.
     fleet_rpm_per_slot: int = 20
+    #: Sağlayıcıların ücretsiz katmanları aynı değildir. Bu yerel tavanlar,
+    #: panelde hesaba özel limit daha düşükse ayrıca düşürülmelidir.
+    groq_rpm_per_slot: int = 10
+    nvidia_rpm_per_slot: int = 5
+    cloudflare_rpm_per_slot: int = 10
+    gemini_rpm_per_slot: int = 5
+    #: Dört seçili modelin ortak, güvenli çıktı zarfı. İstemcinin daha yüksek
+    #: isteği sağlayıcıya gitmeden kırpılır; böylece failover 400 ile bozulmaz.
+    fleet_max_output_tokens: int = 8192
 
     groq_api_key: str = ""
     groq_api_key_2: str = ""
@@ -399,7 +408,9 @@ class Settings(BaseSettings):
     # ----------------------------------------------------------------- input
     max_body_bytes: int = 4 * 1024 * 1024
     max_messages: int = 400
-    max_prompt_chars: int = 500_000
+    # Yaklaşık 128K bağlamlı üç sağlayıcıda da güvenli kalacak karakter zarfı;
+    # gerçek token oranı dil ve modele göre değiştiği için bilinçli olarak düşüktür.
+    max_prompt_chars: int = 240_000
     unsupported_params: UnsupportedParamPolicy = "ignore"
 
     # ------------------------------------------------------------- recaptcha

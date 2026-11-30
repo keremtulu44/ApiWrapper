@@ -45,12 +45,22 @@ class FleetRouter:
     """
 
     def __init__(
-        self, providers: list[BaseProvider], order: list[str], *, rpm_per_slot: int = 20
+        self,
+        providers: list[BaseProvider],
+        order: list[str],
+        *,
+        rpm_per_slot: int = 20,
+        rpm_limits: dict[str, int] | None = None,
     ) -> None:
         by_name = {provider.name: provider for provider in providers}
         self.providers = [by_name[name] for name in order if name in by_name]
         self._states = {provider.name: ProviderState() for provider in self.providers}
-        self._rpm_per_slot = max(1, int(rpm_per_slot))
+        fallback_rpm = max(1, int(rpm_per_slot))
+        limits = rpm_limits or {}
+        self._rpm_limits = {
+            provider.name: max(1, int(limits.get(provider.name, fallback_rpm)))
+            for provider in self.providers
+        }
         self._cursor = 0
 
     @property
@@ -94,9 +104,10 @@ class FleetRouter:
             while state.minute_attempts and now - state.minute_attempts[0] >= 60.0:
                 state.minute_attempts.popleft()
             cooldown_wait = max(0.0, state.cooldown_until - now)
+            rpm_limit = self._rpm_limits[provider.name]
             rpm_wait = (
                 max(0.0, 60.0 - (now - state.minute_attempts[0]))
-                if len(state.minute_attempts) >= self._rpm_per_slot
+                if len(state.minute_attempts) >= rpm_limit
                 else 0.0
             )
             wait = max(cooldown_wait, rpm_wait)
@@ -207,7 +218,7 @@ class FleetRouter:
                     "attempts": state.attempts,
                     "daily_attempts": state.daily_attempts,
                     "minute_attempts": len(state.minute_attempts),
-                    "rpm_limit": self._rpm_per_slot,
+                    "rpm_limit": self._rpm_limits[provider.name],
                     "successes": state.successes,
                     "failures": state.failures,
                     "last_status": state.last_status,
