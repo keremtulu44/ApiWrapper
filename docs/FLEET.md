@@ -29,13 +29,6 @@ kullanılması bu nedenle kasıtlıdır.
 ```env
 TARGET_AGENT_ONLY=true
 FLEET_ENABLED=true
-FLEET_RPM_PER_SLOT=20
-GROQ_RPM_PER_SLOT=10
-NVIDIA_RPM_PER_SLOT=5
-CLOUDFLARE_RPM_PER_SLOT=10
-GEMINI_RPM_PER_SLOT=5
-FLEET_MAX_OUTPUT_TOKENS=8192
-MAX_PROMPT_CHARS=240000
 GROQ_API_KEY=...
 GROQ_API_KEY_2=...
 GROQ_MODEL=...
@@ -62,9 +55,10 @@ CLOUDFLARE_MODEL=@cf/zai-org/glm-4.7-flash
 GEMINI_MODEL=gemini-2.5-flash
 ```
 
-Ortak 8.192 çıktı-token zarfı, model sınırı farklarının failover sırasında 400
-üretmesini önler. Provider başına RPM tavanı ayrı olduğu için düşük Gemini/NVIDIA
-kotası Groq veya Cloudflare'ın hızını gereksiz yere düşürmez.
+Ortak 8.192 çıktı-token ve 240.000 karakter prompt zarfı, model sınırı
+farklarının failover sırasında 400 üretmesini önler. Provider başına kod
+varsayılanları Groq 10, NVIDIA 5, Cloudflare 10, Gemini 5 RPM'dir; bilinmeyen
+sağlayıcı fallback'i 20 RPM'dir. Bunlar Render Environment'a ayrıca girilmez.
 
 Anahtar veya model boşsa ilgili yuva kurulmaz. Cloudflare'da key ve Account ID
 aynı hesaba ait olmalıdır. Gemini kotası API key'den çok Google Cloud projesi ve

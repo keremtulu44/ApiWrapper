@@ -28,20 +28,8 @@ services:
         value: "true"
       - key: PROVIDER_ORDER
         value: groq-1,nvidia-1,cloudflare-1,gemini-1,groq-2,nvidia-2,cloudflare-2,gemini-2
-      - key: FLEET_RPM_PER_SLOT
-        value: "20"
-      - key: GROQ_RPM_PER_SLOT
-        value: "10"
-      - key: NVIDIA_RPM_PER_SLOT
-        value: "5"
-      - key: CLOUDFLARE_RPM_PER_SLOT
-        value: "10"
-      - key: GEMINI_RPM_PER_SLOT
-        value: "5"
-      - key: FLEET_MAX_OUTPUT_TOKENS
-        value: "8192"
-      - key: MAX_PROMPT_CHARS
-        value: "240000"
+      # RPM/token/prompt güvenlik sınırları uygulama kodunda sabittir; operatörün
+      # Render Environment ekranına ayrıca değer girmesi gerekmez.
       - key: REQUEST_QUEUE_ENABLED
         value: "false"
       - key: REQUEST_GAP_MIN_SECONDS
