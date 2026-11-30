@@ -265,6 +265,19 @@ async def effective_config(request: Request) -> dict[str, Any]:
         "recaptcha_provider": settings.recaptcha_provider,
         "unsupported_params_policy": settings.unsupported_params,
         "stateless_sessions": settings.session_stateless,
+        "fleet": {
+            "enabled": settings.fleet_enabled,
+            "order": list(settings.provider_order),
+            "configured": {
+                "groq": bool(settings.groq_api_key and settings.groq_model),
+                "nvidia": bool(settings.nvidia_api_key and settings.nvidia_model),
+                "cloudflare": bool(
+                    settings.cloudflare_api_key
+                    and settings.cloudflare_account_id
+                    and settings.cloudflare_model
+                ),
+            },
+        },
         "quota": {
             "markers": list(settings.upstream_limit_markers),
             "text_scan_chars": settings.quota_text_scan_chars,

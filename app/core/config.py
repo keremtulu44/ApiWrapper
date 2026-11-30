@@ -54,6 +54,31 @@ class Settings(BaseSettings):
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["*"])
     cors_allow_credentials: bool = False
 
+    # ---------------------------------------------------------- provider fleet
+    #: Sohbet trafiğini ücretsiz OpenAI-uyumlu sağlayıcılara yönlendir. Kapalı
+    #: varsayılan mevcut hedef-site davranışını değiştirmez. Agent/otopilot ve
+    #: keepalive trafiği filo açıkken de hedef sitede kalır.
+    fleet_enabled: bool = False
+    provider_order: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["groq", "nvidia", "cloudflare", "target"]
+    )
+    fleet_timeout_seconds: float = 300.0
+
+    groq_api_key: str = ""
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_model: str = ""
+
+    nvidia_api_key: str = ""
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_model: str = ""
+
+    cloudflare_api_key: str = ""
+    cloudflare_account_id: str = ""
+    cloudflare_base_url: str = (
+        "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
+    )
+    cloudflare_model: str = ""
+
     # -------------------------------------------------------------- upstream
     #: Tarayıcıdan kopyalanan tam cURL. Render gibi ortamlarda secret olarak
     #: verilir; doluysa aşağıdaki ayrı upstream alanlarının yerine başlangıçta
@@ -474,6 +499,7 @@ class Settings(BaseSettings):
         "api_keys",
         "ask_api_keys",
         "cors_origins",
+        "provider_order",
         "upstream_token_cookie_names",
         "upstream_token_cookie_names_2",
         "upstream_token_cookie_names_3",

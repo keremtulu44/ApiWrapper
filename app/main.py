@@ -23,6 +23,7 @@ from app.core.middleware import (
     RateLimitMiddleware,
     RequestIDMiddleware,
 )
+from app.providers import build_fleet_router
 from app.services.account import build_account_pool
 from app.services.alerting import build_alerter
 from app.services.completion_service import CompletionService
@@ -143,6 +144,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         entry.upstream_id = model_id
         logger.info("upstream_curl_model_loaded", model=entry.id)
     accounts = build_account_pool(settings)
+    fleet = build_fleet_router(settings)
     # Hesap başına bir hat: kendi sırası ve kendi sağlık kaydı. İstekler hatlar
     # arasında eşit bölünür; tek hesapta tek hat vardır ve bütün tamamlamalar o
     # sıradan geçer (bkz. `app/services/lanes.py`).
@@ -177,6 +179,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         recaptcha=recaptcha,
         accounts=accounts,
         lanes=lanes,
+        fleet=fleet,
     )
 
     telegram_task: asyncio.Task[None] | None = None
@@ -243,6 +246,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await tasks.shutdown()
         with contextlib.suppress(Exception):
             await recaptcha.shutdown()
+        if fleet is not None:
+            with contextlib.suppress(Exception):
+                await fleet.shutdown()
         with contextlib.suppress(Exception):
             await upstream.shutdown()
         await sessions.clear()

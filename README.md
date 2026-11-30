@@ -16,7 +16,9 @@ OpenAI-compatible istemcilerle çalışır.
 > taşınıyor; hedef site yalnız **Agent** trafiğine kalıyor. 21 web taramasıyla
 > doğrulanmış provider envanteri, kota matematiği, 2. hesap stratejisi ve faz
 > planı: **[`docs/FREE_FLEET_ARASTIRMA_2026_11_30.md`](docs/FREE_FLEET_ARASTIRMA_2026_11_30.md)**.
-> Kod yeni oturumda yazılacak; bu dalda yalnız araştırma + plan var.
+> **Faz 1 iskeleti hazırdır:** Groq + NVIDIA + Cloudflare sıralı failover ve
+> hedef-site son yedeği varsayılan kapalı olarak eklendi. Kurulum ve canlıya alma:
+> **[`docs/FLEET.md`](docs/FLEET.md)**. Gerçek anahtar/model doğrulaması (Faz 0) bekliyor.
 
 > ## 🔙 SÜRÜM NOTU — 16/17 Kasım 2026: bu bir **geri dönüş** sürümüdür
 >
