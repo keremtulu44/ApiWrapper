@@ -163,12 +163,12 @@ otonom). Sıra, devre kesici, metrik, Telegram altyapısı yeniden kullanılır.
 - [ ] Moonshot CN ¥15 + kayıt engeli? Alibaba/Tencent düşük öncelikle bakıldı mı?
 - [ ] Vercel: $5 kredinin model alt kümesi hangileri?
 
-## 9. Açık sorular (ask ile soruldu, cevaplar buraya işlenecek)
+## 9. Kararlar (30 Kas 2026, ask ile alındı — bağlayıcı)
 
-1. Hedef sitenin rolü: yalnız Agent mı, otonomun tamamı (Agent+Max) mı?
-2. 2. hesaplar ilk etapta hangi provider'larda açılsın?
-3. Sıralama önceliği: güvenilirlik mi, kalite mi, kota dengesi mi?
-4. Faz 1'e hangi provider setiyle girilsin?
+1. **Hedef site rolü → yalnız Agent.** Sohbet yükü tamamen filoya; hedef sitede otonom Max bile yok.
+2. **2. hesaplar → güç üçlüsü: Groq + NVIDIA + Cloudflare.** Farklı IP'den (ev + mobil veri) açılacak; Gemini 2. proje bu etapta yok.
+3. **Sıralama önceliği → kota dengesi.** Güvenilirlik/kalite değil; gün içine yayılım, hiçbiri erken bitmeyecek.
+4. **Faz 1 seti → çekirdek 3: Groq + NVIDIA + Cloudflare.** Hepsi OpenAI-uyumlu, tek adaptör. OpenRouter/GitHub/SambaNova/Puter/Vercel/Pollinations Faz 1 dışında, genişleme adayı.
 
 ## 10. Kaynakça (tümü 30 Kas 2026'da tarandı)
 
