@@ -414,16 +414,22 @@ class CompletionService:
             return None
         return self.sessions.base_key(request.conversation_id, client_identity)
 
+    def _is_target_traffic(self, admission: Admission) -> bool:
+        """Bu isteğin hedef web sitesine gitmesine açıkça izin var mı?"""
+        if not self.settings.target_agent_only:
+            return True
+        return admission.label.strip().lower() == "agent"
+
     def _uses_fleet(self, admission: Admission) -> bool:
-        label = admission.label.strip().lower()
         return bool(
-            self.fleet is not None
+            not self._is_target_traffic(admission)
+            and self.fleet is not None
             and self.fleet.enabled
-            and label not in {"agent", "autopilot", "keepalive"}
         )
 
     def _records_lane_outcome(self, admission: Admission) -> bool:
-        return not self._uses_fleet(admission) or admission.used_target
+        # Filo sonucu hedef hesabın sağlık durumunu değiştiremez.
+        return self._is_target_traffic(admission) and admission.used_target
 
     async def _admit(
         self,
@@ -442,7 +448,7 @@ class CompletionService:
             try:
                 # Filo trafiği hedef hesabın bilinen arızası yüzünden daha dış
                 # sağlayıcı denenmeden reddedilmemelidir.
-                respect_hold = admission.respect_hold and not self._uses_fleet(admission)
+                respect_hold = admission.respect_hold and self._is_target_traffic(admission)
                 lane = self.lanes.choose(
                     admission,
                     respect_hold=respect_hold,
@@ -486,7 +492,7 @@ class CompletionService:
             # Süre sınırı isteğe aittir: başka hatta beklenen süre düşülür.
             max_wait = max(0.001, max_wait - admission.waited)
         should_leave = None
-        if admission.respect_hold and not self._uses_fleet(admission) and not turn.pinned:
+        if admission.respect_hold and self._is_target_traffic(admission) and not turn.pinned:
             # Sırada beklerken hesabın arızası öğrenilirse (öndeki istek başarısız
             # oldu) bekleyenler tek tek denenmesin: hepsi hattan ayrılsın.
             def should_leave(health: UpstreamHealth = lane.health) -> bool:
@@ -771,24 +777,27 @@ class CompletionService:
     ) -> AsyncIterator[StreamEvent]:
         """İsteği filoya veya Agent'a ayrılmış hedef siteye yönlendir."""
         admission = turn.admission if turn is not None else Admission()
-        if not self._uses_fleet(admission):
+        if self._is_target_traffic(admission):
             admission.used_target = True
             async for event in self._target_events(request, client_identity, turn):
                 yield event
             return
+
+        # Normal API, `/v1/ask` ve Telegram trafiği hedef siteye asla düşmez.
+        # Anahtar/model yoksa Agent hesabını tüketmek yerine açık hata verilir.
+        if not self._uses_fleet(admission):
+            raise UpstreamUnavailableError(
+                "The free provider fleet is not configured or enabled. Target-site "
+                "fallback is disabled because the target is reserved for Agent traffic."
+            )
 
         if turn is not None:
             turn.admission.sent = True
             if turn.ticket is not None:
                 turn.ticket.touched = True
 
-        async def target() -> AsyncIterator[StreamEvent]:
-            admission.used_target = True
-            async for event in self._target_events(request, client_identity, turn):
-                yield event
-
         assert self.fleet is not None  # `_uses_fleet` bunu daraltmaz.
-        async for event in self.fleet.stream(request, target):
+        async for event in self.fleet.stream(request):
             yield event
 
     async def _target_events(

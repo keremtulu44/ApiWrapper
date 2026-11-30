@@ -55,12 +55,16 @@ class Settings(BaseSettings):
     cors_allow_credentials: bool = False
 
     # ---------------------------------------------------------- provider fleet
-    #: Sohbet trafiğini ücretsiz OpenAI-uyumlu sağlayıcılara yönlendir. Kapalı
-    #: varsayılan mevcut hedef-site davranışını değiştirmez. Agent/otopilot ve
-    #: keepalive trafiği filo açıkken de hedef sitede kalır.
-    fleet_enabled: bool = False
+    #: Sohbet, `/v1/ask`, Telegram ve otopilot Max trafiğini ücretsiz
+    #: OpenAI-uyumlu sağlayıcılara yönlendir. Üretim varsayılanı açıktır;
+    #: sağlayıcı yapılandırılmadıysa hedefe kaçmak yerine açık hata verir.
+    fleet_enabled: bool = True
+    #: True: hedef web sitesi normal API, `/v1/ask`, Telegram, otopilot Max ve
+    #: keepalive için hiçbir koşulda kullanılmaz. Yalnız açık `agent` trafiğine
+    #: izin verilir. Filo boş/arızalıysa hedefe düşmek yerine açık hata döner.
+    target_agent_only: bool = True
     provider_order: Annotated[list[str], NoDecode] = Field(
-        default_factory=lambda: ["groq", "nvidia", "cloudflare", "target"]
+        default_factory=lambda: ["groq", "nvidia", "cloudflare"]
     )
     fleet_timeout_seconds: float = 300.0
 

@@ -25,31 +25,32 @@ services:
     envVars:
       - key: API_KEYS
         sync: false
-      # Network'teki tamamlanmış create-evaluation isteğini normal cURL olarak
-      # yapıştırın. Domain, yol, mode, cookie/token ve tarayıcı header'ları
-      # başlangıçta bundan çıkarılır; ham değer loglanmaz.
-      - key: UPSTREAM_CURL
-        sync: false
       - key: LOG_LEVEL
         value: INFO
       - key: LOG_JSON
         value: "true"
       - key: AUTH_DISABLED
         value: "false"
-      # KALICI değer `static`. Sunucudaki Chromium'un ürettiği token (`browser`)
-      # hedefte `403 recaptcha validation failed` alıyor (14 Kasım 2026 ölçümü);
-      # aynı çerez/gövde ile gerçek tarayıcıdan alınmış statik token çalışıyor ve
-      # UPSTREAM_CURL'ün gövdesinden kendiliğinden okunuyor. Burada `browser`
-      # yazılıysa cURL'deki token KULLANILMAZ (içe aktarım seçimi static'e çevirmez).
-      # 16/17 Kasım geri dönüşü bu satırı `browser`a döndürmüştü; 19 Kasım'da düzeltildi.
-      - key: RECAPTCHA_PROVIDER
-        value: static
-      # reCAPTCHA site key public'tir; cookie/token değildir.
-      - key: RECAPTCHA_SITE_KEY
-        value: 6LeTGMcsAAAAALuIlkVwIxaAuZA8VledA6d3Nnb0
-      - key: RECAPTCHA_VERSION
-        value: enterprise
-      - key: RECAPTCHA_ACTION
-        value: chat_submit
-      - key: RECAPTCHA_BROWSER_TIMEOUT
-        value: "45"
+      # Normal API, Telegram, /v1/ask, otopilot Max ve keepalive hedef siteye
+      # hiçbir koşulda düşmez. Hedef yalnız açık Agent trafiğine ayrılmıştır.
+      - key: TARGET_AGENT_ONLY
+        value: "true"
+      - key: FLEET_ENABLED
+        value: "true"
+      - key: PROVIDER_ORDER
+        value: groq,nvidia,cloudflare
+      # Çekirdek-3 secret/model değerleri Blueprint kurulumunda girilir.
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: NVIDIA_MODEL
+        sync: false
+      - key: CLOUDFLARE_API_KEY
+        sync: false
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_MODEL
+        sync: false

@@ -129,8 +129,9 @@ sıradan düşer), kart isteyenler (Cerebras — atlanabilir).
 ## 7. Mimari plan (yeni oturumda uygulanacak)
 
 **Değişmezler:** Dış kapı (`/v1/chat/completions`, `/v1/ask`) aynı kalır. Hedef site
-kodu silinmez; bir provider olarak durur (varsayılan sırada en sonda veya yalnız
-otonom). Sıra, devre kesici, metrik, Telegram altyapısı yeniden kullanılır.
+kodu yalnız açık Agent trafiği için durur; normal API, `/v1/ask`, Telegram,
+otopilot Max ve keepalive filosunda provider veya fallback değildir. Sıra, devre
+kesici, metrik ve Telegram altyapısı yeniden kullanılır.
 
 - **Faz 0 — Anahtar avı (kodsuz):** A-listesi hesapları + §6'daki 2. hesaplar
   açılır; paneldeki **gerçek limitler** bu belgenin §2 tablosuna işlenir; §8
@@ -141,7 +142,7 @@ otonom). Sıra, devre kesici, metrik, Telegram altyapısı yeniden kullanılır.
   Puter/Pollinations/Vercel/Together/SiliconFlow/Qwen/MiniMax hepsi bu sınıfla!) +
   `GeminiProvider` (ayrı adaptör; OpenAI-uyumlu uç doğrulanırsa o da compat olur) +
   `FleetRouter` (sıralı failover: 429/401/5xx → sıradaki provider) +
-  `PROVIDER_ORDER` env + hedef site en sonda. MockTransport'lı testler. Deploy.
+  `PROVIDER_ORDER` env; hedef-site fallback yok. MockTransport'lı testler. Deploy.
   **Çıktı: ilk kez "ölümsüz" sistem.**
 - **Faz 2 — Kota farkındalığı (1-2 oturum):** Provider başına günlük sayaç +
   RPM sınırlayıcı + `Retry-After`'a uyma; model eşleme (`model=fleet` → en iyi

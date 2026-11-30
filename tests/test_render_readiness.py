@@ -26,11 +26,26 @@ def test_liveness_stays_up_while_default_development_config_is_not_ready():
     assert readiness.status_code == 503
     issues = set(readiness.json()["issues"])
     assert {
-        "target_domain_not_configured",
+        "fleet_provider_missing",
         "default_development_api_key",
-        "recaptcha_static_token_missing",
     } <= issues
+    assert "target_domain_not_configured" not in issues
+    assert "recaptcha_static_token_missing" not in issues
     assert "sk-local-dev-key" not in readiness.text
+
+
+def test_agent_only_readiness_requires_free_provider_not_target_credentials():
+    settings = Settings(
+        _env_file=None,
+        api_keys=["sk-production"],
+        target_agent_only=True,
+        fleet_enabled=True,
+        groq_api_key="groq-secret",
+        groq_model="free-model",
+    )
+    registry = ModelRegistry.from_file("config/models.yaml")
+    issues = _deployment_issues(settings, registry, AccountPool(settings))
+    assert issues == []
 
 
 def test_readyz_accepts_complete_configuration_and_is_rate_limit_exempt():
@@ -105,27 +120,37 @@ def test_render_blueprint_is_single_instance_free_plan_and_secret_free():
     assert service["dockerfilePath"] == "./Dockerfile"
 
     env = {item["key"]: item for item in service["envVars"]}
-    for key in ("API_KEYS", "UPSTREAM_CURL"):
+    assert env["API_KEYS"]["sync"] is False
+    assert "value" not in env["API_KEYS"]
+    assert env["AUTH_DISABLED"]["value"] == "false"
+    assert env["TARGET_AGENT_ONLY"]["value"] == "true"
+    assert env["FLEET_ENABLED"]["value"] == "true"
+    assert env["PROVIDER_ORDER"]["value"] == "groq,nvidia,cloudflare"
+    for key in (
+        "GROQ_API_KEY",
+        "GROQ_MODEL",
+        "NVIDIA_API_KEY",
+        "NVIDIA_MODEL",
+        "CLOUDFLARE_API_KEY",
+        "CLOUDFLARE_ACCOUNT_ID",
+        "CLOUDFLARE_MODEL",
+    ):
         assert env[key]["sync"] is False
         assert "value" not in env[key]
-    assert env["AUTH_DISABLED"]["value"] == "false"
-    # Upstream parmak izi tek secret cURL'den çıkar; Blueprint ayrı ve birbiriyle
-    # eskiyebilecek domain/cookie/yol alanları istemez.
+    # Ana hedef hesapları ve reCAPTCHA tamamen Blueprint'ten çıkarıldı.
     assert not {
+        "UPSTREAM_CURL",
         "TARGET_DOMAIN",
         "UPSTREAM_COOKIE",
         "UPSTREAM_ACCESS_TOKEN",
         "UPSTREAM_STREAM_PATH",
         "UPSTREAM_EXTRA_HEADERS",
+        "RECAPTCHA_PROVIDER",
+        "RECAPTCHA_SITE_KEY",
+        "RECAPTCHA_VERSION",
+        "RECAPTCHA_ACTION",
+        "RECAPTCHA_BROWSER_TIMEOUT",
     } & env.keys()
-    # Kalıcı değer `static`: sunucuda üretilen token (`browser`) hedefte 403 alıyor
-    # (14 Kasım 2026 ölçümü, docs/LESSONS §3). `browser` yazılıysa cURL içe aktarımı
-    # statik token'ı atar; blueprint'ten kurulan servis hiç cevap veremezdi.
-    assert env["RECAPTCHA_PROVIDER"]["value"] == "static"
-    # Site key public'tir; gerçek cookie/token değerleri sync:false kalır.
-    assert env["RECAPTCHA_SITE_KEY"]["value"] == "6LeTGMcsAAAAALuIlkVwIxaAuZA8VledA6d3Nnb0"
-    assert env["RECAPTCHA_VERSION"]["value"] == "enterprise"
-    assert env["RECAPTCHA_ACTION"]["value"] == "chat_submit"
 
 
 def test_telegram_worker_dockerfile_starts_bot_without_a_start_command():

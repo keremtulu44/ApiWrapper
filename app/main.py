@@ -116,7 +116,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
 
     domain = settings.target_domain.strip()
-    if not domain or domain in ("localhost", "127.0.0.1"):
+    if not settings.target_agent_only and (
+        not domain or domain in ("localhost", "127.0.0.1")
+    ):
         logger.warning(
             "target_domain_not_configured",
             target_domain=domain or "(empty)",
@@ -214,7 +216,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         keepalive_runner=lambda *a, **kw: run_upstream_keepalive(*a, **kw),
     )
     app.state.slot_manager = slot_manager
-    slot_manager.start_initial_keepalives()
+    if settings.target_agent_only:
+        logger.info("target_keepalives_disabled", reason="target_reserved_for_agent")
+    else:
+        slot_manager.start_initial_keepalives()
 
     logger.info(
         "application_started",

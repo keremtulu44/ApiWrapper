@@ -38,6 +38,9 @@ def make_settings(**overrides) -> Settings:
         "target_domain": UPSTREAM_DOMAIN,
         "api_keys": [TEST_API_KEY],
         "recaptcha_provider": "noop",
+        # Eski hedef-wire testleri hedef yolu doğrudan sınar. Üretim varsayılanı
+        # `True`dır; Agent-yalnız politikasının testleri bunu ayrıca açar.
+        "target_agent_only": False,
         "rate_limit_enabled": False,
         "log_json": True,
         "log_level": "WARNING",

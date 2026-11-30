@@ -5,19 +5,21 @@
 
 ## Amaç
 
-Normal sohbet ve `/v1/ask` trafiğini sırasıyla Groq, NVIDIA ve Cloudflare'a
-aktarır. Bir sağlayıcı ilk metin parçasından önce `401`, `429`, ağ hatası veya
-`5xx` verirse sıradaki sağlayıcı denenir. Hepsi tükenirse `PROVIDER_ORDER`
-içindeki `target` son yedektir.
+Normal sohbet, `/v1/ask` ve Telegram trafiğini sırasıyla Groq, NVIDIA ve
+Cloudflare'a aktarır. Bir sağlayıcı ilk metin parçasından önce `401`, `429`, ağ
+hatası veya `5xx` verirse sıradaki sağlayıcı denenir. Hepsi tükenirse istek hata
+alır; hedef siteye kesinlikle düşmez.
 
-Agent/otopilot ile keepalive trafiği daima hedef web LLM'de kalır. Dış API yolu
-ve OpenAI istek/yanıt biçimi değişmez.
+Yalnız açık Agent trafiği hedef web LLM'de kalır. Otopilotun Max tarafı filoya
+gider; hedef keepalive'ları kapatılır. Dış API yolu ve OpenAI istek/yanıt biçimi
+değişmez.
 
 ## Ortam değişkenleri
 
 ```env
+TARGET_AGENT_ONLY=true
 FLEET_ENABLED=true
-PROVIDER_ORDER=groq,nvidia,cloudflare,target
+PROVIDER_ORDER=groq,nvidia,cloudflare
 FLEET_TIMEOUT_SECONDS=300
 
 GROQ_API_KEY=...
@@ -45,20 +47,24 @@ mevcut hedef-site davranışı korunur.
 - Kalıcı istek hataları (`400`, `403`, `404` vb.) başka sağlayıcıda tekrarlanmaz.
 - `401`, `429`, ağ hataları ve `5xx` geçici kabul edilir.
 - `Retry-After` son hata istemciye dönerse korunur.
-- Hedef sitenin wire contract'ı değiştirilmemiştir.
+- `target`, `PROVIDER_ORDER` içine yanlışlıkla yazılsa bile filo yönlendiricisi
+  tarafından yok sayılır; hedef-site fallback yolu yoktur.
+- Filo kapalı/boşsa normal API, Telegram ve `/v1/ask` açık `503` alır; hedef
+  hesap kullanılmaz.
+- Hedef sitenin Agent wire contract'ı değiştirilmemiştir.
 
 ## Canlıya alma
 
 1. Faz 0 listesinden gerçek hesap limitlerini ve geçerli model adlarını doğrula.
 2. Anahtarları Render secret olarak ekle; repoya veya belgeye yazma.
-3. Önce yalnız bir dış sağlayıcı ve `target` ile aç.
-4. Basit non-stream, stream ve `/v1/ask` isteğini doğrula.
-5. Sağlayıcıda bilinçli `429` üretip hedef-site yedeğini doğrula.
+3. Önce yalnız bir dış sağlayıcıyla aç.
+4. Basit non-stream, stream, Telegram ve `/v1/ask` isteğini doğrula.
+5. Sağlayıcıda bilinçli `429` üretip isteğin hedef siteye düşmeden hata aldığını doğrula.
 6. Sonra kalan iki sağlayıcıyı `PROVIDER_ORDER` listesine ekle.
 
-Her Render env değişikliği restart olduğu için filo ayarlarını taze
-`UPSTREAM_CURL` ve diğer bekleyen env değişiklikleriyle aynı bakım penceresinde
-gir.
+Render Blueprint ana hedef `UPSTREAM_CURL` ve reCAPTCHA değişkenlerini artık
+istemez. Agent cURL'ü gerektiğinde Telegram `/agent_curl` akışından verilir.
+Provider secret/model değişiklikleri yine restart üretir; toplu uygulanmalıdır.
 
 ## Test
 

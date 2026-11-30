@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 
 from app.core.errors import APIWrapperError, UpstreamError
 from app.core.logging import get_logger
@@ -11,26 +11,24 @@ from app.schemas.openai import ChatCompletionRequest
 from app.schemas.upstream import EventType, StreamEvent
 
 logger = get_logger(__name__)
-TargetFactory = Callable[[], AsyncIterator[StreamEvent]]
 
 
 class FleetRouter:
-    """Yapılandırılmış sağlayıcıları sırayla dener, hedef siteyi son yedek tutar."""
+    """Yapılandırılmış ücretsiz sağlayıcıları sırayla dener.
+
+    Hedef web sitesi bilinçli olarak bu yönlendiricinin parçası değildir. Normal
+    sohbet filosu tükenirse istek başarısız olur; Agent hesabına trafik sızmaz.
+    """
 
     def __init__(self, providers: list[BaseProvider], order: list[str]) -> None:
         by_name = {provider.name: provider for provider in providers}
         self.providers = [by_name[name] for name in order if name in by_name]
-        self.use_target = "target" in order or not self.providers
 
     @property
     def enabled(self) -> bool:
         return bool(self.providers)
 
-    async def stream(
-        self,
-        request: ChatCompletionRequest,
-        target: TargetFactory,
-    ) -> AsyncIterator[StreamEvent]:
+    async def stream(self, request: ChatCompletionRequest) -> AsyncIterator[StreamEvent]:
         last_error: ProviderError | None = None
         for provider in self.providers:
             visible = False
@@ -54,13 +52,12 @@ class FleetRouter:
                 if visible or not exc.retryable:
                     raise self._api_error(exc) from exc
 
-        if self.use_target:
-            async for event in target():
-                yield event
-            return
         if last_error is not None:
             raise self._api_error(last_error) from last_error
-        raise UpstreamError("No fleet provider is configured or available.")
+        raise UpstreamError(
+            "No free fleet provider is configured or available; target-site fallback "
+            "is disabled."
+        )
 
     @staticmethod
     def _api_error(error: ProviderError) -> APIWrapperError:

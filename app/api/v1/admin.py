@@ -267,6 +267,8 @@ async def effective_config(request: Request) -> dict[str, Any]:
         "stateless_sessions": settings.session_stateless,
         "fleet": {
             "enabled": settings.fleet_enabled,
+            "target_agent_only": settings.target_agent_only,
+            "target_fallback": False if settings.target_agent_only else None,
             "order": list(settings.provider_order),
             "configured": {
                 "groq": bool(settings.groq_api_key and settings.groq_model),

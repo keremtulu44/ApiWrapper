@@ -1427,9 +1427,10 @@ async def test_external_http_max_bridge_via_real_ask_endpoint() -> None:
     settings = Settings(
         _env_file=None,
         api_keys=["sk-ask-bridge"],
-        target_domain="target.example",
-        upstream_cookie=max_cookie,
-        recaptcha_static_token="test-recaptcha-token",
+            target_domain="target.example",
+            upstream_cookie=max_cookie,
+            recaptcha_static_token="test-recaptcha-token",
+            target_agent_only=False,
         session_warmup_on_startup=False,
         keepalive_enabled=False,
         upstream_keepalive_interval_seconds=0.0,
