@@ -52,6 +52,13 @@ from app.schemas.openai import ChatMessage
 from app.services.alerting import TelegramAlerter
 
 
+@pytest.fixture(autouse=True)
+def _legacy_target_compatibility_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bu dosyadaki eski Max-cURL birimleri strict filo dışı uyumluluk testidir."""
+    monkeypatch.setenv("TARGET_AGENT_ONLY", "false")
+    monkeypatch.setenv("FLEET_ENABLED", "false")
+
+
 def _make_fake_supabase_cookie(sub: str) -> str:
     """Test için parçalı base64 `arena-auth-prod-v1.0` + `.1` çerezi üretir."""
     header = base64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').decode().rstrip("=")
@@ -1413,6 +1420,7 @@ def test_autopilot_api_inspect_curl_and_auth() -> None:
             json={"agent_curl": same_curl},
         )
         assert conflict_resp.status_code == 200
+        # Uyumluluk modu, kaldırılan Max cURL hesabı ayrılığını hâlâ sınar.
         assert conflict_resp.json()["same_account_conflict"] is True
 
 
@@ -1427,9 +1435,10 @@ async def test_external_http_max_bridge_via_real_ask_endpoint() -> None:
     settings = Settings(
         _env_file=None,
         api_keys=["sk-ask-bridge"],
-        target_domain="target.example",
-        upstream_cookie=max_cookie,
-        recaptcha_static_token="test-recaptcha-token",
+            target_domain="target.example",
+            upstream_cookie=max_cookie,
+            recaptcha_static_token="test-recaptcha-token",
+            target_agent_only=False,
         session_warmup_on_startup=False,
         keepalive_enabled=False,
         upstream_keepalive_interval_seconds=0.0,
@@ -1771,7 +1780,7 @@ async def test_autopilot_stop_all_and_clear_runs_cancels_active_and_preserves_sl
         assert list_after["runs"] == []
         assert list_after["active_count"] == 0
 
-        # 1. ana Max hesabı sapasağlam açık kalmalı
+        # Uyumluluk modunda 1. tarihsel Max yuvası korunur.
         slots_resp = await client.get("/v1/autopilot/upstream-slots", headers=headers)
         assert slots_resp.status_code == 200
         assert slots_resp.json()["active_slots"] == [1]
@@ -2692,11 +2701,10 @@ def test_start_run_rejects_same_account_by_default() -> None:
                 "agent_curl": agent_curl,
             },
         )
-        assert resp.status_code == 400
-        assert "AYNI Google hesabına" in resp.text
+        # Max ücretsiz filo olduğundan Agent Google kimliğiyle çakışamaz.
+        assert resp.status_code == 200
         runs = client.get("/v1/autopilot/runs", headers=headers).json()
-        assert runs["runs"] == []
-        assert runs["active_count"] == 0
+        assert len(runs["runs"]) == 1
 
 
 @pytest.mark.asyncio

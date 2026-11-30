@@ -64,13 +64,49 @@ def _deployment_issues(
     oluşturabilir. Dönen kodlar gizli değer içermez ve istemciye gösterilebilir.
     """
     issues: list[str] = []
-    target = settings.target_domain.strip().lower()
-    hostname = target.split(":", 1)[0]
-    if hostname in {"", "localhost", "127.0.0.1", "::1", "[::1]"} or target in {
-        "example.com",
-        "example-llm.com",
-    }:
-        issues.append("target_domain_not_configured")
+    target_disabled = settings.target_agent_only
+    if target_disabled:
+        configured_fleet = any(
+            (
+                bool(
+                    (settings.groq_api_key.strip() or settings.groq_api_key_2.strip())
+                    and settings.groq_model.strip()
+                ),
+                bool(
+                    (settings.nvidia_api_key.strip() or settings.nvidia_api_key_2.strip())
+                    and settings.nvidia_model.strip()
+                ),
+                bool(
+                    settings.cloudflare_model.strip()
+                    and (
+                        (
+                            settings.cloudflare_api_key.strip()
+                            and settings.cloudflare_account_id.strip()
+                        )
+                        or (
+                            settings.cloudflare_api_key_2.strip()
+                            and settings.cloudflare_account_id_2.strip()
+                        )
+                    )
+                ),
+                bool(
+                    (settings.gemini_api_key.strip() or settings.gemini_api_key_2.strip())
+                    and settings.gemini_model.strip()
+                ),
+            )
+        )
+        if not settings.fleet_enabled:
+            issues.append("fleet_disabled")
+        if not configured_fleet:
+            issues.append("fleet_provider_missing")
+    else:
+        target = settings.target_domain.strip().lower()
+        hostname = target.split(":", 1)[0]
+        if hostname in {"", "localhost", "127.0.0.1", "::1", "[::1]"} or target in {
+            "example.com",
+            "example-llm.com",
+        }:
+            issues.append("target_domain_not_configured")
 
     if settings.auth_disabled:
         issues.append("authentication_disabled")
@@ -106,17 +142,19 @@ def _deployment_issues(
         except OSError:
             issues.append("autopilot_state_dir_not_writable")
 
-    provider = settings.recaptcha_provider
-    if provider == "browser" and not settings.recaptcha_site_key.strip():
-        issues.append("recaptcha_site_key_missing")
-    elif provider == "external" and not settings.recaptcha_external_url.strip():
-        issues.append("recaptcha_external_url_missing")
-    # Static kipte hesapların tamamı kendi token'ını taşıyorsa global değer gerekmez.
-    elif provider == "static" and not settings.recaptcha_static_token.strip() and (
-        accounts.size == 0
-        or any(not account.has_own_captcha_token for account in accounts.accounts)
-    ):
-        issues.append("recaptcha_static_token_missing")
+    # Hedef site kapalıyken onun CAPTCHA yapılandırması readiness'i etkilemez.
+    if not target_disabled:
+        provider = settings.recaptcha_provider
+        if provider == "browser" and not settings.recaptcha_site_key.strip():
+            issues.append("recaptcha_site_key_missing")
+        elif provider == "external" and not settings.recaptcha_external_url.strip():
+            issues.append("recaptcha_external_url_missing")
+        # Static kipte hesapların tamamı kendi token'ını taşıyorsa global değer gerekmez.
+        elif provider == "static" and not settings.recaptcha_static_token.strip() and (
+            accounts.size == 0
+            or any(not account.has_own_captcha_token for account in accounts.accounts)
+        ):
+            issues.append("recaptcha_static_token_missing")
     return issues
 
 

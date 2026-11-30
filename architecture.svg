@@ -1,0 +1,409 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3750" height="753" viewBox="0 0 3750 753">
+<style>text{font-family:Arial,sans-serif}.node{stroke:#334155;stroke-width:.8}.edge{stroke:#64748b;stroke-width:.45;opacity:.18}.title{font-size:22px;font-weight:700}.group{font-size:15px;font-weight:700}.label{font-size:10px}</style>
+<rect width="100%" height="100%" fill="#f8fafc"/>
+<text x="22" y="30" class="title">ApiWrapper iç bağımlılık ağacı</text>
+<text x="22" y="52" font-size="12">83 modül · 305 iç import · yeşil: ücretsiz filo/Agent · kırmızı: devre dışı hedef-site mirası · mavi: ortak</text>
+<rect x="22" y="65" width="14" height="14" fill="#dcfce7" stroke="#334155"/><text x="42" y="76" font-size="11">aktif filo</text>
+<rect x="130" y="65" width="14" height="14" fill="#fee2e2" stroke="#334155"/><text x="150" y="76" font-size="11">runtime dışı hedef mirası</text>
+<rect x="320" y="65" width="14" height="14" fill="#dbeafe" stroke="#334155"/><text x="340" y="76" font-size="11">ortak altyapı</text>
+<line class="edge" x1="308" y1="151.5" x2="22" y2="185.5"/>
+<line class="edge" x1="308" y1="151.5" x2="952" y2="151.5"/>
+<line class="edge" x1="308" y1="151.5" x2="952" y2="219.5"/>
+<line class="edge" x1="308" y1="151.5" x2="1882" y2="151.5"/>
+<line class="edge" x1="308" y1="151.5" x2="1882" y2="185.5"/>
+<line class="edge" x1="308" y1="151.5" x2="3122" y2="219.5"/>
+<line class="edge" x1="308" y1="185.5" x2="1882" y2="151.5"/>
+<line class="edge" x1="308" y1="219.5" x2="1882" y2="151.5"/>
+<line class="edge" x1="308" y1="219.5" x2="3122" y2="219.5"/>
+<line class="edge" x1="618" y1="151.5" x2="952" y2="151.5"/>
+<line class="edge" x1="618" y1="151.5" x2="2192" y2="253.5"/>
+<line class="edge" x1="618" y1="151.5" x2="2192" y2="355.5"/>
+<line class="edge" x1="618" y1="151.5" x2="2192" y2="423.5"/>
+<line class="edge" x1="618" y1="151.5" x2="2192" y2="593.5"/>
+<line class="edge" x1="618" y1="151.5" x2="2812" y2="253.5"/>
+<line class="edge" x1="618" y1="185.5" x2="952" y2="219.5"/>
+<line class="edge" x1="618" y1="185.5" x2="952" y2="253.5"/>
+<line class="edge" x1="618" y1="219.5" x2="952" y2="253.5"/>
+<line class="edge" x1="618" y1="287.5" x2="332" y2="151.5"/>
+<line class="edge" x1="618" y1="287.5" x2="952" y2="219.5"/>
+<line class="edge" x1="618" y1="287.5" x2="952" y2="253.5"/>
+<line class="edge" x1="618" y1="287.5" x2="952" y2="287.5"/>
+<line class="edge" x1="618" y1="287.5" x2="952" y2="389.5"/>
+<line class="edge" x1="618" y1="287.5" x2="2192" y2="151.5"/>
+<line class="edge" x1="618" y1="287.5" x2="2192" y2="423.5"/>
+<line class="edge" x1="618" y1="287.5" x2="2192" y2="593.5"/>
+<line class="edge" x1="618" y1="287.5" x2="2812" y2="151.5"/>
+<line class="edge" x1="618" y1="287.5" x2="2812" y2="185.5"/>
+<line class="edge" x1="618" y1="287.5" x2="2812" y2="219.5"/>
+<line class="edge" x1="618" y1="287.5" x2="2812" y2="253.5"/>
+<line class="edge" x1="618" y1="287.5" x2="2812" y2="423.5"/>
+<line class="edge" x1="618" y1="321.5" x2="22" y2="151.5"/>
+<line class="edge" x1="618" y1="321.5" x2="332" y2="151.5"/>
+<line class="edge" x1="618" y1="321.5" x2="332" y2="185.5"/>
+<line class="edge" x1="618" y1="321.5" x2="332" y2="219.5"/>
+<line class="edge" x1="618" y1="321.5" x2="952" y2="151.5"/>
+<line class="edge" x1="618" y1="321.5" x2="952" y2="185.5"/>
+<line class="edge" x1="618" y1="321.5" x2="952" y2="219.5"/>
+<line class="edge" x1="618" y1="321.5" x2="952" y2="253.5"/>
+<line class="edge" x1="618" y1="321.5" x2="952" y2="287.5"/>
+<line class="edge" x1="618" y1="321.5" x2="952" y2="389.5"/>
+<line class="edge" x1="618" y1="321.5" x2="1882" y2="151.5"/>
+<line class="edge" x1="618" y1="321.5" x2="2192" y2="219.5"/>
+<line class="edge" x1="618" y1="321.5" x2="2192" y2="253.5"/>
+<line class="edge" x1="618" y1="321.5" x2="2192" y2="321.5"/>
+<line class="edge" x1="618" y1="321.5" x2="2192" y2="559.5"/>
+<line class="edge" x1="618" y1="321.5" x2="2192" y2="661.5"/>
+<line class="edge" x1="618" y1="321.5" x2="2812" y2="253.5"/>
+<line class="edge" x1="618" y1="321.5" x2="3122" y2="219.5"/>
+<line class="edge" x1="618" y1="321.5" x2="3122" y2="253.5"/>
+<line class="edge" x1="618" y1="321.5" x2="3122" y2="287.5"/>
+<line class="edge" x1="618" y1="355.5" x2="642" y2="185.5"/>
+<line class="edge" x1="618" y1="355.5" x2="642" y2="253.5"/>
+<line class="edge" x1="618" y1="355.5" x2="642" y2="321.5"/>
+<line class="edge" x1="618" y1="355.5" x2="642" y2="389.5"/>
+<line class="edge" x1="618" y1="355.5" x2="642" y2="457.5"/>
+<line class="edge" x1="618" y1="355.5" x2="952" y2="151.5"/>
+<line class="edge" x1="618" y1="355.5" x2="952" y2="219.5"/>
+<line class="edge" x1="618" y1="355.5" x2="952" y2="253.5"/>
+<line class="edge" x1="618" y1="355.5" x2="952" y2="389.5"/>
+<line class="edge" x1="618" y1="355.5" x2="2812" y2="253.5"/>
+<line class="edge" x1="618" y1="355.5" x2="2812" y2="389.5"/>
+<line class="edge" x1="618" y1="389.5" x2="332" y2="151.5"/>
+<line class="edge" x1="618" y1="389.5" x2="332" y2="185.5"/>
+<line class="edge" x1="618" y1="389.5" x2="332" y2="219.5"/>
+<line class="edge" x1="618" y1="389.5" x2="952" y2="219.5"/>
+<line class="edge" x1="618" y1="389.5" x2="952" y2="253.5"/>
+<line class="edge" x1="618" y1="389.5" x2="952" y2="389.5"/>
+<line class="edge" x1="618" y1="389.5" x2="1882" y2="151.5"/>
+<line class="edge" x1="618" y1="389.5" x2="2192" y2="253.5"/>
+<line class="edge" x1="618" y1="389.5" x2="2192" y2="321.5"/>
+<line class="edge" x1="618" y1="389.5" x2="2192" y2="559.5"/>
+<line class="edge" x1="618" y1="389.5" x2="3122" y2="253.5"/>
+<line class="edge" x1="618" y1="423.5" x2="332" y2="151.5"/>
+<line class="edge" x1="618" y1="423.5" x2="952" y2="151.5"/>
+<line class="edge" x1="618" y1="423.5" x2="952" y2="219.5"/>
+<line class="edge" x1="618" y1="423.5" x2="952" y2="287.5"/>
+<line class="edge" x1="618" y1="423.5" x2="952" y2="389.5"/>
+<line class="edge" x1="618" y1="423.5" x2="2192" y2="151.5"/>
+<line class="edge" x1="618" y1="423.5" x2="2192" y2="355.5"/>
+<line class="edge" x1="618" y1="423.5" x2="2812" y2="185.5"/>
+<line class="edge" x1="618" y1="457.5" x2="332" y2="151.5"/>
+<line class="edge" x1="618" y1="457.5" x2="952" y2="389.5"/>
+<line class="edge" x1="618" y1="457.5" x2="1882" y2="151.5"/>
+<line class="edge" x1="618" y1="457.5" x2="2192" y2="355.5"/>
+<line class="edge" x1="928" y1="117.5" x2="642" y2="185.5"/>
+<line class="edge" x1="928" y1="151.5" x2="642" y2="219.5"/>
+<line class="edge" x1="928" y1="185.5" x2="642" y2="253.5"/>
+<line class="edge" x1="928" y1="185.5" x2="642" y2="287.5"/>
+<line class="edge" x1="928" y1="185.5" x2="952" y2="151.5"/>
+<line class="edge" x1="928" y1="185.5" x2="952" y2="253.5"/>
+<line class="edge" x1="928" y1="185.5" x2="2812" y2="151.5"/>
+<line class="edge" x1="928" y1="185.5" x2="2812" y2="253.5"/>
+<line class="edge" x1="928" y1="185.5" x2="2812" y2="355.5"/>
+<line class="edge" x1="928" y1="185.5" x2="2812" y2="389.5"/>
+<line class="edge" x1="928" y1="185.5" x2="2812" y2="423.5"/>
+<line class="edge" x1="928" y1="185.5" x2="2812" y2="457.5"/>
+<line class="edge" x1="928" y1="185.5" x2="3122" y2="219.5"/>
+<line class="edge" x1="928" y1="219.5" x2="642" y2="185.5"/>
+<line class="edge" x1="928" y1="219.5" x2="642" y2="253.5"/>
+<line class="edge" x1="928" y1="219.5" x2="642" y2="287.5"/>
+<line class="edge" x1="928" y1="219.5" x2="642" y2="355.5"/>
+<line class="edge" x1="928" y1="219.5" x2="642" y2="389.5"/>
+<line class="edge" x1="928" y1="253.5" x2="952" y2="151.5"/>
+<line class="edge" x1="928" y1="253.5" x2="2812" y2="151.5"/>
+<line class="edge" x1="928" y1="253.5" x2="2812" y2="287.5"/>
+<line class="edge" x1="928" y1="321.5" x2="642" y2="185.5"/>
+<line class="edge" x1="928" y1="321.5" x2="642" y2="355.5"/>
+<line class="edge" x1="928" y1="321.5" x2="642" y2="389.5"/>
+<line class="edge" x1="928" y1="321.5" x2="952" y2="253.5"/>
+<line class="edge" x1="928" y1="321.5" x2="2192" y2="219.5"/>
+<line class="edge" x1="928" y1="321.5" x2="2192" y2="253.5"/>
+<line class="edge" x1="928" y1="321.5" x2="2812" y2="253.5"/>
+<line class="edge" x1="928" y1="321.5" x2="3122" y2="219.5"/>
+<line class="edge" x1="928" y1="355.5" x2="1882" y2="151.5"/>
+<line class="edge" x1="928" y1="355.5" x2="2192" y2="253.5"/>
+<line class="edge" x1="928" y1="355.5" x2="2812" y2="253.5"/>
+<line class="edge" x1="928" y1="389.5" x2="642" y2="185.5"/>
+<line class="edge" x1="928" y1="389.5" x2="642" y2="287.5"/>
+<line class="edge" x1="928" y1="389.5" x2="642" y2="355.5"/>
+<line class="edge" x1="928" y1="389.5" x2="642" y2="423.5"/>
+<line class="edge" x1="928" y1="389.5" x2="952" y2="253.5"/>
+<line class="edge" x1="928" y1="389.5" x2="2192" y2="219.5"/>
+<line class="edge" x1="928" y1="389.5" x2="2812" y2="253.5"/>
+<line class="edge" x1="928" y1="389.5" x2="2812" y2="389.5"/>
+<line class="edge" x1="928" y1="389.5" x2="3122" y2="219.5"/>
+<line class="edge" x1="928" y1="457.5" x2="642" y2="253.5"/>
+<line class="edge" x1="928" y1="457.5" x2="642" y2="321.5"/>
+<line class="edge" x1="928" y1="457.5" x2="952" y2="151.5"/>
+<line class="edge" x1="928" y1="457.5" x2="952" y2="185.5"/>
+<line class="edge" x1="928" y1="457.5" x2="952" y2="253.5"/>
+<line class="edge" x1="928" y1="457.5" x2="2192" y2="151.5"/>
+<line class="edge" x1="928" y1="457.5" x2="2192" y2="219.5"/>
+<line class="edge" x1="928" y1="457.5" x2="2192" y2="321.5"/>
+<line class="edge" x1="928" y1="457.5" x2="2192" y2="559.5"/>
+<line class="edge" x1="928" y1="457.5" x2="2192" y2="627.5"/>
+<line class="edge" x1="928" y1="457.5" x2="2192" y2="661.5"/>
+<line class="edge" x1="928" y1="457.5" x2="2812" y2="185.5"/>
+<line class="edge" x1="928" y1="457.5" x2="2812" y2="321.5"/>
+<line class="edge" x1="1238" y1="219.5" x2="952" y2="253.5"/>
+<line class="edge" x1="1238" y1="321.5" x2="952" y2="151.5"/>
+<line class="edge" x1="1238" y1="321.5" x2="952" y2="219.5"/>
+<line class="edge" x1="1238" y1="321.5" x2="952" y2="253.5"/>
+<line class="edge" x1="1238" y1="321.5" x2="952" y2="287.5"/>
+<line class="edge" x1="1238" y1="321.5" x2="952" y2="355.5"/>
+<line class="edge" x1="1238" y1="321.5" x2="952" y2="389.5"/>
+<line class="edge" x1="1238" y1="321.5" x2="3122" y2="219.5"/>
+<line class="edge" x1="1238" y1="389.5" x2="952" y2="151.5"/>
+<line class="edge" x1="1238" y1="389.5" x2="952" y2="219.5"/>
+<line class="edge" x1="1238" y1="389.5" x2="952" y2="253.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="332" y2="253.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="642" y2="253.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="642" y2="457.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="952" y2="151.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="952" y2="219.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="952" y2="253.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="952" y2="321.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="1572" y2="117.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="2192" y2="151.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="2192" y2="219.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="2192" y2="253.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="2192" y2="287.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="2192" y2="321.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="2192" y2="355.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="2192" y2="389.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="2192" y2="593.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="2502" y2="151.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="2812" y2="219.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="2812" y2="253.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="2812" y2="321.5"/>
+<line class="edge" x1="1548" y1="117.5" x2="3122" y2="287.5"/>
+<line class="edge" x1="1858" y1="117.5" x2="952" y2="151.5"/>
+<line class="edge" x1="1858" y1="117.5" x2="1572" y2="151.5"/>
+<line class="edge" x1="1858" y1="117.5" x2="1572" y2="185.5"/>
+<line class="edge" x1="1858" y1="117.5" x2="1572" y2="219.5"/>
+<line class="edge" x1="1858" y1="151.5" x2="1882" y2="151.5"/>
+<line class="edge" x1="1858" y1="151.5" x2="1882" y2="185.5"/>
+<line class="edge" x1="1858" y1="185.5" x2="952" y2="287.5"/>
+<line class="edge" x1="1858" y1="185.5" x2="1572" y2="151.5"/>
+<line class="edge" x1="1858" y1="185.5" x2="1882" y2="151.5"/>
+<line class="edge" x1="1858" y1="185.5" x2="1882" y2="185.5"/>
+<line class="edge" x1="1858" y1="219.5" x2="952" y2="219.5"/>
+<line class="edge" x1="1858" y1="219.5" x2="952" y2="253.5"/>
+<line class="edge" x1="1858" y1="219.5" x2="952" y2="287.5"/>
+<line class="edge" x1="1858" y1="219.5" x2="1572" y2="151.5"/>
+<line class="edge" x1="1858" y1="219.5" x2="1882" y2="151.5"/>
+<line class="edge" x1="1858" y1="219.5" x2="1882" y2="185.5"/>
+<line class="edge" x1="2478" y1="151.5" x2="952" y2="151.5"/>
+<line class="edge" x1="2478" y1="151.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="151.5" x2="952" y2="287.5"/>
+<line class="edge" x1="2478" y1="185.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="185.5" x2="2192" y2="321.5"/>
+<line class="edge" x1="2478" y1="219.5" x2="952" y2="151.5"/>
+<line class="edge" x1="2478" y1="219.5" x2="952" y2="185.5"/>
+<line class="edge" x1="2478" y1="219.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="219.5" x2="2502" y2="151.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="22" y2="151.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="22" y2="185.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="22" y2="219.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="952" y2="151.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="952" y2="185.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="952" y2="219.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="952" y2="287.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="1572" y2="219.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="1882" y2="151.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="1882" y2="185.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="2192" y2="151.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="2192" y2="185.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="2192" y2="219.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="2192" y2="321.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="2192" y2="355.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="2192" y2="423.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="2192" y2="559.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="2192" y2="593.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="2192" y2="661.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="2812" y2="253.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="2812" y2="389.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="2812" y2="457.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="2812" y2="491.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="3122" y2="219.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="3122" y2="253.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="3122" y2="321.5"/>
+<line class="edge" x1="2478" y1="253.5" x2="3122" y2="355.5"/>
+<line class="edge" x1="2478" y1="287.5" x2="952" y2="151.5"/>
+<line class="edge" x1="2478" y1="287.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="287.5" x2="2192" y2="219.5"/>
+<line class="edge" x1="2478" y1="287.5" x2="2192" y2="321.5"/>
+<line class="edge" x1="2478" y1="287.5" x2="2192" y2="559.5"/>
+<line class="edge" x1="2478" y1="287.5" x2="2192" y2="661.5"/>
+<line class="edge" x1="2478" y1="321.5" x2="952" y2="151.5"/>
+<line class="edge" x1="2478" y1="321.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="321.5" x2="952" y2="287.5"/>
+<line class="edge" x1="2478" y1="321.5" x2="2192" y2="151.5"/>
+<line class="edge" x1="2478" y1="321.5" x2="2192" y2="185.5"/>
+<line class="edge" x1="2478" y1="321.5" x2="2192" y2="219.5"/>
+<line class="edge" x1="2478" y1="321.5" x2="2192" y2="559.5"/>
+<line class="edge" x1="2478" y1="321.5" x2="2192" y2="627.5"/>
+<line class="edge" x1="2478" y1="321.5" x2="2192" y2="661.5"/>
+<line class="edge" x1="2478" y1="355.5" x2="952" y2="219.5"/>
+<line class="edge" x1="2478" y1="355.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="389.5" x2="952" y2="151.5"/>
+<line class="edge" x1="2478" y1="389.5" x2="2192" y2="423.5"/>
+<line class="edge" x1="2478" y1="389.5" x2="2192" y2="457.5"/>
+<line class="edge" x1="2478" y1="389.5" x2="2192" y2="491.5"/>
+<line class="edge" x1="2478" y1="389.5" x2="2192" y2="525.5"/>
+<line class="edge" x1="2478" y1="423.5" x2="952" y2="151.5"/>
+<line class="edge" x1="2478" y1="423.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="423.5" x2="952" y2="287.5"/>
+<line class="edge" x1="2478" y1="423.5" x2="3122" y2="185.5"/>
+<line class="edge" x1="2478" y1="457.5" x2="952" y2="151.5"/>
+<line class="edge" x1="2478" y1="457.5" x2="952" y2="219.5"/>
+<line class="edge" x1="2478" y1="457.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="457.5" x2="2192" y2="423.5"/>
+<line class="edge" x1="2478" y1="491.5" x2="952" y2="151.5"/>
+<line class="edge" x1="2478" y1="491.5" x2="952" y2="219.5"/>
+<line class="edge" x1="2478" y1="491.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="491.5" x2="2192" y2="423.5"/>
+<line class="edge" x1="2478" y1="525.5" x2="952" y2="219.5"/>
+<line class="edge" x1="2478" y1="525.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="525.5" x2="2192" y2="423.5"/>
+<line class="edge" x1="2478" y1="559.5" x2="952" y2="151.5"/>
+<line class="edge" x1="2478" y1="559.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="559.5" x2="952" y2="287.5"/>
+<line class="edge" x1="2478" y1="593.5" x2="952" y2="151.5"/>
+<line class="edge" x1="2478" y1="593.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="593.5" x2="952" y2="287.5"/>
+<line class="edge" x1="2478" y1="593.5" x2="3122" y2="185.5"/>
+<line class="edge" x1="2478" y1="593.5" x2="3122" y2="219.5"/>
+<line class="edge" x1="2478" y1="627.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2478" y1="661.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2788" y1="151.5" x2="642" y2="253.5"/>
+<line class="edge" x1="2788" y1="151.5" x2="952" y2="185.5"/>
+<line class="edge" x1="2788" y1="151.5" x2="952" y2="253.5"/>
+<line class="edge" x1="2788" y1="151.5" x2="2192" y2="559.5"/>
+<line class="edge" x1="3098" y1="151.5" x2="952" y2="253.5"/>
+<line class="edge" x1="3098" y1="185.5" x2="952" y2="287.5"/>
+<line class="edge" x1="3098" y1="219.5" x2="952" y2="151.5"/>
+<line class="edge" x1="3098" y1="219.5" x2="952" y2="253.5"/>
+<line class="edge" x1="3098" y1="219.5" x2="2812" y2="151.5"/>
+<line class="edge" x1="3098" y1="253.5" x2="952" y2="151.5"/>
+<line class="edge" x1="3098" y1="253.5" x2="952" y2="253.5"/>
+<line class="edge" x1="3098" y1="253.5" x2="952" y2="287.5"/>
+<line class="edge" x1="3098" y1="253.5" x2="2192" y2="151.5"/>
+<line class="edge" x1="3098" y1="253.5" x2="2812" y2="151.5"/>
+<line class="edge" x1="3098" y1="253.5" x2="2812" y2="185.5"/>
+<line class="edge" x1="3098" y1="253.5" x2="2812" y2="355.5"/>
+<line class="edge" x1="3098" y1="253.5" x2="2812" y2="389.5"/>
+<line class="edge" x1="3098" y1="253.5" x2="2812" y2="423.5"/>
+<line class="edge" x1="3098" y1="253.5" x2="2812" y2="457.5"/>
+<line class="edge" x1="3098" y1="253.5" x2="3122" y2="151.5"/>
+<line class="edge" x1="3098" y1="321.5" x2="952" y2="151.5"/>
+<line class="edge" x1="3098" y1="321.5" x2="952" y2="253.5"/>
+<line class="edge" x1="3098" y1="321.5" x2="2812" y2="151.5"/>
+<line class="edge" x1="3098" y1="321.5" x2="2812" y2="287.5"/>
+<line class="edge" x1="3098" y1="355.5" x2="952" y2="151.5"/>
+<line class="edge" x1="3098" y1="355.5" x2="952" y2="253.5"/>
+<line class="edge" x1="3098" y1="355.5" x2="2812" y2="423.5"/>
+<line class="edge" x1="3098" y1="423.5" x2="952" y2="151.5"/>
+<line class="edge" x1="3098" y1="423.5" x2="952" y2="253.5"/>
+<line class="edge" x1="3098" y1="423.5" x2="2812" y2="151.5"/>
+<line class="edge" x1="3098" y1="457.5" x2="952" y2="253.5"/>
+<line class="edge" x1="3098" y1="491.5" x2="952" y2="253.5"/>
+<line class="edge" x1="3098" y1="491.5" x2="1882" y2="185.5"/>
+<line class="edge" x1="3408" y1="287.5" x2="952" y2="253.5"/>
+<text x="22" y="98" class="group">adapters</text>
+<g><title>app.adapters</title><rect class="node" x="22" y="105" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="29" y="122">adapters</text></g>
+<g><title>app.adapters.openai_to_upstream</title><rect class="node" x="22" y="139" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="29" y="156">adapters.openai_to_upstream</text></g>
+<g><title>app.adapters.prompt_builder</title><rect class="node" x="22" y="173" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="29" y="190">adapters.prompt_builder</text></g>
+<g><title>app.adapters.upstream_to_openai</title><rect class="node" x="22" y="207" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="29" y="224">adapters.upstream_to_openai</text></g>
+<text x="332" y="98" class="group">api</text>
+<g><title>app.api</title><rect class="node" x="332" y="105" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="339" y="122">api</text></g>
+<g><title>app.api.deps</title><rect class="node" x="332" y="139" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="339" y="156">api.deps</text></g>
+<g><title>app.api.disconnect</title><rect class="node" x="332" y="173" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="339" y="190">api.disconnect</text></g>
+<g><title>app.api.streaming</title><rect class="node" x="332" y="207" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="339" y="224">api.streaming</text></g>
+<g><title>app.api.v1</title><rect class="node" x="332" y="241" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="339" y="258">api.v1</text></g>
+<g><title>app.api.v1.admin</title><rect class="node" x="332" y="275" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="339" y="292">api.v1.admin</text></g>
+<g><title>app.api.v1.ask</title><rect class="node" x="332" y="309" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="339" y="326">api.v1.ask</text></g>
+<g><title>app.api.v1.autopilot</title><rect class="node" x="332" y="343" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="339" y="360">api.v1.autopilot</text></g>
+<g><title>app.api.v1.chat</title><rect class="node" x="332" y="377" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="339" y="394">api.v1.chat</text></g>
+<g><title>app.api.v1.health</title><rect class="node" x="332" y="411" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="339" y="428">api.v1.health</text></g>
+<g><title>app.api.v1.models</title><rect class="node" x="332" y="445" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="339" y="462">api.v1.models</text></g>
+<text x="642" y="98" class="group">autopilot</text>
+<g><title>app.autopilot</title><rect class="node" x="642" y="105" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="649" y="122">autopilot</text></g>
+<g><title>app.autopilot.__main__</title><rect class="node" x="642" y="139" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="649" y="156">autopilot.__main__</text></g>
+<g><title>app.autopilot.agent_client</title><rect class="node" x="642" y="173" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="649" y="190">autopilot.agent_client</text></g>
+<g><title>app.autopilot.cli</title><rect class="node" x="642" y="207" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="649" y="224">autopilot.cli</text></g>
+<g><title>app.autopilot.curl_parse</title><rect class="node" x="642" y="241" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="649" y="258">autopilot.curl_parse</text></g>
+<g><title>app.autopilot.events_parser</title><rect class="node" x="642" y="275" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="649" y="292">autopilot.events_parser</text></g>
+<g><title>app.autopilot.manager</title><rect class="node" x="642" y="309" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="649" y="326">autopilot.manager</text></g>
+<g><title>app.autopilot.max_bridge</title><rect class="node" x="642" y="343" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="649" y="360">autopilot.max_bridge</text></g>
+<g><title>app.autopilot.orchestrator</title><rect class="node" x="642" y="377" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="649" y="394">autopilot.orchestrator</text></g>
+<g><title>app.autopilot.prompts</title><rect class="node" x="642" y="411" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="649" y="428">autopilot.prompts</text></g>
+<g><title>app.autopilot.upstream_slots</title><rect class="node" x="642" y="445" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="649" y="462">autopilot.upstream_slots</text></g>
+<text x="952" y="98" class="group">core</text>
+<g><title>app.core</title><rect class="node" x="952" y="105" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="959" y="122">core</text></g>
+<g><title>app.core.config</title><rect class="node" x="952" y="139" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="959" y="156">core.config</text></g>
+<g><title>app.core.diagnostics</title><rect class="node" x="952" y="173" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="959" y="190">core.diagnostics</text></g>
+<g><title>app.core.errors</title><rect class="node" x="952" y="207" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="959" y="224">core.errors</text></g>
+<g><title>app.core.logging</title><rect class="node" x="952" y="241" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="959" y="258">core.logging</text></g>
+<g><title>app.core.metrics</title><rect class="node" x="952" y="275" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="959" y="292">core.metrics</text></g>
+<g><title>app.core.middleware</title><rect class="node" x="952" y="309" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="959" y="326">core.middleware</text></g>
+<g><title>app.core.rate_limit</title><rect class="node" x="952" y="343" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="959" y="360">core.rate_limit</text></g>
+<g><title>app.core.security</title><rect class="node" x="952" y="377" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="959" y="394">core.security</text></g>
+<text x="1262" y="98" class="group">main</text>
+<g><title>app.main</title><rect class="node" x="1262" y="105" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="1269" y="122">main</text></g>
+<text x="1572" y="98" class="group">providers</text>
+<g><title>app.providers</title><rect class="node" x="1572" y="105" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="1579" y="122">providers</text></g>
+<g><title>app.providers.base</title><rect class="node" x="1572" y="139" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="1579" y="156">providers.base</text></g>
+<g><title>app.providers.openai_compat</title><rect class="node" x="1572" y="173" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="1579" y="190">providers.openai_compat</text></g>
+<g><title>app.providers.router</title><rect class="node" x="1572" y="207" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="1579" y="224">providers.router</text></g>
+<text x="1882" y="98" class="group">schemas</text>
+<g><title>app.schemas</title><rect class="node" x="1882" y="105" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="1889" y="122">schemas</text></g>
+<g><title>app.schemas.openai</title><rect class="node" x="1882" y="139" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="1889" y="156">schemas.openai</text></g>
+<g><title>app.schemas.upstream</title><rect class="node" x="1882" y="173" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="1889" y="190">schemas.upstream</text></g>
+<text x="2192" y="98" class="group">services</text>
+<g><title>app.services</title><rect class="node" x="2192" y="105" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="2199" y="122">services</text></g>
+<g><title>app.services.account</title><rect class="node" x="2192" y="139" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2199" y="156">services.account</text></g>
+<g><title>app.services.account_rotation</title><rect class="node" x="2192" y="173" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2199" y="190">services.account_rotation</text></g>
+<g><title>app.services.alerting</title><rect class="node" x="2192" y="207" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="2199" y="224">services.alerting</text></g>
+<g><title>app.services.completion_service</title><rect class="node" x="2192" y="241" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="2199" y="258">services.completion_service</text></g>
+<g><title>app.services.keepalive</title><rect class="node" x="2192" y="275" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2199" y="292">services.keepalive</text></g>
+<g><title>app.services.lanes</title><rect class="node" x="2192" y="309" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="2199" y="326">services.lanes</text></g>
+<g><title>app.services.model_registry</title><rect class="node" x="2192" y="343" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="2199" y="360">services.model_registry</text></g>
+<g><title>app.services.recaptcha</title><rect class="node" x="2192" y="377" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2199" y="394">services.recaptcha</text></g>
+<g><title>app.services.recaptcha.base</title><rect class="node" x="2192" y="411" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2199" y="428">services.recaptcha.base</text></g>
+<g><title>app.services.recaptcha.browser</title><rect class="node" x="2192" y="445" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2199" y="462">services.recaptcha.browser</text></g>
+<g><title>app.services.recaptcha.external</title><rect class="node" x="2192" y="479" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2199" y="496">services.recaptcha.external</text></g>
+<g><title>app.services.recaptcha.static</title><rect class="node" x="2192" y="513" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2199" y="530">services.recaptcha.static</text></g>
+<g><title>app.services.request_queue</title><rect class="node" x="2192" y="547" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="2199" y="564">services.request_queue</text></g>
+<g><title>app.services.session_manager</title><rect class="node" x="2192" y="581" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="2199" y="598">services.session_manager</text></g>
+<g><title>app.services.slot_roles</title><rect class="node" x="2192" y="615" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2199" y="632">services.slot_roles</text></g>
+<g><title>app.services.upstream_health</title><rect class="node" x="2192" y="649" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="2199" y="666">services.upstream_health</text></g>
+<text x="2502" y="98" class="group">telegram</text>
+<g><title>app.telegram</title><rect class="node" x="2502" y="105" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="2509" y="122">telegram</text></g>
+<g><title>app.telegram.bot</title><rect class="node" x="2502" y="139" width="286" height="25" rx="4" fill="#dcfce7"/><text class="label" x="2509" y="156">telegram.bot</text></g>
+<text x="2812" y="98" class="group">upstream</text>
+<g><title>app.upstream</title><rect class="node" x="2812" y="105" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2819" y="122">upstream</text></g>
+<g><title>app.upstream.auth</title><rect class="node" x="2812" y="139" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2819" y="156">upstream.auth</text></g>
+<g><title>app.upstream.breaker</title><rect class="node" x="2812" y="173" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2819" y="190">upstream.breaker</text></g>
+<g><title>app.upstream.browser_login</title><rect class="node" x="2812" y="207" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2819" y="224">upstream.browser_login</text></g>
+<g><title>app.upstream.client</title><rect class="node" x="2812" y="241" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2819" y="258">upstream.client</text></g>
+<g><title>app.upstream.curl_import</title><rect class="node" x="2812" y="275" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2819" y="292">upstream.curl_import</text></g>
+<g><title>app.upstream.curl_runtime</title><rect class="node" x="2812" y="309" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2819" y="326">upstream.curl_runtime</text></g>
+<g><title>app.upstream.deployment</title><rect class="node" x="2812" y="343" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2819" y="360">upstream.deployment</text></g>
+<g><title>app.upstream.exceptions</title><rect class="node" x="2812" y="377" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2819" y="394">upstream.exceptions</text></g>
+<g><title>app.upstream.headers</title><rect class="node" x="2812" y="411" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2819" y="428">upstream.headers</text></g>
+<g><title>app.upstream.quota</title><rect class="node" x="2812" y="445" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2819" y="462">upstream.quota</text></g>
+<g><title>app.upstream.stream_parser</title><rect class="node" x="2812" y="479" width="286" height="25" rx="4" fill="#fee2e2"/><text class="label" x="2819" y="496">upstream.stream_parser</text></g>
+<text x="3122" y="98" class="group">utils</text>
+<g><title>app.utils</title><rect class="node" x="3122" y="105" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="3129" y="122">utils</text></g>
+<g><title>app.utils.backoff</title><rect class="node" x="3122" y="139" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="3129" y="156">utils.backoff</text></g>
+<g><title>app.utils.cache</title><rect class="node" x="3122" y="173" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="3129" y="190">utils.cache</text></g>
+<g><title>app.utils.ids</title><rect class="node" x="3122" y="207" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="3129" y="224">utils.ids</text></g>
+<g><title>app.utils.sse</title><rect class="node" x="3122" y="241" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="3129" y="258">utils.sse</text></g>
+<g><title>app.utils.tasks</title><rect class="node" x="3122" y="275" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="3129" y="292">utils.tasks</text></g>
+<g><title>app.utils.text</title><rect class="node" x="3122" y="309" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="3129" y="326">utils.text</text></g>
+<g><title>app.utils.tokens</title><rect class="node" x="3122" y="343" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="3129" y="360">utils.tokens</text></g>
+<text x="3432" y="98" class="group">root</text>
+<g><title>app</title><rect class="node" x="3432" y="105" width="286" height="25" rx="4" fill="#dbeafe"/><text class="label" x="3439" y="122">app</text></g>
+</svg>

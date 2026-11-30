@@ -1,0 +1,245 @@
+"""Ücretsiz sağlayıcılar arasında dengeli ve durum-farkındalıklı yönlendirme."""
+
+from __future__ import annotations
+
+import time
+from collections import deque
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+
+from app.core.errors import APIWrapperError, UpstreamError
+from app.core.logging import get_logger
+from app.core.metrics import metrics
+from app.providers.base import BaseProvider, ProviderError
+from app.schemas.openai import ChatCompletionRequest
+from app.schemas.upstream import EventType, StreamEvent
+
+logger = get_logger(__name__)
+
+
+@dataclass(slots=True)
+class ProviderState:
+    """Secret içermeyen, süreç ömürlü sağlayıcı sağlık/kullanım durumu."""
+
+    attempts: int = 0
+    successes: int = 0
+    failures: int = 0
+    daily_attempts: int = 0
+    day: str = ""
+    cooldown_until: float = 0.0
+    last_status: int | None = None
+    last_error: str = ""
+    last_used_at: float = 0.0
+    minute_attempts: deque[float] = field(default_factory=deque)
+
+
+class FleetRouter:
+    """Sağlayıcıları round-robin başlatır ve ilk içerikten önce failover yapar.
+
+    Hedef web sitesi bu yönlendiricinin parçası değildir. 429/401/5xx veya ağ
+    hatası sağlayıcıyı geçici dinlenmeye alır; sonraki istek doğrudan sağlıklı
+    sağlayıcıdan başlar. Böylece her istek Groq'tan başlayıp ilk kotayı erkenden
+    tüketmez.
+    """
+
+    def __init__(
+        self,
+        providers: list[BaseProvider],
+        order: list[str],
+        *,
+        rpm_per_slot: int = 20,
+        rpm_limits: dict[str, int] | None = None,
+    ) -> None:
+        by_name = {provider.name: provider for provider in providers}
+        self.providers = [by_name[name] for name in order if name in by_name]
+        self._states = {provider.name: ProviderState() for provider in self.providers}
+        fallback_rpm = max(1, int(rpm_per_slot))
+        limits = rpm_limits or {}
+        self._rpm_limits = {
+            provider.name: max(1, int(limits.get(provider.name, fallback_rpm)))
+            for provider in self.providers
+        }
+        self._cursor = 0
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.providers)
+
+    @staticmethod
+    def _retry_after_seconds(raw: str | None, default: float) -> float:
+        if not raw:
+            return default
+        try:
+            return max(1.0, float(raw))
+        except ValueError:
+            try:
+                target = parsedate_to_datetime(raw)
+                if target.tzinfo is None:
+                    target = target.replace(tzinfo=timezone.utc)
+                return max(1.0, (target - datetime.now(timezone.utc)).total_seconds())
+            except (TypeError, ValueError, OverflowError):
+                return default
+
+    @classmethod
+    def _cooldown_seconds(cls, error: ProviderError) -> float:
+        if error.status_code == 429:
+            return cls._retry_after_seconds(error.retry_after, 60.0)
+        if error.status_code in {401, 403}:
+            return 300.0
+        return 30.0
+
+    def _ordered_available(self) -> tuple[list[BaseProvider], float | None]:
+        if not self.providers:
+            return [], None
+        now = time.monotonic()
+        start = self._cursor % len(self.providers)
+        self._cursor = (self._cursor + 1) % len(self.providers)
+        rotated = self.providers[start:] + self.providers[:start]
+        available: list[BaseProvider] = []
+        waits: list[float] = []
+        for provider in rotated:
+            state = self._states[provider.name]
+            while state.minute_attempts and now - state.minute_attempts[0] >= 60.0:
+                state.minute_attempts.popleft()
+            cooldown_wait = max(0.0, state.cooldown_until - now)
+            rpm_limit = self._rpm_limits[provider.name]
+            rpm_wait = (
+                max(0.0, 60.0 - (now - state.minute_attempts[0]))
+                if len(state.minute_attempts) >= rpm_limit
+                else 0.0
+            )
+            wait = max(cooldown_wait, rpm_wait)
+            if wait <= 0:
+                available.append(provider)
+            else:
+                waits.append(wait)
+        return available, min(waits) if waits else None
+
+    def _record_attempt(self, provider: BaseProvider) -> ProviderState:
+        state = self._states[provider.name]
+        day = datetime.now(timezone.utc).date().isoformat()
+        if state.day != day:
+            state.day = day
+            state.daily_attempts = 0
+        state.attempts += 1
+        state.daily_attempts += 1
+        state.minute_attempts.append(time.monotonic())
+        state.last_used_at = time.time()
+        metrics.inc("apiwrapper_fleet_attempts_total", labels={"provider": provider.name})
+        return state
+
+    def _record_success(self, provider: BaseProvider, state: ProviderState) -> None:
+        state.successes += 1
+        state.last_status = 200
+        state.last_error = ""
+        state.cooldown_until = 0.0
+        metrics.inc("apiwrapper_fleet_successes_total", labels={"provider": provider.name})
+
+    def _record_failure(
+        self, provider: BaseProvider, state: ProviderState, error: ProviderError
+    ) -> None:
+        state.failures += 1
+        state.last_status = error.status_code
+        state.last_error = "network" if error.status_code is None else f"http_{error.status_code}"
+        cooldown = self._cooldown_seconds(error)
+        state.cooldown_until = max(state.cooldown_until, time.monotonic() + cooldown)
+        metrics.inc(
+            "apiwrapper_fleet_failures_total",
+            labels={"provider": provider.name, "reason": state.last_error},
+        )
+        metrics.set_gauge("apiwrapper_fleet_cooldown", 1.0, {"provider": provider.name})
+        logger.warning(
+            "fleet_provider_failed",
+            provider=provider.name,
+            status=error.status_code,
+            retryable=error.retryable,
+            cooldown_seconds=round(cooldown, 1),
+        )
+
+    async def stream(self, request: ChatCompletionRequest) -> AsyncIterator[StreamEvent]:
+        providers, earliest_retry = self._ordered_available()
+        if not providers:
+            if earliest_retry is not None:
+                retry = max(1, int(earliest_retry + 0.999))
+                raise APIWrapperError(
+                    "All free fleet providers are cooling down.",
+                    status_code=503,
+                    err_type="upstream_error",
+                    code="fleet_cooldown",
+                    headers={"retry-after": str(retry)},
+                )
+            raise UpstreamError("No free fleet provider is configured or available.")
+
+        last_error: ProviderError | None = None
+        for provider in providers:
+            visible = False
+            saw_event = False
+            state = self._record_attempt(provider)
+            try:
+                async for event in provider.stream(request):
+                    saw_event = True
+                    if event.type is EventType.TEXT and event.text:
+                        visible = True
+                    yield event
+                if not saw_event:
+                    raise ProviderError(provider.name, "Provider returned an empty stream.")
+                self._record_success(provider, state)
+                return
+            except ProviderError as exc:
+                last_error = exc
+                self._record_failure(provider, state, exc)
+                # İstemciye metin gittikten sonra başka yanıtla karıştırma. Kalıcı
+                # 4xx de başka sağlayıcıda tekrar edilmemeli.
+                if visible or not exc.retryable:
+                    raise self._api_error(exc) from exc
+
+        if last_error is not None:
+            raise self._api_error(last_error) from last_error
+        raise UpstreamError("No free fleet provider is available.")
+
+    def snapshot(self) -> list[dict[str, object]]:
+        now = time.monotonic()
+        result: list[dict[str, object]] = []
+        for provider in self.providers:
+            state = self._states[provider.name]
+            remaining = max(0.0, state.cooldown_until - now)
+            if remaining <= 0:
+                metrics.set_gauge(
+                    "apiwrapper_fleet_cooldown", 0.0, {"provider": provider.name}
+                )
+            result.append(
+                {
+                    "name": provider.name,
+                    "configured": True,
+                    "available": remaining <= 0,
+                    "cooldown_remaining_seconds": round(remaining, 1),
+                    "attempts": state.attempts,
+                    "daily_attempts": state.daily_attempts,
+                    "minute_attempts": len(state.minute_attempts),
+                    "rpm_limit": self._rpm_limits[provider.name],
+                    "successes": state.successes,
+                    "failures": state.failures,
+                    "last_status": state.last_status,
+                    "last_error": state.last_error or None,
+                    "last_used_at": state.last_used_at or None,
+                }
+            )
+        return result
+
+    @staticmethod
+    def _api_error(error: ProviderError) -> APIWrapperError:
+        headers = {"retry-after": error.retry_after} if error.retry_after else None
+        status = 429 if error.status_code == 429 else 502
+        return APIWrapperError(
+            f"Provider {error.provider} could not complete the request.",
+            status_code=status,
+            err_type="rate_limit_error" if status == 429 else "upstream_error",
+            code="upstream_rate_limited" if status == 429 else "upstream_failure",
+            headers=headers,
+        )
+
+    async def shutdown(self) -> None:
+        for provider in self.providers:
+            await provider.shutdown()

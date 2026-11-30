@@ -9,6 +9,20 @@ OpenAI-compatible istemcilerle çalışır.
         ◀──(SSE chat.completion.chunk)──          ◀──(AI SDK data-stream)──
 ```
 
+> ## 🗺️ Yol haritası (30 Kasım 2026): bedava provider filosu
+>
+> Hedef sitenin sohbet yükü, tek OpenAI-uyumlu kapının arkasında birleşmiş
+> **bedava API filosuna** (Groq, Gemini, NVIDIA, Cloudflare, OpenRouter, …)
+> taşınıyor; hedef site yalnız **Agent** trafiğine kalıyor. 21 web taramasıyla
+> doğrulanmış provider envanteri, kota matematiği, 2. hesap stratejisi ve faz
+> planı: **[`docs/FREE_FLEET_ARASTIRMA_2026_11_30.md`](docs/FREE_FLEET_ARASTIRMA_2026_11_30.md)**.
+> **Ücretsiz filo hazırdır:** Groq + NVIDIA + Cloudflare + Gemini için ikişer yuva,
+> round-robin başlangıç, cooldown ve çıktı-öncesi failover etkinleştirildi.
+> Hedef-site fallback tamamen kapalıdır; normal API, Telegram, `/v1/ask`, otopilot
+> Max ve keepalive filoya gider. Render Blueprint artık ana hedef `UPSTREAM_CURL`
+> veya reCAPTCHA ayarı istemez; yalnız Agent akışı ayrı kalır. Kurulum:
+> **[`docs/FLEET.md`](docs/FLEET.md)**. Gerçek anahtar/model doğrulaması (Faz 0) bekliyor.
+
 > ## 🔙 SÜRÜM NOTU — 16/17 Kasım 2026: bu bir **geri dönüş** sürümüdür
 >
 > Bu ağaç **`e1e8d5a`**'ye (14 Kasım 16:42 UTC) geri sarıldı. Gerekçe: kesintisiz

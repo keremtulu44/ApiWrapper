@@ -3,14 +3,13 @@
 Orkestratörün `max` sohbet moduna her turda **tek bir bağımsız istek** atmasını
 sağlar; `max` tarafında kesinlikle konuşma geçmişi (`conversation_id`) tutulmaz.
 
-Üç çalışma kipini destekler:
-1. ``ExternalHttpMaxBridge``: Canlı Render veya yerel ApiWrapper sunucusuna
+İki çalışma kipini destekler:
+1. ``ExternalHttpMaxBridge``: Canlı veya yerel ApiWrapper'ın ücretsiz filosuna
    HTTP üzerinden (``/v1/chat/completions`` veya ``/v1/ask``) bağlanır.
-2. ``InProcessMaxBridge``: Aynı FastAPI süreci içindeki ``CompletionService``'i
-   doğrudan çağırır (ağa çıkmaz, durumsuz çağrı garantisi verir).
-3. ``DirectCurlMaxBridge``: Ayrı bir sunucu gerektirmeden doğrudan ikinci bir
-   Google hesabından alınmış ``MAX_CURL`` ile bellekte izole bir `max` istemcisi
-   kurar ve çalıştırır.
+2. ``InProcessMaxBridge``: Aynı süreçteki ücretsiz filoyu doğrudan çağırır.
+
+Eski ``MAX_CURL``/hedef-site köprüsü kaldırılmıştır; otopilot Max tarafı daima
+Groq/NVIDIA/Cloudflare/Gemini filosunu kullanır.
 """
 
 from __future__ import annotations
@@ -21,21 +20,9 @@ from typing import Literal
 
 import httpx
 
-from app.autopilot.curl_parse import extract_all_max_identities, extract_identity_subject
-from app.core.config import Settings
-from app.core.logging import get_logger
 from app.schemas.openai import ChatCompletionRequest, ChatMessage
-from app.services.account import build_account_pool
 from app.services.completion_service import Admission, CompletionService
-from app.services.lanes import LaneSet
-from app.services.model_registry import ModelEntry, ModelRegistry
-from app.services.recaptcha import create_recaptcha_provider
-from app.services.recaptcha.base import RecaptchaProvider
-from app.services.session_manager import SessionManager
-from app.upstream.client import UpstreamClient, error_excerpt
-from app.upstream.curl_runtime import apply_upstream_curl
-
-logger = get_logger(__name__)
+from app.upstream.client import error_excerpt
 
 
 class MaxBridgeError(RuntimeError):
@@ -45,10 +32,9 @@ class MaxBridgeError(RuntimeError):
 def compose_single_turn_max_prompt(system_prompt: str, user_prompt: str) -> str:
     """`system` ve `user` bölümlerini tek bir saf kullanıcı isteminde birleştirir.
 
-    Hedef sitedeki web `max` arayüzü tek turluk düz kullanıcı metni bekler. İki ayrı
-    mesaj (`system` + `user`) gönderildiğinde `prompt_builder` metni yapay bir
-    `System: ... User: ... Assistant:` transkriptine sarmalar; tek `user` mesajı
-    olarak birleştirmek bu yapay sarmalamayı sıfırlar ve talimat uyumunu güçlendirir.
+    Otopilot karar motorunun her turu bağımsızdır. Sistem ve kullanıcı metnini tek
+    kullanıcı mesajında birleştirmek sağlayıcılar arası davranışı sabit tutar ve
+    filodaki modellerin farklı system-message yorumlarından doğan sapmayı azaltır.
     """
     sys_part = (system_prompt or "").strip()
     usr_part = (user_prompt or "").strip()
@@ -233,11 +219,11 @@ class InProcessMaxBridge(MaxBridge):
         self.model = (model or "max").strip()
 
     def account_identity(self) -> str:
-        settings = self.service.settings
-        return extract_identity_subject(settings.upstream_cookie, settings.upstream_access_token)
+        # Ücretsiz API filosu Google/Agent hesabı kullanmaz.
+        return ""
 
     def account_identities(self) -> frozenset[str]:
-        return extract_all_max_identities(self.service.settings)
+        return frozenset()
 
     async def complete(self, *, system_prompt: str, user_prompt: str) -> str:
         # `conversation_id=None` ve `client_identity=None` ile her tur yeni `chat_id` alır;
@@ -264,61 +250,3 @@ class InProcessMaxBridge(MaxBridge):
         if not isinstance(content, str) or not content.strip():
             raise MaxBridgeError("İç max servisi boş yanıt döndürdü.")
         return content.strip()
-
-
-class DirectCurlMaxBridge(MaxBridge):
-    """Doğrudan ayrı bir `MAX_CURL` ile bellekte izole `max` motoru çalıştırır."""
-
-    def __init__(self, raw_max_curl: str) -> None:
-        if not raw_max_curl or not raw_max_curl.strip():
-            raise ValueError("MAX_CURL metni boş.")
-        base = Settings(  # type: ignore[call-arg]
-            _env_file=None,
-            upstream_curl=raw_max_curl.strip(),
-            session_stateless=True,
-            session_reuse=False,
-        )
-        settings, detected_model_id = apply_upstream_curl(base)
-        if not detected_model_id:
-            raise ValueError(
-                "MAX_CURL gövdesinde 'modelAId' bulunamadı; tamamlanmış bir "
-                "'create-evaluation' isteğinin cURL'ünü verin."
-            )
-        self.settings = settings
-        self._upstream = UpstreamClient(settings)
-        self._recaptcha: RecaptchaProvider = create_recaptcha_provider(settings)
-        self._sessions = SessionManager(settings, warmup=self._upstream.warmup)
-        self._registry = ModelRegistry([ModelEntry(id="max", upstream_id=detected_model_id)])
-        self._registry.set_default("max")
-        self._pool = build_account_pool(settings)
-        self._lanes = LaneSet.from_settings(settings, self._pool)
-        self._service = CompletionService(
-            settings=settings,
-            upstream=self._upstream,
-            recaptcha=self._recaptcha,
-            sessions=self._sessions,
-            registry=self._registry,
-            accounts=self._pool,
-            lanes=self._lanes,
-        )
-        self._inner = InProcessMaxBridge(self._service, model="max")
-
-    def account_identity(self) -> str:
-        return extract_identity_subject(
-            self.settings.upstream_cookie, self.settings.upstream_access_token
-        )
-
-    def account_identities(self) -> frozenset[str]:
-        return extract_all_max_identities(self.settings)
-
-    async def startup(self) -> None:
-        await self._upstream.startup()
-        await self._recaptcha.startup()
-
-    async def shutdown(self) -> None:
-        await self._sessions.clear()
-        await self._recaptcha.shutdown()
-        await self._upstream.shutdown()
-
-    async def complete(self, *, system_prompt: str, user_prompt: str) -> str:
-        return await self._inner.complete(system_prompt=system_prompt, user_prompt=user_prompt)

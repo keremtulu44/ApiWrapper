@@ -302,7 +302,8 @@ def test_image_build_ends_by_verifying_its_own_contents(name: str):
     assert arguments[:3] == ["python", "scripts/verify_lock.py", "requirements.lock"]
     # Ek pakete hiçbir imajda izin yok; Telegram imajı kilidin yalnız bir kısmını kurar.
     assert "--allow-extra" not in arguments
-    assert ("--subset" in arguments) == (name == "Dockerfile.telegram")
+    # Üretim ve Telegram imajları kilidin yalnız kurdukları alt kümesini doğrular.
+    assert "--subset" in arguments
     # Taban imaj `python:3.12` olduğuna göre beklenen yorumlayıcı da 3.12'dir.
     assert re.fullmatch(r"3\.12\.\d+", option(arguments, "--expect-python"))
     assert re.fullmatch(r"\d+\.\d+\.\d+", option(arguments, "--expect-openssl"))
