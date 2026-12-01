@@ -17,13 +17,18 @@ from pathlib import Path
 from typing import Any, Literal
 
 from app.autopilot.agent_client import AgentSessionClient
+from app.autopilot.local_engine import LocalMaxBridge
 from app.autopilot.max_bridge import (
     ExternalHttpMaxBridge,
     InProcessMaxBridge,
     MaxBridge,
 )
 from app.autopilot.orchestrator import (
+    AGENT_PATIENCE_SECONDS,
     DEFAULT_AUTOPILOT_MAX_TURNS,
+    MAX_BRIDGE_PATIENCE_SECONDS,
+    TELEGRAM_MILESTONE_GAP_SECONDS,
+    TELEGRAM_UPDATE_GAP_SECONDS,
     TURN_GAP_MAX_SECONDS,
     TURN_GAP_MIN_SECONDS,
     AutopilotConfig,
@@ -197,6 +202,8 @@ class AutopilotManager:
                     "has_handoff_report": bool(st.handoff_report.strip()),
                     "morning_report_pending": rid in self._morning_tasks,
                     "current_phase": st.current_phase,
+                    # Karar motoru kartta görünür ("🧭 yerel motor (Max'sız)").
+                    "decision_mode": st.decision_mode,
                     "last_note": (
                         item.last_note if item is not None else "Süreç yeniden başladı"
                     ),
@@ -230,13 +237,17 @@ class AutopilotManager:
         gap_min_seconds: float = TURN_GAP_MIN_SECONDS,
         gap_max_seconds: float = TURN_GAP_MAX_SECONDS,
         agent_turn_timeout: float | None = None,
-        max_mode: Literal["in_process", "external_http"] = "in_process",
+        max_mode: Literal["in_process", "external_http", "local"] = "local",
         in_process_service: CompletionService | None = None,
         external_max_url: str = "",
         external_max_api_key: str = "",
         external_endpoint_mode: Literal["chat", "ask"] = "chat",
         alerter: TelegramAlerter | None = None,
         allow_same_account_agent_max: bool = False,
+        telegram_update_gap_seconds: float | None = None,
+        telegram_milestone_gap_seconds: float | None = None,
+        max_bridge_patience_seconds: float | None = None,
+        agent_patience_seconds: float | None = None,
     ) -> AutopilotRunState:
         if self.active_count() >= self.max_concurrent_runs:
             raise ValueError(
@@ -257,10 +268,14 @@ class AutopilotManager:
                 external_max_api_key,
                 endpoint_mode=external_endpoint_mode,
             )
-        else:
+        elif max_mode == "in_process":
             if in_process_service is None:
                 raise ValueError("Süreç içi CompletionService hazır değil.")
             bridge = InProcessMaxBridge(in_process_service)
+        else:
+            # Max'sız yerel mod: hiçbir LLM/köprü çağrılmaz, kararlar
+            # `local_engine.py` tarafından üretilir (varsayılan).
+            bridge = LocalMaxBridge()
 
         run_id = f"auto_{random_suffix(12)}"
         cfg = AutopilotConfig(
@@ -278,6 +293,28 @@ class AutopilotManager:
             run_id=run_id,
             state_file=self._state_path(run_id),
             allow_same_account_agent_max=allow_same_account_agent_max,
+            local_decisions=max_mode == "local",
+            local_fallback_on_outage=max_mode != "local",
+            telegram_update_gap_seconds=(
+                telegram_update_gap_seconds
+                if telegram_update_gap_seconds is not None
+                else TELEGRAM_UPDATE_GAP_SECONDS
+            ),
+            telegram_milestone_gap_seconds=(
+                telegram_milestone_gap_seconds
+                if telegram_milestone_gap_seconds is not None
+                else TELEGRAM_MILESTONE_GAP_SECONDS
+            ),
+            max_bridge_patience_seconds=(
+                max_bridge_patience_seconds
+                if max_bridge_patience_seconds is not None
+                else MAX_BRIDGE_PATIENCE_SECONDS
+            ),
+            agent_patience_seconds=(
+                agent_patience_seconds
+                if agent_patience_seconds is not None
+                else AGENT_PATIENCE_SECONDS
+            ),
         )
 
         holder: dict[str, ManagedRun] = {}
@@ -363,6 +400,11 @@ class AutopilotManager:
         in_process_service: CompletionService | None = None,
         alerter: TelegramAlerter | None = None,
         allow_same_account_agent_max: bool | None = None,
+        telegram_update_gap_seconds: float | None = None,
+        telegram_milestone_gap_seconds: float | None = None,
+        max_bridge_patience_seconds: float | None = None,
+        agent_patience_seconds: float | None = None,
+        max_mode: Literal["local", "in_process", "external_http"] = "local",
     ) -> AutopilotRunState | None:
         """Yarıda kalmış (`failed` / `stopped` / `max_turns_reached`) bir koşuyu
         taze Agent cURL'üyle hafıza ve tur geçmişini koruyarak kaldığı yerden sürdürür.
@@ -398,8 +440,24 @@ class AutopilotManager:
                 "alınmış taze cURL kullanın."
             )
 
-        if in_process_service is not None:
-            bridge: MaxBridge = InProcessMaxBridge(in_process_service)
+        # Sürdürmede de karar motoru korunur: diskten gelen koşu yerel moda
+        # geçmişse (ya da Max'sız mod seçildiyse) **hiçbir servis gerekmez**.
+        # Eski davranış (süreç içi `max` zorunluluğu) koşuyu sürdürülemez
+        # bırakıyordu; restartsız-servisli ortamda bu bir "basit sorun"du.
+        resumed_local = (
+            max_mode == "local"
+            or prev_state.decision_mode == "local"
+            or (in_process_service is None and prev_orch is None)
+        )
+        bridge: MaxBridge
+        if resumed_local:
+            bridge = LocalMaxBridge()
+        elif max_mode == "external_http":
+            bridge = ExternalHttpMaxBridge(
+                "", "", endpoint_mode="chat"
+            ) if prev_orch is None else prev_orch.max_bridge
+        elif in_process_service is not None:
+            bridge = InProcessMaxBridge(in_process_service)
         elif prev_orch is not None:
             bridge = prev_orch.max_bridge
         else:
@@ -450,6 +508,28 @@ class AutopilotManager:
                 if allow_same_account_agent_max is not None
                 else prev_cfg.allow_same_account_agent_max
             ),
+            telegram_update_gap_seconds=(
+                telegram_update_gap_seconds
+                if telegram_update_gap_seconds is not None
+                else prev_cfg.telegram_update_gap_seconds
+            ),
+            telegram_milestone_gap_seconds=(
+                telegram_milestone_gap_seconds
+                if telegram_milestone_gap_seconds is not None
+                else prev_cfg.telegram_milestone_gap_seconds
+            ),
+            max_bridge_patience_seconds=(
+                max_bridge_patience_seconds
+                if max_bridge_patience_seconds is not None
+                else prev_cfg.max_bridge_patience_seconds
+            ),
+            agent_patience_seconds=(
+                agent_patience_seconds
+                if agent_patience_seconds is not None
+                else prev_cfg.agent_patience_seconds
+            ),
+            local_decisions=resumed_local,
+            local_fallback_on_outage=not resumed_local,
         )
 
         prev_state.status = "starting"

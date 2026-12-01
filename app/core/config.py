@@ -490,6 +490,29 @@ class Settings(BaseSettings):
     #: koşular `stopped` olarak geri yüklenir ve Telegram'da `/devam` ile aynı
     #: Agent sohbetinde sürdürülebilir (`app/autopilot/manager.py`).
     autopilot_state_dir: str = ""
+    #: Otopilotun Telegram'a **ilerleme güncellemesi** (tur başlangıcı, kalp
+    #: atışı) yazma aralığı (sn). Varsayılan 30 dk: tur ~5 dk sürerken her tur
+    #: için ayrı mesaj saatte onlarca bildirim üretiyordu. 0 = eski davranış.
+    #: Kritik mesajlar (plan, kabul, duraklatma, hata, teslim raporu) freni beklemez.
+    autopilot_telegram_update_gap_seconds: float = 1800.0
+    #: Faz/hedef değişimi gibi ara dönüm noktalarının en sık yazılma aralığı (sn).
+    autopilot_telegram_milestone_gap_seconds: float = 600.0
+    #: Max karar motoru üst üste cevap veremezse koşu **ölmez**: bu süre (sn)
+    #: boyunca soğuma takvimi döngüye alınıp beklenir; süre dolunca koşu
+    #: `failed` değil `stopped` olur ve `/devam` ile aynı yerden sürer.
+    #: 0 = sabırsız (takvim bir kez tükenince duraklat).
+    autopilot_max_bridge_patience_seconds: float = 10800.0
+    #: Agent turu geçici hatayla düştüğünde (ağ kopması, 502/503, akış kesintisi)
+    #: koşunun bekleme bütçesi (sn). Dolunca koşu `failed` değil `stopped` olur,
+    #: `/devam` ile sürer. 0 = eski davranış (2 hızlı deneme sonra dur).
+    autopilot_agent_patience_seconds: float = 1800.0
+    #: Otopilotun karar üreteci. **Varsayılan `local`**: Max (dış LLM/köprü)
+    #: olmadan, `app/autopilot/local_engine.py` içindeki sistematik aşama
+    #: motoru karar verir. Böylece 429, boş yanıt, model bulunamaması, WAF
+    #: bloğu gibi basit sorunlar koşuyu durdurmaz. `in_process` süreç içi
+    #: CompletionService'i, `external_http` uzaktaki Max köprüsünü kullanır
+    #: (ikisi de opsiyonel/deney amaçlı, eski davranış).
+    autopilot_decision_mode: Literal["local", "in_process", "external_http"] = "local"
     #: DENEY ANAHTARI (varsayılan kapalı): `true` ise Max↔Agent aynı-hesap
     #: koruması engellemek yerine uyarıya dönüşür. Etkilenen 4 nokta:
     #: `inspect-curl` (`same_account_conflict`), `agent-probe` (`conflict`),

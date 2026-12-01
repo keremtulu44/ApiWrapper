@@ -2003,6 +2003,140 @@ async def test_auto_extension_continues_in_same_run(tmp_path: Path) -> None:
     assert "Kalan tur: 0" not in boundary_prompt
 
 
+def _LocalBridgeForTests() -> Any:
+    """Yerel modda `max_bridge` alanını dolduran pasif köprü."""
+    from app.autopilot.local_engine import LocalMaxBridge
+
+    return LocalMaxBridge()
+
+
+class _OutageAgent:
+    """Belirli sayıda turda geçici hata (ağ/502) fırlatan, sonra normal yanıt veren ajan."""
+
+    def __init__(self, failures: int) -> None:
+        from app.autopilot.events_parser import AgentMessage
+        from app.upstream.exceptions import UpstreamTimeout
+
+        self._message_cls = AgentMessage
+        self._timeout_cls = UpstreamTimeout
+        self.remaining = failures
+        self.calls = 0
+        self.config = SimpleNamespace(chat_id="chat-outage", target_domain="proje.test")
+
+    def account_identity(self) -> str:
+        return "agent-outage-sub"
+
+    async def startup(self) -> None:
+        return None
+
+    async def shutdown(self) -> None:
+        return None
+
+    async def connect(self, **kwargs: Any) -> Any:
+        return SimpleNamespace(last_assistant_message=None, has_pending_turn=False)
+
+    async def send_and_wait(self, text: str, *, on_delta: Any = None) -> Any:
+        self.calls += 1
+        if self.remaining > 0:
+            self.remaining -= 1
+            raise self._timeout_cls("olay akışı koptu", url="https://agent.test/stream")
+        return self._message_cls(
+            id=f"m{self.calls}",
+            role="assistant",
+            text="Sunucu 0.0.0.0:8000 üzerinde çalışıyor; GET / 200 döndü.",
+            tools=[],
+        )
+
+
+@pytest.mark.asyncio
+async def test_agent_outage_is_survived_within_patience_budget(
+    tmp_path: Path,
+) -> None:
+    """Ağ/akış kesintisi 30 dk sabır bütçesi içinde kalırsa koşu DURMAZ.
+
+    Kullanıcı sözleşmesi: "bedava API ajan yürürken basit bir sorundan
+    durmasın". Önceden 2 hızlı denemeden sonra koşu `stopped` oluyor ve
+    kullanıcının taze cURL ile `/devam` yazması gerekiyordu.
+    """
+    notes: list[str] = []
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _no_wait  # type: ignore[method-assign]
+    try:
+        agent = _OutageAgent(failures=5)  # 2 eski denemeden çok daha fazla
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Ajan kesintisi",
+                max_turns=3,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                local_decisions=True,
+                state_file=tmp_path / "agent-outage.json",
+            ),
+            agent=agent,  # type: ignore[arg-type]
+            max_bridge=_LocalBridgeForTests(),
+            on_progress=lambda _state_note, note: notes.append(note),
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    assert state.status not in {"failed", "stopped"}
+    assert state.turns, "Kesinti sonrası tur üretilmeye devam etmeli"
+    assert agent.calls > 5
+    joined = "\n".join(notes)
+    assert "koşu durdurulmuyor" in joined
+    assert "Otopilot duraklatıldı" not in joined
+
+
+@pytest.mark.asyncio
+async def test_agent_outage_stops_gracefully_after_patience_budget(
+    tmp_path: Path,
+) -> None:
+    """Sabır bütçesi tükenirse koşu `failed` değil `stopped` olur (/devam açık)."""
+    ges: list[str] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, label: str = "") -> None:
+            ges.append(text)
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _no_wait  # type: ignore[method-assign]
+    try:
+        agent = _OutageAgent(failures=999)
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Kalıcı kesinti",
+                max_turns=2,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                local_decisions=True,
+                agent_patience_seconds=180.0,  # 30+60+120 = 210 > 180 → bütçe dolar
+                state_file=tmp_path / "agent-dead.json",
+            ),
+            agent=agent,  # type: ignore[arg-type]
+            max_bridge=_LocalBridgeForTests(),
+            alerter=_Alerter(),  # type: ignore[arg-type]
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    assert state.status == "stopped"
+    assert "/devam" in state.stop_reason
+    # Sonsuz değil: bütçe dolunca durur.
+    assert agent.calls <= 8
+    assert "hata ile durdu" not in "\n".join(ges)
+
+
 @pytest.mark.anyio
 async def test_non_transient_error_pauses_instead_of_failing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2747,6 +2881,91 @@ def test_start_run_rejects_same_account_by_default() -> None:
         assert len(runs["runs"]) == 1
 
 
+def test_start_run_defaults_to_local_decision_mode_without_max_service() -> None:
+    """Varsayılan karar modu `local`: süreç içi `max` servisi olmadan da koşu açılır.
+
+    Max olayı kaldırıldı; istemci hiçbir şey göndermezse bile koşu yerel motorla
+    yürür. Önceden `in_process` varsayılan olduğu için servis yoksa koşu
+    "Süreç içi CompletionService hazır değil" hatasıyla açılamıyordu.
+    """
+    settings = Settings(
+        api_keys=["sk-test-key"],
+        upstream_curl=(
+            "curl 'https://target.example/nextjs-api/stream/create-evaluation' "
+            f"-H 'cookie: {_make_fake_supabase_cookie('slot1-keeper')}' "
+            "-H 'referer: https://target.example/c/1' "
+            "--data-raw '{\"id\":\"1\",\"mode\":\"direct\",\"modelAId\":\"m1\","
+            "\"userMessage\":\"hi\",\"recaptchaV3Token\":\"rc-slot1\"}'"
+        ),
+        allow_same_account_agent_max=True,
+    )
+    assert settings.autopilot_decision_mode == "local"
+    app = create_app(settings)
+    headers = {"Authorization": "Bearer sk-test-key"}
+    agent_curl = _build_windows_cmd_input_curl(sub="slot1-keeper")
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/autopilot/runs",
+            headers=headers,
+            json={"project_idea": "Yerel mod varsayılanı", "agent_curl": agent_curl},
+        )
+        assert resp.status_code == 200
+        run_id = resp.json()["run_id"]
+        detail = client.get(f"/v1/autopilot/runs/{run_id}", headers=headers).json()
+        # Koşu yerel motorla açıldı ve maks. servis hatası yok.
+        assert detail.get("error_detail", "") == ""
+        manager = getattr(app.state, "autopilot_manager", None)
+        assert manager is not None
+        client.post(f"/v1/autopilot/runs/{run_id}/stop", headers=headers)
+
+
+def test_start_run_request_surface_has_no_max_fields() -> None:
+    """Max olayı yüzeyden kalktı: istek modelinde karar motoru alanları olmamalı."""
+    from app.api.v1.autopilot import StartAutopilotRequest
+
+    fields = set(StartAutopilotRequest.model_fields)
+    for legacy in ("max_mode", "max_base_url", "max_api_key", "max_endpoint_mode"):
+        assert legacy not in fields, f"{legacy} istemci yüzeyinde kalmamalı"
+
+    # Eski istemciler bu alanı gönderse bile koşu yerel modda açılır (sunucu kararı).
+    from app.api.v1.autopilot import _decision_mode
+
+    assert _decision_mode(None) == "local"
+
+
+def test_start_run_wires_local_engine() -> None:
+    """Varsayılan koşu yerel motora bağlanır; açıkça istenirse eski mod korunur."""
+    settings = Settings(
+        api_keys=["sk-test-key"],
+        upstream_curl=(
+            "curl 'https://target.example/nextjs-api/stream/create-evaluation' "
+            f"-H 'cookie: {_make_fake_supabase_cookie('slot1-keeper')}' "
+            "-H 'referer: https://target.example/c/1' "
+            "--data-raw '{\"id\":\"1\",\"mode\":\"direct\",\"modelAId\":\"m1\","
+            "\"userMessage\":\"hi\",\"recaptchaV3Token\":\"rc-slot1\"}'"
+        ),
+        allow_same_account_agent_max=True,
+    )
+    app = create_app(settings)
+    headers = {"Authorization": "Bearer sk-test-key"}
+    agent_curl = _build_windows_cmd_input_curl(sub="slot1-keeper")
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/autopilot/runs",
+            headers=headers,
+            json={"project_idea": "Yerel mod bağlantısı", "agent_curl": agent_curl},
+        )
+        assert resp.status_code == 200
+        run_id = resp.json()["run_id"]
+        manager = app.state.autopilot_manager
+        try:
+            orch = manager._runs[run_id].orchestrator
+            assert orch.config.local_decisions is True
+            assert orch._local_engine is not None
+        finally:
+            client.post(f"/v1/autopilot/runs/{run_id}/stop", headers=headers)
+
+
 def test_start_run_api_exposes_duration_schedule_and_goal_state() -> None:
     """API 24 saatlik varsayılan bütçeyi, planlı başlangıcı ve hedef alanlarını taşımalı."""
     max_cookie = _make_fake_supabase_cookie("slot1-keeper")
@@ -3275,3 +3494,524 @@ def test_long_budget_run_does_not_stop_on_default_turn_brake(tmp_path: Path) -> 
     assert cfg.effective_turn_ceiling > 260
     # Uzatma hakkı başlangıç zarfının ötesinde de var.
     assert cfg.can_extend_turns() is True
+
+
+# ---------------------------------------------------------------------------
+# 12. Telegram gürültü freni + Max kesintisinde koşunun ölmemesi
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_telegram_updates_are_throttled_but_critical_passes() -> None:
+    """Tur başlangıcı satırları frenlenir; kritik mesajlar her zaman gider.
+
+    Kullanıcı şikâyeti: "Telegram'a gereksiz mesaj geliyor". Tur ~5 dk sürerken
+    her tur için "▶️ Tur N başladı" yazmak saatte onlarca satır üretiyordu.
+    """
+    sent: list[str] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, label: str = "") -> None:
+            sent.append(text)
+
+    orch = AutopilotOrchestrator(
+        config=AutopilotConfig(project_idea="Gürültü freni", max_turns=4),
+        agent=SimpleNamespace(
+            config=SimpleNamespace(target_domain="t.test", chat_id="c1")
+        ),
+        max_bridge=SimpleNamespace(),
+        alerter=_Alerter(),  # type: ignore[arg-type]
+    )
+
+    first = await orch._notify_telegram("▶️ Tur 1 başladı", kind="milestone")
+    second = await orch._notify_telegram("▶️ Tur 2 başladı", kind="milestone")
+    third = await orch._notify_telegram("▶️ Tur 3 başladı", kind="milestone")
+
+    assert (first, second, third) == (True, False, False)
+    assert len(sent) == 1
+    assert orch._telegram_suppressed == 2
+
+    # Kritik mesaj freni deler ve bastırılanları tek satırda özetler.
+    assert await orch._notify_telegram("🛑 durduruldu", kind="critical") is True
+    assert "bu arada 2 ilerleme güncellemesi atlandı" in sent[-1]
+    assert orch._telegram_suppressed == 0
+
+
+@pytest.mark.anyio
+async def test_telegram_hourly_cap_bounds_short_turns() -> None:
+    """Çok kısa turlarda tek tek frenler yetmezse saatlik sert tavan devreye girer."""
+    from app.autopilot import orchestrator as orch_mod
+
+    sent: list[str] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, label: str = "") -> None:
+            sent.append(text)
+
+    orch = AutopilotOrchestrator(
+        config=AutopilotConfig(project_idea="Saatlik tavan", max_turns=40),
+        agent=SimpleNamespace(
+            config=SimpleNamespace(target_domain="t.test", chat_id="c1")
+        ),
+        max_bridge=SimpleNamespace(),
+        alerter=_Alerter(),  # type: ignore[arg-type]
+    )
+    # Frenleri kapat: yalnız saatlik sert tavanı ölçelim.
+    orch.config.telegram_update_gap_seconds = 0.0
+    orch.config.telegram_milestone_gap_seconds = 0.0
+
+    for index in range(orch_mod.TELEGRAM_MAX_NONCRITICAL_PER_HOUR + 5):
+        await orch._notify_telegram(f"▶️ Tur {index} başladı", kind="milestone")
+
+    assert len(sent) == orch_mod.TELEGRAM_MAX_NONCRITICAL_PER_HOUR
+    # Kritik mesaj tavana takılmaz: koşunun sonucu her zaman bildirilir.
+    assert await orch._notify_telegram("✅ bitti", kind="critical") is True
+    assert sent[-1].endswith("✅ bitti") or "✅ bitti" in sent[-1]
+
+
+@pytest.mark.anyio
+async def test_max_outage_switches_to_local_engine_and_keeps_running(
+    tmp_path: Path,
+) -> None:
+    """Max tamamen çökse bile koşu DURMAZ: yerel motora geçer ve yürümeye devam eder.
+
+    Kullanıcı sözleşmesi: "bedava API ajan yürürken basit bir sorundan durması
+    kabul edilemez" ve "Max karar motoru kökten iptal edildi". 503/429/boş
+    yanıt gibi basit hatalarda karar üretimi dış köprüye bağımlı kalmamalı.
+    """
+    from app.autopilot.max_bridge import MaxBridgeError
+
+    messages: list[str] = []
+
+    class _BrokenBridge:
+        async def startup(self) -> None:
+            return None
+
+        async def shutdown(self) -> None:
+            return None
+
+        def account_identity(self) -> str:
+            return "max-broken"
+
+        def account_identities(self) -> frozenset[str]:
+            return frozenset({"max-broken"})
+
+        async def connect(self, **kwargs: Any) -> Any:
+            return SimpleNamespace(last_assistant_message=None, has_pending_turn=False)
+
+        async def complete(self, *, system_prompt: str, user_prompt: str) -> str:
+            raise MaxBridgeError("Dış max /v1/ask HTTP 503: upstream unavailable")
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, label: str = "") -> None:
+            messages.append(text)
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _no_wait  # type: ignore[method-assign]
+    try:
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Max kesintisi",
+                max_turns=2,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                max_cooldown_schedule=(0.01,),
+                max_bridge_patience_seconds=0.05,
+                state_file=tmp_path / "max-outage-local.json",
+            ),
+            agent=_FlakyAgent(failures=0),
+            max_bridge=_BrokenBridge(),  # type: ignore[arg-type]
+            alerter=_Alerter(),  # type: ignore[arg-type]
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    # Koşu ölmedi: tur üretti ve yerel moda geçti.
+    assert state.decision_mode == "local"
+    assert state.status not in {"failed", "stopped"}
+    assert state.turns, "Max çöktüğünde bile turlar üretilmeye devam etmeli"
+    assert orch._local_engine is not None
+    assert "hata ile durdu" not in "\n".join(messages)
+    # Karar metni yerel motordan geldi (aşama başlığı taşır).
+    assert any("AŞAMA" in t.sent_to_agent for t in state.turns)
+    assert any(t.max_status in {"DEVAM", "HEDEF_TAMAM"} for t in state.turns)
+
+
+@pytest.mark.asyncio
+async def test_max_outage_pauses_instead_of_failing_run(tmp_path: Path) -> None:
+    """Dış Max sürekli hata verse bile koşu `failed` olmaz: `stopped` + `/devam`.
+
+    Kullanıcı sözleşmesi: "ajan modu gereksiz yere durdurulmamalı" ve "base URL
+    ve şifre doğruyken istek dışarıdan hatalı gelse bile cevap verilmeli".
+    Dış servis geçici olarak bozuksa tur geçmişi ve Agent sohbeti korunmalı;
+    kırmızı "hata ile durdu" alarmı üretilmemelidir.
+    """
+    from app.autopilot.max_bridge import MaxBridgeError
+
+    errors: list[str] = []
+
+    class _BrokenBridge:
+        async def startup(self) -> None:
+            return None
+
+        async def shutdown(self) -> None:
+            return None
+
+        def account_identity(self) -> str:
+            return "max-broken"
+
+        def account_identities(self) -> frozenset[str]:
+            return frozenset({"max-broken"})
+
+        async def connect(self, **kwargs: Any) -> Any:
+            return SimpleNamespace(last_assistant_message=None, has_pending_turn=False)
+
+        async def complete(self, *, system_prompt: str, user_prompt: str) -> str:
+            raise MaxBridgeError("Dış max /v1/ask HTTP 503: upstream unavailable")
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, label: str = "") -> None:
+            errors.append(text)
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _no_wait  # type: ignore[method-assign]
+    try:
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Max kesintisi",
+                max_turns=2,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                max_cooldown_schedule=(0.01, 0.01),
+                max_bridge_patience_seconds=0.05,
+                state_file=tmp_path / "max-outage.json",
+                # Yerel yedek BİLİNÇLİ olarak kapatıldı: eski duraklatma yolu.
+                local_fallback_on_outage=False,
+            ),
+            agent=_FlakyAgent(failures=0),
+            max_bridge=_BrokenBridge(),  # type: ignore[arg-type]
+            alerter=_Alerter(),  # type: ignore[arg-type]
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    assert state.status == "stopped"  # "failed" değil
+    assert "/devam" in state.stop_reason
+    joined = "\n".join(errors)
+    assert "duraklatıldı" in joined
+    assert "hata ile durdu" not in joined
+
+
+# ---------------------------------------------------------------------------
+# 13. Dış köprü onarımı: base URL + şifre doğruyken "hatalı istek"te de cevap
+# ---------------------------------------------------------------------------
+
+
+def _bridge_with_handler(handler: Any, *, endpoint_mode: str = "chat", model: str = "max") -> Any:
+    from app.autopilot.max_bridge import ExternalHttpMaxBridge
+
+    return ExternalHttpMaxBridge(
+        "http://wrapper.internal",
+        "sk-repair",
+        model=model,
+        endpoint_mode=endpoint_mode,  # type: ignore[arg-type]
+        transport=httpx.MockTransport(handler),
+    )
+
+
+@pytest.mark.asyncio
+async def test_external_bridge_repairs_unknown_model_via_models_endpoint() -> None:
+    """Dış örnek `max` modelini tanımıyorsa `/v1/models`'tan model seçip cevap alır.
+
+    Kullanıcı sözleşmesi: "base URL ve şifre doğru olmasına rağmen istek
+    dışarıdan hatalı gelse bile cevap verilmeli". Model adı yüzünden 404 alan
+    tur, cevapsız kalmamalı.
+    """
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        body = json.loads(request.content or b"{}")
+        model = str(body.get("model") or "")
+        seen.append((path, model))
+        if path == "/v1/models":
+            return httpx.Response(
+                200, json={"data": [{"id": "max-free"}, {"id": "ask-default"}]}
+            )
+        if model != "max-free":
+            return httpx.Response(
+                404,
+                json={"error": {"code": "model_not_found", "message": "model not found"}},
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "<DURUM>DEVAM</DURUM>"}}]},
+        )
+
+    bridge = _bridge_with_handler(handler)
+    await bridge.startup()
+    try:
+        reply = await bridge.complete(system_prompt="S", user_prompt="U")
+    finally:
+        await bridge.shutdown()
+
+    assert reply == "<DURUM>DEVAM</DURUM>"
+    assert ("/v1/models", "") in seen
+    # Onarılan model sonraki turlar için de hatırlanır (tekrar 404 yağmuru yok).
+    assert bridge.resolved_model == "max-free"
+    await bridge.startup()
+    try:
+        await bridge.complete(system_prompt="S", user_prompt="U")
+    finally:
+        await bridge.shutdown()
+    assert seen[-1] == ("/v1/chat/completions", "max-free")
+
+
+@pytest.mark.asyncio
+async def test_external_bridge_falls_back_to_chat_when_ask_endpoint_missing() -> None:
+    """Yalnız `/v1/chat/completions` açık olan dış örnekte `ask` modu cevap alır."""
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path == "/v1/ask":
+            return httpx.Response(404, json={"detail": "Not Found"})
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "chat cevabı"}}]}
+        )
+
+    bridge = _bridge_with_handler(handler, endpoint_mode="ask")
+    await bridge.startup()
+    try:
+        reply = await bridge.complete(system_prompt="S", user_prompt="U")
+    finally:
+        await bridge.shutdown()
+
+    assert reply == "chat cevabı"
+    assert calls == ["/v1/ask", "/v1/chat/completions"]
+
+
+@pytest.mark.asyncio
+async def test_external_bridge_shortens_prompt_when_server_rejects_it() -> None:
+    """Sunucu istemi çok uzun bulursa istem kısaltılıp yeniden denenir; tur kurtulur."""
+    lengths: list[int] = []
+    long_prompt = "BAĞLAM " * 4000
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        content = "".join(str(m.get("content") or "") for m in body.get("messages", []))
+        lengths.append(len(content))
+        if len(content) > 6000:
+            return httpx.Response(413, json={"error": {"code": "prompt_too_long"}})
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": "kısaltılmış cevap"}}]}
+        )
+
+    bridge = _bridge_with_handler(handler)
+    await bridge.startup()
+    try:
+        reply = await bridge.complete(system_prompt="S", user_prompt=long_prompt)
+    finally:
+        await bridge.shutdown()
+
+    assert reply == "kısaltılmış cevap"
+    assert lengths[0] > 6000
+    assert lengths[-1] <= 6000
+
+
+@pytest.mark.asyncio
+async def test_external_bridge_does_not_retry_on_wrong_api_key() -> None:
+    """Kimlik hatası onarılmaz: tek deneme, boşa istek yağmuru yok."""
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(401, json={"error": {"code": "invalid_api_key"}})
+
+    from app.autopilot.max_bridge import MaxBridgeError
+
+    bridge = _bridge_with_handler(handler)
+    await bridge.startup()
+    try:
+        with pytest.raises(MaxBridgeError):
+            await bridge.complete(system_prompt="S", user_prompt="U")
+    finally:
+        await bridge.shutdown()
+
+    assert calls == 1
+
+
+@pytest.mark.anyio
+async def test_quota_waits_instead_of_pausing_run(tmp_path: Path) -> None:
+    """Dış trafik hesabı doldurduğunda (429) koşu durmaz, pencereyi bekler.
+
+    Kullanıcı sözleşmesi: "ajan modu gereksiz yere durdurulmamalı dışardan istek
+    geldiğinde". Kota geçicidir: bekle, aynı turu yeniden dene, iş sürsün.
+    """
+    from app.upstream.exceptions import UpstreamQuotaExceeded
+
+    class _QuotaAgent:
+        config = SimpleNamespace(chat_id="chat-quota", target_domain="proje.test")
+        calls = 0
+
+        def account_identity(self) -> str:
+            return "agent-quota-sub"
+
+        async def startup(self) -> None:
+            return None
+
+        async def shutdown(self) -> None:
+            return None
+
+        async def connect(self, **kwargs: Any) -> Any:
+            return SimpleNamespace(last_assistant_message=None, has_pending_turn=False)
+
+        async def send_and_wait(self, text: str, *, on_delta: Any = None) -> Any:
+            type(self).calls += 1
+            if type(self).calls <= 2:
+                raise UpstreamQuotaExceeded("429 kota doldu", status_code=429)
+            return SimpleNamespace(
+                id="msg-1",
+                text="Sunucu kuruldu ve doğrulandı.",
+                tools=(),
+                raw_events=(),
+            )
+
+    waits: list[float] = []
+
+    async def _fake_wait(_self: Any, seconds: float) -> bool:
+        waits.append(seconds)
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _fake_wait  # type: ignore[method-assign]
+    try:
+        bridge = _FakeMaxBridge(
+            [
+                "<DURUM>DEVAM</DURUM><MESAJ>Sunucuyu kur.</MESAJ><HAFIZA>kuruldu</HAFIZA>",
+                "<DURUM>TAMAMLANDI</DURUM><DEGERLENDIRME>Kanıt var.</DEGERLENDIRME>",
+            ],
+            sub="max-quota-sub",
+        )
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Kota beklemesi",
+                max_turns=1,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                quota_wait_schedule=(0.01, 0.01, 0.01),
+                enable_handoff_report=False,
+                state_file=tmp_path / "quota.json",
+            ),
+            agent=_QuotaAgent(),  # type: ignore[arg-type]
+            max_bridge=bridge,
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    assert _QuotaAgent.calls == 3  # 2 kota beklemesi + başarılı tur
+    assert waits == [0.01, 0.01]
+    assert state.status == "completed"
+    assert len(state.turns) == 1
+
+
+# ---------------------------------------------------------------------------
+# 14. Premium Telegram katmanı: etiketler + bildirim profili uçları
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_critical_notifications_use_separate_alert_label() -> None:
+    """Kritik satırlar ayrı etiket taşır: `/sessiz` yalnız ilerlemeyi susturur."""
+    labelled: list[tuple[str, str]] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, label: str = "") -> None:
+            labelled.append((label, text))
+
+    orch = AutopilotOrchestrator(
+        config=AutopilotConfig(project_idea="Etiket", max_turns=2),
+        agent=SimpleNamespace(
+            config=SimpleNamespace(target_domain="t.test", chat_id="c1")
+        ),
+        max_bridge=SimpleNamespace(),
+        alerter=_Alerter(),  # type: ignore[arg-type]
+    )
+
+    await orch._notify_telegram("▶️ Tur 1 başladı", kind="update")
+    await orch._notify_telegram("⏸️ duraklatıldı", kind="critical")
+
+    assert [label for label, _ in labelled] == ["autopilot", "autopilot_critical"]
+
+
+def test_notification_profile_endpoints(monkeypatch: Any) -> None:
+    """`/v1/autopilot/notifications`: profil okuma/yazma (Telegram `/sessiz`)."""
+    from app.core.config import Settings as _Settings
+    from app.main import create_app as _create_app
+
+    settings = _Settings(_env_file=None, api_keys=["sk-profile"], target_domain="t.test")
+    app = _create_app(settings)
+    alerter = TelegramAlerter("123:test-token", 42)
+    headers = {"Authorization": "Bearer sk-profile"}
+
+    with TestClient(app) as client:
+        app.state.alerter = alerter
+
+        initial = client.get("/v1/autopilot/notifications", headers=headers)
+        assert initial.status_code == 200
+        assert initial.json()["mode"] == "full"
+
+        quiet = client.post(
+            "/v1/autopilot/notifications",
+            headers=headers,
+            json={"mode": "quiet", "minutes": 30},
+        )
+        assert quiet.status_code == 200
+        body = quiet.json()
+        assert body["mode"] == "quiet"
+        assert body["muted_labels"] == ["autopilot"]
+        assert body["expires_in_seconds"] and body["expires_in_seconds"] <= 1800
+        assert alerter.is_muted("autopilot") is True
+        assert alerter.is_muted("autopilot_critical") is False
+
+        off = client.post(
+            "/v1/autopilot/notifications", headers=headers, json={"mode": "off"}
+        )
+        assert off.status_code == 200
+        assert set(off.json()["muted_labels"]) == {
+            "autopilot",
+            "autopilot_critical",
+            "autopilot_morning",
+        }
+
+        back = client.post(
+            "/v1/autopilot/notifications", headers=headers, json={"mode": "full"}
+        )
+        assert back.status_code == 200
+        assert back.json()["muted_labels"] == []
+        assert alerter.is_muted("autopilot") is False
+
+        bad = client.post(
+            "/v1/autopilot/notifications", headers=headers, json={"mode": "yarim"}
+        )
+        assert bad.status_code == 422

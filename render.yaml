@@ -1,5 +1,7 @@
 # Render Blueprint: tek Docker Web Service. Hedef-site oturumu/reCAPTCHA yoktur;
-# normal API, Telegram ve otopilot Max ücretsiz filoyu kullanır. Agent oturumu
+# normal API ve Telegram ücretsiz sağlayıcı filosunu kullanır. Otopilotun
+# **karar motoru** artık dış LLM değildir: yerel sistematik aşama motoru
+# (`AUTOPILOT_DECISION_MODE=local`, bkz. docs/AUTOPILOT.md §1.5.2). Agent oturumu
 # yalnız Telegram /agent_curl ile çalışma anında belleğe verilir.
 services:
   - type: web
@@ -38,6 +40,14 @@ services:
         value: "0"
       - key: METRICS_REQUIRE_AUTH
         value: "true"
+
+      # Otopilot karar motoru: Max YOK, kararlar yerelde üretilir (varsayılan).
+      # Dış servis/429/boş yanıt koşuyu durdurmaz; Agent turu kesintisinde
+      # 30/60/120/300/600 sn kademeli beklenip aynı tur yeniden denenir.
+      - key: AUTOPILOT_DECISION_MODE
+        value: local
+      - key: AUTOPILOT_AGENT_PATIENCE_SECONDS
+        value: "1800"
 
       # 1. hesaplar
       - key: GROQ_API_KEY

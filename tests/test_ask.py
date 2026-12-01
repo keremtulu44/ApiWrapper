@@ -774,3 +774,31 @@ def test_admin_queue_endpoint_requires_the_api_key(client):
 def test_metrics_describe_the_new_series(client):
     text = client.get("/metrics").text
     assert "apiwrapper_request_queue_waiting" in text
+
+
+# ------------------------------------------------ otopilot kaynaklı istekler
+def test_autopilot_source_does_not_duplicate_telegram_alerts(client):
+    """`x-apiwrapper-source: autopilot` istekleri Telegram'a ikinci kez yazmaz.
+
+    Otopilot her turda `/v1/ask` çağırır; arıza olduğunda wrapper'ın da "arıza /
+    düzeldi" çifti yazması aynı olayı operatöre iki kez götürüyordu (kullanıcı
+    şikâyeti: "Telegram'a gereksiz mesaj geliyor"). Arıza kaydı ve metrik yine
+    işlenir; sadece Telegram bildirimi otopilotun kendi özetinde kalır.
+    """
+    alerter = attach_alerter(client)
+
+    # Çağıranın kendi hatası: normalde `ask_rejected` olarak Telegram'a giderdi.
+    rejected = client.post(
+        "/v1/ask",
+        json={},
+        headers={"x-apiwrapper-source": "autopilot"},
+    )
+    assert rejected.status_code == 400
+    drain(client)
+    assert alerter.sent == []
+
+    # Normal istemci aynı hatada yine bilgilendirilir (susturma kaynağa özel).
+    normal = client.post("/v1/ask", json={})
+    assert normal.status_code == 400
+    drain(client)
+    assert any("REDDEDİLDİ" in text for text in alerter.sent)

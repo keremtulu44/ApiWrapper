@@ -67,6 +67,34 @@ edebilmektir.
 > **Canlıya alma adımları** (PR #56; önce tek hesap, 12 saat sonra ikinci):
 > [`ROLLBACK_2026_11_16.md §13-§14`](ROLLBACK_2026_11_16.md).
 
+## 0. Deploy'u ne tetikler? (2026-12 özeti)
+
+| Tetikleyici | Deploy olur mu? | Kanıt / not |
+|---|---|---|
+| `arena/1kasim-test` dalına **push** (PR merge dahil) | **Evet**, otomatik | `render.yaml` → `autoDeploy: true`; Render servis ayarındaki production dalı bu daldır (`MERGE_TARGET.md`) |
+| Çalışma dalına push / PR açma (ör. `arena/<oturum>-apiwrapper`) | Hayır | Render yalnız izlediği dalı izler; PR açmak deploy tetiklemez |
+| `main` dalına push | Hayır | `main` merge/deploy hedefi değildir |
+| Render panosundan "Manual Deploy" / "Clear build cache & deploy" | Evet | Env değişikliği kaydı (`Save only` → deploy yok, `Save and deploy` → deploy var) |
+| Blueprint senkronizasyonu (`render.yaml` değişikliği) | Pano onayıyla | `render.yaml` bir **şablondur**; canlı değerler panodadır. Yeni env anahtarı eklemek tek başına canlıya uygulanmaz |
+
+Deploy adımları (sırayla): `Dockerfile` derlenir → taban imaj özeti + `requirements.lock`
+sabit sürümleri kurulur → son adım `scripts/verify_lock.py` imajın içini denetler
+(`KİLİT UYUŞMUYOR` derse build durur, servis son başarılı sürümde kalır) → container
+Render'ın verdiği `PORT` ile açılır → `HEALTHCHECK /healthz`, Blueprint sağlık kapısı
+`/readyz` → tek worker (`--workers 1`, bellek içi durum bölünmesin).
+
+CI'daki `image` işi **aynı Dockerfile'ı** derleyip testleri imajın içinde koşar
+(`.github/workflows/ci.yml`); yani merge öncesi "Render'ın derleyeceği imaj" kanıtlanır.
+
+**Merge = deploy = restart.** Bellekteki her şey (Agent oturumu, otopilot koşu
+nesneleri) gider. Otopilot koşuları diskte `stopped` olarak geri yüklenir ve
+`/devam` ile sürer; Agent cURL'ü tazelenmemişse `/devam` yeni cURL ister.
+
+**2026-12 sürümünde otopilot karar motoru dış servis değildir:**
+`AUTOPILOT_DECISION_MODE=local` (varsayılan, `render.yaml`'da açıkça yazılı). Deploy
+sonrası otopilot, dış LLM/köprü olmadan yerel aşama motoruyla yürür; 429/boş
+yanıt/model yok gibi basit hatalar koşuyu durdurmaz. Ayrıntı: `AUTOPILOT.md §1.5.2`.
+
 ## 1. Dağıtım nasıl ilerler?
 
 1. Render, `render.yaml` içindeki tek Docker Web Service'i okur.

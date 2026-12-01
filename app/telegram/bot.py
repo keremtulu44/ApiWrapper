@@ -14,6 +14,7 @@ bu modda wrapper'a hiçbir istek gönderilmez.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import time
@@ -58,11 +59,13 @@ _HELP = (
     "• /gece — Yalnız 22:00–07:00 (TR) arasında çalıştır (isteğe bağlı)\n"
     "• /simdi [run_id] — 22:00'yi beklemeden hemen çalıştır / sıradaki projeyi uyandır\n"
     "• /devam [run_id] [simdi] — Taze cURL sonrası yarıda kalan projeyi kaldığı yerden sürdür\n"
+    "• /menu (veya /panel) — Kontrol paneli: her proje kartı + tek dokunuş butonlar\n"
     "• /projeler (veya /durum) — Çalışan, sırada bekleyen ve biten projeleri listele\n"
     "• /durum <run_id> — Seçilen projenin tur/hafıza detayını ve Agent linkini gör\n"
     "• /rapor [run_id] — Akşam planını ve Agent sabah teslim özetini gör\n"
     "• /durdur [run_id | hepsi] — Çalışan/bekleyen projeyi durdur (`hepsi` anında keser)\n"
     "• /temizle [hepsi | bitenler | run_id] — Otopilot işlemlerini durdurup bellekten sil\n"
+    "• /sessiz [dk | hepsi] · /sesli · /bildirim — Otopilot bildirim profili\n"
     "• /iptal — Açık cURL/fikir girişini temizle\n\n"
     "Diğer komutlar: /ping (wrapper health), /help."
 )
@@ -141,9 +144,12 @@ _TELEGRAM_COMMAND_MENU: tuple[dict[str, str], ...] = (
     {"command": "agent_curl", "description": "Agent Mode oturum cURL'ünü yükle"},
     {"command": "agent_test", "description": "Agent oturumunu canlı doğrula"},
     {"command": "proje", "description": "Yeni otopilot projesi başlat"},
+    {"command": "menu", "description": "Otopilot kontrol paneli (kart + butonlar)"},
     {"command": "projeler", "description": "Otopilot projelerini listele"},
     {"command": "durum", "description": "Aktif proje durumunu göster"},
     {"command": "rapor", "description": "Proje teslim raporunu göster"},
+    {"command": "sessiz", "description": "Otopilot bildirimlerini sustur"},
+    {"command": "sesli", "description": "Otopilot bildirimlerini tam aç"},
     {"command": "durdur", "description": "Aktif projeyi durdur"},
     {"command": "temizle", "description": "Tamamlanan proje kayıtlarını temizle"},
 )
@@ -183,6 +189,11 @@ _KNOWN_BOT_COMMANDS: frozenset[str] = frozenset(
         "/temizle",
         "/sil",
         "/sifirla",
+        "/menu",
+        "/panel",
+        "/sessiz",
+        "/sesli",
+        "/bildirim",
     }
 )
 _LONG_ARG_COMMANDS: frozenset[str] = frozenset(
@@ -212,6 +223,169 @@ _STATUS_LABELS: dict[str, str] = {
 }
 
 
+#: Otopilot aşamalarının Telegram'daki okunur etiketleri (`current_phase` değerleri).
+_PHASE_LABELS: dict[str, str] = {
+    "1_VIZYON_VE_CEKIRDEK": "🧭 Vizyon & Çekirdek",
+    "2_YARATICI_DERINLIK": "🎨 Yaratıcı Derinlik",
+    "3_DENEYIM_VE_CILA": "✨ Deneyim & Cila",
+    "4_DOGRULAMA_VE_SUNUCU": "🧪 Doğrulama & Sunucu",
+    "5_KABUL": "🏁 Kabul",
+}
+
+#: Bildirim profili → kullanıcıya gösterilen ad.
+_NOTIFICATION_LABELS: dict[str, str] = {
+    "full": "🔔 Tam (her mesaj)",
+    "quiet": "🌙 Sessiz (yalnız önemli olaylar)",
+    "off": "🔕 Kapalı (otopilot sessiz)",
+}
+
+#: İlerleme çubuğunda kullanılan dolu/boş bloklar.
+_BAR_FULL = "▰"
+_BAR_EMPTY = "▱"
+
+
+def _progress_bar(done: float, total: float, width: int = 10) -> str:
+    """`done/total` oranını Telegram'da tek satırda okunan çubuğa çevirir."""
+    if total <= 0:
+        return f"{_BAR_EMPTY * width} —"
+    ratio = max(0.0, min(1.0, float(done) / float(total)))
+    filled = int(ratio * width + 0.5)
+    return f"{_BAR_FULL * filled}{_BAR_EMPTY * (width - filled)} %{ratio * 100:.0f}"
+
+
+def _human_seconds(seconds: float | int | None) -> str:
+    """Saniyeyi "2 sa 14 dk" gibi okunur biçime çevirir."""
+    if seconds is None:
+        return "-"
+    total = int(max(0, float(seconds)))
+    if total < 60:
+        return f"{total} sn"
+    minutes, _sec = divmod(total, 60)
+    if minutes < 60:
+        return f"{minutes} dk"
+    hours, minutes = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours} sa {minutes} dk" if minutes else f"{hours} sa"
+    days, hours = divmod(hours, 24)
+    return f"{days} gün {hours} sa" if hours else f"{days} gün"
+
+
+def _phase_label(raw: object) -> str:
+    """`1_VIZYON_VE_CEKIRDEK` → "🧭 Vizyon & Çekirdek" (bilinmeyen aynen döner)."""
+    key = str(raw or "").strip()
+    if not key or key in {"-", "None"}:
+        return "-"
+    return _PHASE_LABELS.get(key, key.replace("_", " ").title())
+
+
+def _run_keyboard(run_id: str, status: str) -> dict[str, Any]:
+    """Koşu kartının altındaki tek dokunuşluk butonlar (inline keyboard).
+
+    Durdur/Devam/Şimdi butonları **duruma göre** gösterilir: bitmiş bir koşuda
+    "Durdur" göstermek yanıltıcı olurdu.
+    """
+    rid = run_id.strip()
+    keyboard: list[list[dict[str, str]]] = [
+        [
+            {"text": "📊 Durum", "callback_data": f"r:durum:{rid}"},
+            {"text": "📑 Rapor", "callback_data": f"r:rapor:{rid}"},
+        ]
+    ]
+    actions: list[dict[str, str]] = []
+    if status in {"running", "starting", "scheduled", "waiting_window"}:
+        actions.append({"text": "⏸ Durdur", "callback_data": f"r:durdur:{rid}"})
+    if status in {"stopped", "failed", "max_turns_reached"}:
+        actions.append({"text": "▶️ Devam", "callback_data": f"r:devam:{rid}"})
+    if status in {"scheduled", "waiting_window"}:
+        actions.append({"text": "⚡ Şimdi", "callback_data": f"r:simdi:{rid}"})
+    if actions:
+        keyboard.append(actions)
+    keyboard.append(
+        [
+            {"text": "🎛️ Panel", "callback_data": "r:menu:-"},
+            {"text": "📋 Liste", "callback_data": "r:projeler:-"},
+        ]
+    )
+    return {"inline_keyboard": keyboard}
+
+
+def _run_metrics(item: dict[str, Any]) -> dict[str, Any]:
+    """Ham koşu verisinden kart için türetilmiş metrikler (yan etkisiz)."""
+    turns = [t for t in (item.get("turns") or []) if isinstance(t, dict)]
+    last = turns[-1] if turns else {}
+    durations = [
+        float(t.get("duration_seconds") or 0)
+        for t in turns
+        if isinstance(t.get("duration_seconds"), (int, float))
+    ]
+    avg = sum(durations) / len(durations) if durations else 0.0
+    tools = sum(int(t.get("tool_count") or 0) for t in turns)
+    errors = sum(int(t.get("error_tool_count") or 0) for t in turns)
+    return {
+        "turn_count": len(turns) if turns else int(item.get("turn_count") or 0),
+        "last": last,
+        "avg_turn_seconds": avg,
+        "total_tools": tools,
+        "total_errors": errors,
+        "error_rate": (errors / tools * 100) if tools else 0.0,
+    }
+
+
+def _run_card(item: dict[str, Any], *, title: str = "") -> list[str]:
+    """Koşunun "premium" kartı: ilerleme, aşama, süre ve son kanıt tek bakışta."""
+    rid = str(item.get("run_id") or "-")
+    status = str(item.get("status") or "")
+    badge = _STATUS_LABELS.get(status, status or "-")
+    idea = " ".join(str(item.get("project_idea") or "").split())[:140]
+    current = int(item.get("current_turn") or 0)
+    max_turns = int(item.get("max_turns") or 0)
+    planned = int(item.get("planned_turns") or 0) or max_turns
+    metrics = _run_metrics(item)
+    done = int(metrics["turn_count"])
+    lines = [title or f"🛰️ {badge} · {rid}"]
+    if idea:
+        lines.append(f"🎯 {idea}")
+    lines.append("")
+    lines.append(
+        f"{_progress_bar(done, planned)} · Tur {current}/~{planned}"
+        f" (emniyet zarfı {max_turns})"
+    )
+    engine = "🧭 yerel motor (Max'sız)" if str(item.get("decision_mode")) == "local" else ""
+    lines.append(
+        f"🧩 Aşama: {_phase_label(item.get('current_phase'))} · 🚦 {badge}"
+        + (f" · {engine}" if engine else "")
+    )
+    elapsed_bits: list[str] = []
+    if done:
+        elapsed_bits.append(f"son tur {_human_seconds(metrics['avg_turn_seconds'])}")
+    if metrics["total_tools"]:
+        elapsed_bits.append(
+            f"{metrics['total_tools']} araç · "
+            f"{metrics['total_errors']} hata (%{metrics['error_rate']:.0f})"
+        )
+    if elapsed_bits:
+        lines.append("📈 " + " · ".join(elapsed_bits))
+    if item.get("active_goal"):
+        goal = " ".join(str(item["active_goal"]).split())[:140]
+        lines.append(f"🧠 Hedef #{item.get('goal_cycle', 0)}: {goal}")
+    note = " ".join(str(item.get("last_note") or "").split())[:160]
+    if note and status in {"running", "starting", "scheduled", "waiting_window"}:
+        lines.append(f"⚡ Son adım: {note}")
+    if metrics["last"]:
+        evidence = _first_lines(metrics["last"].get("sandbox_evidence"), 2, 150)
+        if evidence:
+            lines.append(f"🔬 Son kanıt: {evidence}")
+    if item.get("morning_report_pending"):
+        lines.append(f"🌅 Sabah raporu hazır: /rapor {rid}")
+    if item.get("stop_reason") and status not in {"running", "starting"}:
+        reason = " ".join(str(item["stop_reason"]).split())[:170]
+        lines.append(f"🧾 Sonuç: {reason}")
+    link = str(item.get("agent_url") or item.get("chat_id") or "")
+    if link:
+        lines.append(f"🔗 Agent: {link}")
+    return lines
+
+
 def _extract_raw_command_body(raw_text: str) -> str:
     """Komut önekini silerken mesajın sağ ucundaki boşluk/yeni satırı birebir korur.
 
@@ -231,8 +405,12 @@ def _extract_raw_command_body(raw_text: str) -> str:
 _MENU_COMMANDS: tuple[tuple[str, str], ...] = (
     ("start", "Yardım ve komut listesini göster"),
     ("help", "Yardım ve komut listesini göster"),
+    ("menu", "Otopilot kontrol paneli (kart + butonlar)"),
     ("projeler", "Otopilot projelerini listele"),
-    ("durum", "Proje detayı: tur, hedef, süre, Agent linki"),
+    ("durum", "Proje detayı: ilerleme, tur, hedef, kanıt"),
+    ("sessiz", "Otopilot bildirimlerini sustur: /sessiz 60 · /sessiz hepsi"),
+    ("sesli", "Otopilot bildirimlerini tam aç (/sesli)"),
+    ("bildirim", "Bildirim profilini göster"),
     ("curl", "Agent Mode cURL'ünü yapıştır (proje başlatmak için)"),
     ("bitir", "Yapıştırılan cURL parçalarını birleştir ve doğrula"),
     ("tur", "Tur emniyet zarfı: /tur oto veya /tur 24"),
@@ -494,13 +672,20 @@ class TelegramBot:
         text: str,
         *,
         disable_preview: bool = False,
+        reply_markup: dict[str, Any] | None = None,
     ) -> None:
-        for chunk in split_telegram_text(
+        """Metni (gerekirse parçalayarak) gönderir; son parça buton taşıyabilir."""
+        chunks = split_telegram_text(
             text, max_chars=self.settings.telegram_max_reply_chars
-        ):
+        )
+        for index, chunk in enumerate(chunks):
             body: dict[str, Any] = {"chat_id": chat_id, "text": chunk}
             if disable_preview:
                 body["disable_web_page_preview"] = True
+            # Butonlar yalnız son parçaya eklenir: aksi halde aynı buton seti
+            # uzun metnin her parçasında tekrarlanırdı.
+            if reply_markup is not None and index == len(chunks) - 1:
+                body["reply_markup"] = reply_markup
             response = await self.telegram.post(
                 f"{self.telegram_api_url}/sendMessage",
                 json=body,
@@ -552,6 +737,250 @@ class TelegramBot:
                 "telegram_document_fetch_failed", error_type=type(exc).__name__
             )
             return None
+
+    # --------------------------------------------------- buton (callback) akışı
+    async def _answer_callback(
+        self, callback_query_id: str, text: str = "", *, alert: bool = False
+    ) -> None:
+        """Telegram butonuna "işlendi" yanıtı verir (buton dönmesi takılmasın)."""
+        body: dict[str, Any] = {"callback_query_id": callback_query_id}
+        if text:
+            body["text"] = text[:180]
+        if alert:
+            body["show_alert"] = True
+        with contextlib.suppress(httpx.HTTPError):
+            await self.telegram.post(
+                f"{self.telegram_api_url}/answerCallbackQuery", json=body
+            )
+
+    def _chat_allowed(self, chat_id: int) -> bool:
+        allowed = self.settings.allowed_chat_ids
+        return bool(allowed) and chat_id in allowed
+
+    async def handle_callback_query(self, callback_query: dict[str, Any]) -> None:
+        """Inline butonlar: tek dokunuşla durum/durdur/devam/rapor/panel.
+
+        Buton verisi ``r:<eylem>:<run_id>`` biçimindedir. Yetki kontrolü mesaj
+        yolundakiyle aynıdır: allowlist dışındaki sohbet butonu da kullanamaz.
+        """
+        callback_id = str(callback_query.get("id") or "")
+        message = callback_query.get("message")
+        chat = message.get("chat") if isinstance(message, dict) else None
+        chat_id = chat.get("id") if isinstance(chat, dict) else None
+        if not isinstance(chat_id, int):
+            await self._answer_callback(callback_id)
+            return
+        if not self._chat_allowed(chat_id):
+            logger.warning("telegram_callback_ignored", reason="chat_not_allowed")
+            await self._answer_callback(callback_id, "Bu sohbet yetkili değil.", alert=True)
+            return
+
+        raw = str(callback_query.get("data") or "").strip()
+        parts = raw.split(":", 2)
+        if len(parts) != 3 or parts[0] != "r":
+            await self._answer_callback(callback_id)
+            return
+        action = parts[1].strip().lower()
+        run_id = parts[2].strip()
+        sess = self._session(chat_id)
+        answered = False
+
+        async def _ack(text: str = "") -> None:
+            nonlocal answered
+            if not answered:
+                answered = True
+                await self._answer_callback(callback_id, text)
+
+        try:
+            if action == "durum" and run_id:
+                await _ack("Durum güncelleniyor…")
+                await self._show_project_detail(chat_id, run_id)
+            elif action == "rapor" and run_id:
+                await _ack("Rapor hazırlanıyor…")
+                await self._show_project_report(chat_id, run_id)
+            elif action == "durdur" and run_id:
+                await _ack("Durdurma istendi…")
+                await self._stop_project(chat_id, run_id)
+            elif action == "devam" and run_id:
+                await _ack("Devam için taze Agent cURL gerekir.")
+                await self.send_text(
+                    chat_id,
+                    "▶️ Bu koşuyu sürdürmek için taze Agent cURL'ü `/devam "
+                    f"{run_id}` ile birlikte gönderin:\n"
+                    f"`/devam {run_id}` yazıp altına cURL'ü yapıştırın "
+                    "(veya önce /curl ile yükleyip sonra /devam yazın).",
+                )
+            elif action == "simdi" and run_id:
+                await _ack("Sıra atlanıyor…")
+                await self._handle_start_now(chat_id, sess, run_id)
+            elif action == "menu":
+                await _ack("Panel açılıyor…")
+                await self._show_control_panel(chat_id)
+            elif action == "projeler":
+                await _ack()
+                await self._list_projects(chat_id)
+            elif action in {"sessiz", "sesli"}:
+                await _ack()
+                await self._handle_notification_mode(
+                    chat_id, "hepsi" if action == "sessiz" else "ac"
+                )
+            else:
+                await _ack("Bilinmeyen buton.")
+        finally:
+            await _ack()
+
+    # ------------------------------------------------------ bildirim profili
+    async def _handle_notification_mode(self, chat_id: int, arg: str) -> None:
+        """`/sessiz`, `/sesli`, `/bildirim`: otopilot Telegram bildirim profili.
+
+        * ``/sessiz [dk]`` — yalnız ilerleme satırları susar (varsayılan 120 dk).
+        * ``/sessiz hepsi [dk]`` — otopilotla ilgili her mesaj susar.
+        * ``/sesli`` — tam bildirime dön.
+        * ``/bildirim`` — şu anki profili göster.
+        """
+        tokens = [t.strip().lower() for t in arg.split() if t.strip()]
+        command = tokens[0] if tokens else ""
+
+        if command in {"durum", "status", "bilgi", ""} and arg.strip().lower() in {
+            "",
+            "durum",
+            "status",
+            "bilgi",
+        }:
+            await self._show_notification_mode(chat_id)
+            return
+
+        mode = "quiet"
+        if command in {"hepsi", "tum", "tümü", "off", "kapali", "kapalı"}:
+            mode = "off"
+            tokens = tokens[1:]
+        elif command in {"ac", "aç", "full", "tam", "sesli"}:
+            mode = "full"
+            tokens = tokens[1:]
+
+        minutes: float | None = None
+        for token in tokens:
+            try:
+                minutes = float(token)
+                break
+            except ValueError:
+                continue
+        if mode != "full" and minutes is None:
+            minutes = 120.0
+
+        try:
+            response = await self.wrapper.post(
+                "/v1/autopilot/notifications",
+                json={"mode": mode, "minutes": minutes},
+            )
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "telegram_notification_mode_failed", error_type=type(exc).__name__
+            )
+            await self.send_text(chat_id, "Bildirim profili değiştirilemedi (wrapper).")
+            return
+        if response.status_code != 200:
+            await self.send_text(chat_id, _autopilot_error_message(response))
+            return
+        data = response.json()
+        await self.send_text(
+            chat_id,
+            self._notification_summary(data),
+            reply_markup={"inline_keyboard": [[
+                {"text": "🔔 Tam", "callback_data": "r:sesli:-"},
+                {"text": "🌙 Sessiz", "callback_data": "r:sessiz:-"},
+            ]]},
+        )
+
+    @staticmethod
+    def _notification_summary(data: dict[str, Any]) -> str:
+        mode = str(data.get("mode") or "full")
+        label = _NOTIFICATION_LABELS.get(mode, mode)
+        expires = data.get("expires_in_seconds")
+        tail = (
+            f"\n⏳ {_human_seconds(float(expires))} sonra otomatik tam bildirime döner."
+            if isinstance(expires, (int, float)) and expires
+            else ""
+        )
+        return (
+            f"📣 Otopilot bildirim profili: {label}{tail}\n"
+            "• Tam: her ilerleme satırı gelir\n"
+            "• Sessiz: yalnız plan/kabul/duraklatma/hata ve teslim raporu gelir\n"
+            "• Kapalı: otopilot hiç yazmaz (koşu etkilenmez)\n"
+            "Komutlar: /sessiz 60 · /sessiz hepsi · /sesli · /bildirim"
+        )
+
+    async def _show_notification_mode(self, chat_id: int) -> None:
+        try:
+            response = await self.wrapper.get("/v1/autopilot/notifications")
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "telegram_notification_status_failed", error_type=type(exc).__name__
+            )
+            await self.send_text(chat_id, "Bildirim durumu okunamadı (wrapper).")
+            return
+        if response.status_code != 200:
+            await self.send_text(chat_id, _autopilot_error_message(response))
+            return
+        data = response.json()
+        if not data.get("available", True):
+            await self.send_text(
+                chat_id,
+                "ℹ️ Bu kurulumda Telegram bildirimleri kapalı "
+                "(TELEGRAM_ALERTS_ENABLED / token / chat ID).",
+            )
+            return
+        await self.send_text(chat_id, self._notification_summary(data))
+
+    # ---------------------------------------------------- kontrol paneli
+    async def _show_control_panel(self, chat_id: int) -> None:
+        """`/menu`: tek ekranda premium kontrol paneli (kart + butonlar)."""
+        try:
+            response = await self.wrapper.get("/v1/autopilot/runs")
+        except httpx.HTTPError as exc:
+            logger.warning("telegram_panel_failed", error_type=type(exc).__name__)
+            await self.send_text(chat_id, "Kontrol paneli şu an açılamadı.")
+            return
+        if response.status_code != 200:
+            await self.send_text(chat_id, _autopilot_error_message(response))
+            return
+        data = response.json()
+        runs = [r for r in (data.get("runs") or []) if isinstance(r, dict)]
+        active_count = int(data.get("active_count") or 0)
+        if not runs:
+            await self.send_text(
+                chat_id,
+                "🎛️ Otopilot kontrol paneli\n\n"
+                "Henüz proje yok. Başlatmak için:\n"
+                "1) /curl yazıp Agent cURL'ünü yapıştırın, /bitir ile doğrulayın\n"
+                "2) /proje <fikir> ile başlatın\n"
+                "3) İzleme: /projeler · /durum · /rapor",
+            )
+            return
+
+        await self.send_text(
+            chat_id,
+            "🎛️ **OTOPİLOT KONTROL PANELİ**\n"
+            f"Çalışan: {active_count} · Kayıtlı: {len(runs)}\n"
+            "Karttaki butonlarla tek dokunuşta yönetin.",
+            reply_markup={"inline_keyboard": [[
+                {"text": "📋 Tüm liste", "callback_data": "r:projeler:-"},
+                {"text": "🔔 / 🌙", "callback_data": "r:sessiz:-"},
+            ]]},
+        )
+        live = [
+            r
+            for r in runs
+            if str(r.get("status")) in {"running", "starting", "waiting_window", "scheduled"}
+        ]
+        for item in (live or runs)[:3]:
+            rid = str(item.get("run_id") or "")
+            await self.send_text(
+                chat_id,
+                "\n".join(_run_card(item)),
+                disable_preview=True,
+                reply_markup=_run_keyboard(rid, str(item.get("status") or "")),
+            )
 
     async def handle_message(self, message: dict[str, Any]) -> None:
         chat = message.get("chat")
@@ -682,6 +1111,17 @@ class TelegramBot:
                     )
                     return
                 await self._start_autopilot_with_idea(chat_id, sess, arg)
+                return
+            if command in {"/menu", "/panel"}:
+                await self._show_control_panel(chat_id)
+                return
+            if command in {"/sessiz", "/sesli", "/bildirim"}:
+                if command == "/sesli":
+                    await self._handle_notification_mode(chat_id, "ac")
+                elif command == "/bildirim":
+                    await self._show_notification_mode(chat_id)
+                else:
+                    await self._handle_notification_mode(chat_id, arg)
                 return
             if command == "/projeler":
                 await self._list_projects(chat_id)
@@ -1944,7 +2384,11 @@ class TelegramBot:
             )
             return
 
-        lines = [f"📋 Otopilot Projeleri (Aktif: {active_count} · Toplam: {len(runs)})"]
+        lines = [
+            "🎛️ OTOPİLOT PROJELERİ",
+            f"Çalışan: {active_count} · Kayıtlı: {len(runs)}",
+            "Kart + butonlar için: /menu · Tek proje: /durum <run_id>",
+        ]
         for item in runs[:12]:
             rid = item.get("run_id", "-")
             st = str(item.get("status") or "")
@@ -1960,8 +2404,11 @@ class TelegramBot:
             idea = str(item.get("project_idea") or "").strip()
             link = str(item.get("agent_url") or item.get("chat_id") or "")
             note = str(item.get("last_note") or "").strip()
+            done = int(item.get("turn_count") or 0)
+            planned = int(planned or 0) or int(mx or 0)
             block = [
                 f"\n• {rid} — {badge} ({turn_tag})",
+                f"  {_progress_bar(done, planned)} · {_phase_label(item.get('current_phase'))}",
             ]
             if idea:
                 block.append(f"  Proje: {idea}")
@@ -1977,8 +2424,18 @@ class TelegramBot:
                 block.append(f"  Sonuç: {reason_short}")
             lines.extend(block)
 
-        lines.append("\nDetay: /durum <run_id> · Temizlik: /temizle · Yeni proje: /curl")
-        await self.send_text(chat_id, "\n".join(lines), disable_preview=True)
+        lines.append(
+            "\nPanel: /menu · Detay: /durum <run_id> · Temizlik: /temizle · Yeni: /curl"
+        )
+        await self.send_text(
+            chat_id,
+            "\n".join(lines),
+            disable_preview=True,
+            reply_markup={"inline_keyboard": [[
+                {"text": "🎛️ Panel", "callback_data": "r:menu:-"},
+                {"text": "🌙 Sessiz", "callback_data": "r:sessiz:-"},
+            ]]},
+        )
 
     async def _show_project_detail(self, chat_id: int, run_id: str) -> None:
         try:
@@ -1994,22 +2451,18 @@ class TelegramBot:
 
         data = response.json()
         st = str(data.get("status") or "")
-        badge = _STATUS_LABELS.get(st, st)
         link = str(data.get("agent_url") or data.get("chat_id") or "")
         idea = " ".join(str(data.get("project_idea") or "").split())[:300]
-        lines = [
-            f"🔎 Proje Detayı: {data.get('run_id', run_id)}",
-            f"• Durum: {badge}",
-            f"• Tur: {data.get('current_turn', 0)}/{data.get('max_turns', 0)} "
-            f"({data.get('current_phase', '-')})",
-            f"• Agent: {link}",
-            f"• Fikir: {idea}",
-        ]
+        lines = _run_card(data, title=f"🛰️ OTOPİLOT KARTI · {data.get('run_id', run_id)}")
+        if idea:
+            lines.append(f"📝 Fikir: {idea}")
         if data.get("duration_hours"):
-            window = f"• Çalışma Penceresi: {data['duration_hours']:g} saat"
+            window = f"⏳ Çalışma Penceresi: {data['duration_hours']:g} saat"
             if data.get("deadline_at"):
                 window += f" · Bitiş: {str(data['deadline_at'])[:16].replace('T', ' ')} UTC"
             lines.append(window)
+        if link:
+            lines.append(f"🔗 Agent: {link}")
         if data.get("active_goal"):
             lines.append(f"• Aktif Hedef #{data.get('goal_cycle', 0)}: {data['active_goal']}")
         if data.get("last_note"):
@@ -2065,7 +2518,12 @@ class TelegramBot:
             if evidence:
                 lines.append(f"\n🔬 Son tur kanıtı:\n{evidence}")
 
-        await self.send_text(chat_id, "\n".join(lines), disable_preview=True)
+        await self.send_text(
+            chat_id,
+            "\n".join(lines),
+            disable_preview=True,
+            reply_markup=_run_keyboard(str(data.get("run_id") or run_id), st),
+        )
 
     async def _show_project_report(self, chat_id: int, run_id: str) -> None:
         target_id = run_id.strip()
@@ -2112,7 +2570,21 @@ class TelegramBot:
         else:
             parts.append("\n⏳ Sabah teslim raporu geliştirme turları bittiğinde oluşacak.")
 
-        await self.send_text(chat_id, "\n".join(parts), disable_preview=True)
+        keyboard: list[list[dict[str, str]]] = []
+        if link.startswith("http"):
+            keyboard.append([{"text": "🔗 Agent'ı Aç", "url": link}])
+        keyboard.append(
+            [
+                {"text": "📊 Durum", "callback_data": f"r:durum:{target_id}"},
+                {"text": "🎛️ Panel", "callback_data": "r:menu:-"},
+            ]
+        )
+        await self.send_text(
+            chat_id,
+            "\n".join(parts),
+            disable_preview=True,
+            reply_markup={"inline_keyboard": keyboard},
+        )
 
     async def _stop_project(self, chat_id: int, raw_arg: str) -> None:
         tokens = [t.strip() for t in raw_arg.split() if t.strip()]
@@ -2362,7 +2834,9 @@ class TelegramBot:
     async def poll_once(self, offset: int | None) -> int | None:
         payload: dict[str, Any] = {
             "timeout": self.settings.telegram_poll_timeout,
-            "allowed_updates": ["message"],
+            # Butonlar (inline keyboard) `callback_query` güncellemesiyle gelir;
+            # listede olmazsa Telegram bu güncellemeleri hiç göndermez.
+            "allowed_updates": ["message", "callback_query"],
         }
         if offset is not None:
             payload["offset"] = offset
@@ -2391,6 +2865,14 @@ class TelegramBot:
                     await self.handle_message(message)
                 except Exception as exc:  # bir mesaj polling döngüsünü öldürmesin
                     logger.warning("telegram_message_failed", error_type=type(exc).__name__)
+            callback = update.get("callback_query")
+            if isinstance(callback, dict):
+                try:
+                    await self.handle_callback_query(callback)
+                except Exception as exc:
+                    logger.warning(
+                        "telegram_callback_failed", error_type=type(exc).__name__
+                    )
         return offset
 
     async def run(self) -> None:

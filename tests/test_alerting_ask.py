@@ -7,6 +7,11 @@ başına **tek** mesajla. Süren arızada gelen istekler sayılır, düzelince t
 
 from __future__ import annotations
 
+from typing import Any
+
+import httpx
+import pytest
+
 from app.services.alerting import (
     AlertPolicy,
     ProbeResult,
@@ -328,3 +333,49 @@ def test_messages_without_an_account_are_unchanged():
     for text in (failure, reminder, recovered):
         assert text is not None and "Hesap" not in text
     assert recovered.startswith("✅ ApiWrapper — upstream yeniden çalışıyor.")
+
+
+# ------------------------------------------------------ bildirim profili
+@pytest.mark.asyncio
+async def test_quiet_profile_mutes_progress_but_not_critical(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`/sessiz` yalnız ilerleme satırlarını susturur; kritik olaylar gelir."""
+    from app.services.alerting import (
+        AUTOPILOT_CRITICAL_LABEL,
+        AUTOPILOT_PROGRESS_LABEL,
+        TelegramAlerter,
+    )
+
+    alerter = TelegramAlerter("123:token", 42)
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:  # pragma: no cover - çağrılmamalı
+        raise AssertionError("susturulmuş mesaj için Telegram'a gidilmemeli")
+
+    monkeypatch.setattr(httpx, "AsyncClient", _boom)
+
+    status = alerter.set_notification_mode("quiet", seconds=60)
+    assert status["mode"] == "quiet"
+    assert status["muted_labels"] == [AUTOPILOT_PROGRESS_LABEL]
+
+    assert await alerter.send("ilerleme", label=AUTOPILOT_PROGRESS_LABEL) is False
+
+    alerter.set_notification_mode("off")
+    assert await alerter.send("kritik", label=AUTOPILOT_CRITICAL_LABEL) is False
+
+    alerter.set_notification_mode("full")
+    assert alerter.is_muted(AUTOPILOT_PROGRESS_LABEL) is False
+    assert alerter.notification_status()["mode"] == "full"
+
+
+@pytest.mark.asyncio
+async def test_quiet_profile_expires_by_itself() -> None:
+    """Süre bitince profil kendiliğinden tam bildirime döner."""
+    from app.services.alerting import TelegramAlerter
+
+    alerter = TelegramAlerter("123:token", 42)
+    now = 1000.0
+    alerter.set_notification_mode("quiet", seconds=60, now=now)
+    assert alerter.is_muted("autopilot", now=now + 30) is True
+    assert alerter.is_muted("autopilot", now=now + 61) is False
+    assert alerter.muted_labels(now=now + 61) == frozenset()

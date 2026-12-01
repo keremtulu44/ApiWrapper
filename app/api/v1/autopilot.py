@@ -9,9 +9,10 @@ değerleri ne yanıtlara ne de loglara yazılır.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
@@ -160,10 +161,9 @@ class StartAutopilotRequest(BaseModel):
     gap_min_seconds: float = Field(default=TURN_GAP_MIN_SECONDS, ge=0.0, le=120.0)
     gap_max_seconds: float = Field(default=TURN_GAP_MAX_SECONDS, ge=0.0, le=180.0)
     agent_turn_timeout: float | None = Field(default=None, ge=0.0)
-    max_mode: Literal["in_process", "external_http"] = "in_process"
-    max_base_url: str = ""
-    max_api_key: str = ""
-    max_endpoint_mode: Literal["chat", "ask"] = "chat"
+    # NOT: Karar motoru seçimi artık istemci yüzeyinde **yok**. Max olayı
+    # kaldırıldı; koşu her zaman yerel motorla açılır. Eski modlar yalnız sunucu
+    # tarafında `AUTOPILOT_DECISION_MODE` ile (deney amaçlı) seçilebilir.
 
 
 @router.post("/autopilot/inspect-curl")
@@ -420,6 +420,94 @@ async def probe_agent_chat(
     }
 
 
+def _autopilot_tuning(settings: Any) -> dict[str, float]:
+    """Ortamdan gelen otopilot gürültü/sabır ayarlarını manager'a taşır.
+
+    `Settings` yoksa (test/CLI) boş sözlük döner ve orchestrator kendi
+    varsayılanlarını kullanır.
+    """
+    if settings is None:
+        return {}
+    out: dict[str, float] = {}
+    for key in (
+        "autopilot_telegram_update_gap_seconds",
+        "autopilot_telegram_milestone_gap_seconds",
+        "autopilot_max_bridge_patience_seconds",
+        "autopilot_agent_patience_seconds",
+    ):
+        value = getattr(settings, key, None)
+        if value is not None:
+            out[key.removeprefix("autopilot_")] = float(value)
+    return out
+
+
+def _decision_mode(settings: Any) -> Literal["local", "in_process", "external_http"]:
+    """Koşunun karar motorunu çözer (varsayılan: `local`).
+
+    Max olayı kaldırıldığı için istemci hiçbir şey göndermezse bile koşu
+    **yerel motorla** yürür: dış LLM/köprü çağrısı yapılmaz, 429/boş yanıt
+    gibi basit sorunlar koşuyu durduramaz.
+    """
+    value = str(getattr(settings, "autopilot_decision_mode", "local") or "local")
+    if value in ("local", "in_process", "external_http"):
+        return cast(Literal["local", "in_process", "external_http"], value)
+    return "local"
+
+
+class NotificationProfileRequest(BaseModel):
+    """Otopilot Telegram bildirim profili (`/sessiz`, `/sesli`, `/bildirim`)."""
+
+    mode: Literal["full", "quiet", "off"] = "quiet"
+    #: Profilin kaç dakika süreceği; boş/0 = süresiz.
+    minutes: float | None = Field(default=None, ge=0.0, le=24 * 60.0)
+
+
+def _alerter(request: Request) -> Any:
+    return getattr(request.app.state, "alerter", None)
+
+
+@router.get("/autopilot/notifications")
+async def get_notification_profile(request: Request) -> dict[str, Any]:
+    """Otopilot bildirim profilini döndürür (Telegram `/bildirim`)."""
+    alerter = _alerter(request)
+    if alerter is None or not getattr(alerter, "enabled", False):
+        return {"available": False, "mode": "full", "muted_labels": []}
+    status = alerter.notification_status()
+    return {"available": True, **status}
+
+
+@router.post("/autopilot/notifications")
+async def set_notification_profile(
+    body: NotificationProfileRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Otopilot bildirimlerini susturur/açar; böylece Telegram "premium" bir
+    bildirim profiline kavuşur.
+
+    Profiller:
+
+    * ``full`` — her şey gelir (varsayılan).
+    * ``quiet`` — yalnız **ilerleme** satırları susar; plan, kabul,
+      duraklatma, hata ve teslim raporu gelmeye devam eder.
+    * ``off`` — otopilotla ilgili hiçbir Telegram mesajı gelmez.
+
+    ``minutes`` verilirse süre sonunda profil kendiliğinden ``full`` olur.
+    """
+    alerter = _alerter(request)
+    if alerter is None or not getattr(alerter, "enabled", False):
+        raise InvalidRequestError(
+            "Telegram bildirimleri bu kurulumda kapalı (TELEGRAM_ALERTS_ENABLED / token)."
+        )
+    seconds = body.minutes * 60 if body.minutes else None
+    status = alerter.set_notification_mode(body.mode, seconds=seconds)
+    logger.info(
+        "autopilot_notification_profile",
+        mode=body.mode,
+        minutes=body.minutes,
+    )
+    return {"available": True, **status}
+
+
 @router.post("/autopilot/runs")
 async def start_autopilot_run(
     body: StartAutopilotRequest,
@@ -429,6 +517,8 @@ async def start_autopilot_run(
     manager = _get_manager(request)
     completion_service = getattr(request.app.state, "completion_service", None)
     alerter = getattr(request.app.state, "alerter", None)
+    settings = getattr(request.app.state, "settings", None)
+    decision_mode = _decision_mode(settings)
 
     try:
         state = manager.start_run(
@@ -446,15 +536,20 @@ async def start_autopilot_run(
             gap_min_seconds=body.gap_min_seconds,
             gap_max_seconds=body.gap_max_seconds,
             agent_turn_timeout=body.agent_turn_timeout,
-            max_mode=body.max_mode,
+            max_mode=decision_mode,
             in_process_service=completion_service,
-            external_max_url=body.max_base_url,
-            external_max_api_key=body.max_api_key,
-            external_endpoint_mode=body.max_endpoint_mode,
+            # Yalnız sunucu tarafı deney modu (`AUTOPILOT_DECISION_MODE=external_http`)
+            # için: dış köprü ayarları ortamdan okunur, istemci yüzeyinde yoktur.
+            external_max_url=os.environ.get("MAX_BASE_URL", ""),
+            external_max_api_key=os.environ.get("MAX_API_KEY", ""),
+            external_endpoint_mode=(
+                "ask" if os.environ.get("MAX_ENDPOINT_MODE", "chat") == "ask" else "chat"
+            ),
             alerter=alerter,
             allow_same_account_agent_max=_same_account_guard_disabled(
                 getattr(request.app.state, "settings", None)
             ),
+            **_autopilot_tuning(getattr(request.app.state, "settings", None)),
         )
     except SameAccountError as exc:
         raise InvalidRequestError(str(exc), param="agent_curl") from exc
@@ -629,9 +724,11 @@ async def resume_autopilot_run(
             agent_turn_timeout=body.agent_turn_timeout,
             in_process_service=completion_service,
             alerter=alerter,
+            max_mode=_decision_mode(getattr(request.app.state, "settings", None)),
             allow_same_account_agent_max=_same_account_guard_disabled(
                 getattr(request.app.state, "settings", None)
             ),
+            **_autopilot_tuning(getattr(request.app.state, "settings", None)),
         )
     except SameAccountError as exc:
         raise InvalidRequestError(str(exc), param="agent_curl") from exc

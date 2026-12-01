@@ -22,6 +22,7 @@ from typing import Literal
 from app.autopilot.agent_client import AgentSessionClient
 from app.autopilot.curl_parse import parse_agent_curl
 from app.autopilot.events_parser import AgentStreamDelta
+from app.autopilot.local_engine import LocalMaxBridge
 from app.autopilot.max_bridge import ExternalHttpMaxBridge, MaxBridge
 from app.autopilot.orchestrator import (
     DEFAULT_AUTOPILOT_MAX_TURNS,
@@ -65,30 +66,41 @@ def _read_idea(idea: str | None, idea_file: str | None) -> str:
     raise SystemExit("HATA: --idea veya --idea-file ile proje fikri verilmelidir.")
 
 
+def _decision_mode_from_env() -> str:
+    """Karar motorunu ortamdan okur. CLI yüzeyinde seçenek **yoktur**.
+
+    Max olayı kaldırıldığı için varsayılan `local`'dir: hiçbir dış çağrı
+    yapılmaz, kararlar `app/autopilot/local_engine.py` içindeki sistematik
+    aşama motorundan gelir. Eski modlar yalnız `AUTOPILOT_DECISION_MODE`
+    ortam değişkeniyle (deney amaçlı) açılabilir.
+    """
+    mode = os.environ.get("AUTOPILOT_DECISION_MODE", "local").strip().lower()
+    return mode if mode in {"local", "in_process", "external_http"} else "local"
+
+
 def _build_max_bridge_from_args(args: argparse.Namespace) -> MaxBridge:
+    """Karar köprüsünü kurar (CLI'de seçenek yok; ortamdan okunur)."""
+    mode = _decision_mode_from_env()
+    if mode != "external_http":
+        return LocalMaxBridge()
     max_url = (
-        getattr(args, "max_url", None)
-        or os.environ.get("MAX_BASE_URL")
-        or os.environ.get("WRAPPER_BASE_URL")
-        or ""
+        os.environ.get("MAX_BASE_URL") or os.environ.get("WRAPPER_BASE_URL") or ""
     ).strip()
     max_key = (
-        getattr(args, "max_api_key", None)
-        or os.environ.get("MAX_API_KEY")
-        or os.environ.get("WRAPPER_API_KEY")
-        or ""
+        os.environ.get("MAX_API_KEY") or os.environ.get("WRAPPER_API_KEY") or ""
     ).strip()
     if not max_url or not max_key:
         raise SystemExit(
-            "HATA: Ücretsiz filo bağlantısı için --max-url + --max-api-key verilmelidir."
+            "HATA: AUTOPILOT_DECISION_MODE=external_http için MAX_BASE_URL ve "
+            "MAX_API_KEY ortam değişkenleri gerekir."
         )
     endpoint_mode: Literal["chat", "ask"] = (
-        "ask" if getattr(args, "max_endpoint", "chat") == "ask" else "chat"
+        "ask" if os.environ.get("MAX_ENDPOINT_MODE", "chat").strip() == "ask" else "chat"
     )
     return ExternalHttpMaxBridge(
         max_url,
         max_key,
-        model=getattr(args, "max_model", "max"),
+        model=os.environ.get("MAX_MODEL", "max").strip() or "max",
         endpoint_mode=endpoint_mode,
     )
 
@@ -191,6 +203,8 @@ async def _run_or_resume_async(args: argparse.Namespace, *, resume: bool) -> int
         gap_max_seconds=args.gap_max,
         state_file=state_path,
         run_id=resume_state.run_id if resume_state else f"auto_{agent.config.chat_id[:8]}",
+        local_decisions=_decision_mode_from_env() != "external_http",
+        local_fallback_on_outage=True,
     )
 
     def _on_progress(_st: AutopilotRunState, note: str) -> None:
@@ -268,20 +282,9 @@ def build_parser() -> argparse.ArgumentParser:
             help="Agent Mode '/input' cURL dosyası (veya AGENT_CURL env)",
         )
         target.add_argument("--chat-id", help="cURL'de yoksa Agent sohbet UUID'si")
-        target.add_argument(
-            "--max-url",
-            help="Canlı/yerel ApiWrapper kök URL'si (ör. https://...onrender.com)",
-        )
-        target.add_argument("--max-api-key", help="ApiWrapper API_KEYS anahtarı")
-        target.add_argument(
-            "--max-endpoint",
-            choices=("chat", "ask"),
-            default="chat",
-            help="Dış Max sunucusunda kullanılacak uç ('ask' 30sn nabızla proxy kesmesini önler)",
-        )
-        target.add_argument(
-            "--max-model", default="max", help="Max model adı (varsayılan: max)"
-        )
+        # NOT: Karar motoru bayrakları (`--max-mode/--max-url/--max-api-key/
+        # --max-endpoint/--max-model`) maksatlı olarak **kaldırıldı**. Max olayı
+        # yok; karar motoru sunucu tarafında `AUTOPILOT_DECISION_MODE` ile seçilir.
         target.add_argument(
             "--max-turns",
             type=int,

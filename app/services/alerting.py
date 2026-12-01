@@ -30,6 +30,7 @@ ettiğini `Hesap:` satırıyla söyler. Tek hesapta `scope` boştur ve metinler 
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -43,6 +44,39 @@ from app.core.logging import get_logger
 logger = get_logger(__name__)
 
 _TELEGRAM_API = "https://api.telegram.org"
+
+#: Kaynağı makine-makine olan istekler: çağıran (otopilot koşusu) kendi
+#: Telegram raporunu zaten gönderir. Aynı arızayı wrapper'ın bir de "arıza /
+#: düzeldi" çifti olarak yazması operatöre **iki kez** aynı mesajı götürürdü
+#: (kullanıcı şikâyeti: "Telegram'a gereksiz mesaj geliyor"). Bu kaynaklarda
+#: olay yalnız loglanır ve metriklenir; Telegram'a giden bildirim otopilotun
+#: kendi özetidir. `x-apiwrapper-source` başlığı ile eşleşir.
+QUIET_ALERT_SOURCES = frozenset({"autopilot"})
+
+
+def source_is_quiet(raw: str | None) -> bool:
+    """Bu kaynaktan gelen isteklerde Telegram alarmı susturulmalı mı?"""
+    return (raw or "").strip().lower() in QUIET_ALERT_SOURCES
+
+
+#: Otopilot bildirim profilleri (`/sessiz`, `/sesli`, `/bildirim` komutları).
+#: Etiketler `AutopilotOrchestrator._notify_telegram` tarafından konur:
+#: ilerleme satırları "autopilot", kritik satırlar "autopilot_critical".
+AUTOPILOT_PROGRESS_LABEL = "autopilot"
+AUTOPILOT_CRITICAL_LABEL = "autopilot_critical"
+AUTOPILOT_MORNING_LABEL = "autopilot_morning"
+
+#: Profil → susturulacak etiketler.
+NOTIFICATION_MODES: dict[str, frozenset[str]] = {
+    # Tam bildirim: her şey gelir.
+    "full": frozenset(),
+    # Sessiz: yalnız ilerleme satırları susar; plan/kabul/duraklatma/hata gelir.
+    "quiet": frozenset({AUTOPILOT_PROGRESS_LABEL}),
+    # Tam sessiz: otopilotla ilgili hiçbir mesaj gelmez.
+    "off": frozenset(
+        {AUTOPILOT_PROGRESS_LABEL, AUTOPILOT_CRITICAL_LABEL, AUTOPILOT_MORNING_LABEL}
+    ),
+}
 
 #: Telegram mesajı için "insan" okunur zaman.
 def _stamp() -> str:
@@ -326,6 +360,11 @@ class TelegramAlerter:
         #: Yerel olay türü → son bildirim anı / o günden beri bastırılan olay sayısı.
         self._event_sent_at: dict[str, float] = {}
         self._event_suppressed: dict[str, int] = {}
+        #: Etiket → susturmanın bittiği an (monotonic). Operatör Telegram'dan
+        #: `/sessiz` dediğinde dolar; süre dolunca kendiliğinden temizlenir.
+        self._muted_until: dict[str, float] = {}
+        #: En son seçilen profil (durum gösterimi için): "full" / "quiet" / "off".
+        self._notification_mode = "full"
 
     @property
     def enabled(self) -> bool:
@@ -389,7 +428,65 @@ class TelegramAlerter:
         await self.send(text, label=code)
         return text
 
+    # ------------------------------------------------------- bildirim profili
+    def muted_labels(self, now: float | None = None) -> frozenset[str]:
+        """Şu anda susturulmuş etiketler (süresi dolmuşlar temizlenir)."""
+        current = time.monotonic() if now is None else now
+        expired = [name for name, until in self._muted_until.items() if until <= current]
+        for name in expired:
+            self._muted_until.pop(name, None)
+        return frozenset(self._muted_until)
+
+    def is_muted(self, label: str | None, now: float | None = None) -> bool:
+        """Bu etiketli mesaj şu an susturulmuş mu?"""
+        if not label:
+            return False
+        return label in self.muted_labels(now)
+
+    def set_notification_mode(
+        self, mode: str, *, seconds: float | None = None, now: float | None = None
+    ) -> dict[str, object]:
+        """Otopilot bildirim profilini uygular ("full" / "quiet" / "off").
+
+        ``seconds=None`` profili süresiz uygular; süre verilirse otomatik geri
+        döner. Dönen sözlük Telegram'a yazılacak durumu taşır.
+        """
+        key = (mode or "").strip().lower()
+        if key not in NOTIFICATION_MODES:
+            raise ValueError(
+                "Bildirim profili 'full', 'quiet' veya 'off' olmalıdır."
+            )
+        current = time.monotonic() if now is None else now
+        until = current + seconds if seconds and seconds > 0 else float("inf")
+        for name in NOTIFICATION_MODES["off"]:
+            self._muted_until.pop(name, None)
+        for name in NOTIFICATION_MODES[key]:
+            self._muted_until[name] = until
+        self._notification_mode = key
+        logger.info("telegram_notification_mode", mode=key, seconds=seconds)
+        return self.notification_status(now=current)
+
+    def notification_status(self, now: float | None = None) -> dict[str, object]:
+        """Profilin Telegram'da gösterilecek özeti (secret içermez)."""
+        current = time.monotonic() if now is None else now
+        muted = self.muted_labels(current)
+        remaining: float | None = None
+        active = [self._muted_until[name] for name in muted]
+        if active and math.isfinite(min(active)):
+            remaining = max(0.0, min(active) - current)
+        mode = self._notification_mode
+        if muted and mode == "full":
+            mode = "quiet"
+        return {
+            "mode": mode,
+            "muted_labels": sorted(muted),
+            "expires_in_seconds": round(remaining, 1) if remaining is not None else None,
+        }
+
     async def send(self, text: str, *, label: str | None = None) -> bool:
+        if self.is_muted(label):
+            logger.info("telegram_alert_muted", code=label)
+            return False
         url = f"{_TELEGRAM_API}/bot{self.bot_token}/sendMessage"
         try:
             async with httpx.AsyncClient(timeout=self.timeout, trust_env=False) as client:
