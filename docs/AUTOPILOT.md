@@ -76,20 +76,30 @@ kendi ürettiği kanıttan **deterministik** olarak yapılır.
 | `/devam` | Karar modu ve aşama durum dosyasında saklanır (`decision_mode`, `current_phase`); restart sonrası aynı motordan sürer, **ek servis gerekmez** |
 | Hafıza | Her kararda işaretli kontrol listesi (`- [x]`/`- [ ]`) `memory_summary` olarak saklanır; `/durum` kartında görünür |
 
-Eski davranış isteyenler (deney amaçlı):
+**Yüzeyde Max yok.** Karar motoru seçimi istemciye açık değildir: HTTP isteğinde
+`max_mode`/`max_base_url`/`max_api_key` alanları **kaldırıldı**, CLI'de
+`--max-mode/--max-url/--max-api-key/--max-endpoint/--max-model` bayrakları yok.
+Eski modlar yalnız sunucu tarafında ortam değişkeniyle (deney amaçlı) açılabilir:
 
 ```bash
-# Süreç içi CompletionService ile (eski "Model A")
-AUTOPILOT_DECISION_MODE=in_process ...
-# Uzaktaki Max köprüsüyle (eski dış mod)
-AUTOPILOT_DECISION_MODE=external_http ...
-# ya da tek koşu için: POST /v1/autopilot/runs {"max_mode": "external_http", ...}
+AUTOPILOT_DECISION_MODE=local            # varsayılan: dış çağrı yok
+AUTOPILOT_DECISION_MODE=in_process       # eski "Model A" (süreç içi servis)
+AUTOPILOT_DECISION_MODE=external_http \
+  MAX_BASE_URL=https://... MAX_API_KEY=sk-...   # uzak köprü (elle)
 ```
 
-Bu iki modda dış servis cevap veremezse bile koşu ölmez: `local_fallback_on_outage`
+Bu modlarda dış servis cevap veremezse bile koşu ölmez: `local_fallback_on_outage`
 (varsayılan açık) kararı **yerel motora devreder**, koşu aynı yerden sürer.
-`local_fallback_on_outage=false` ise eski duraklatma yolu işler (`stopped` +
-`/devam`, kırmızı alarm yok).
+
+### 1.5.3 Teslim raporu: tek uzun mesaj, tavanda 8000 karakter
+
+- Rapor, bitişte **tek mesaj** olarak gider (Telegram 4096'lık dilimlere böler).
+- Üst sınır `REPORT_MAX_CHARS = 8000`: kabul edilen hedefler, son kanıt satırları ve
+  kalan işler korunur; kuyruk kesilirse görünür `… (rapor kısaltıldı; ayrıntı için
+  /durum ve /rapor)` notu eklenir — sessiz veri kaybı yok.
+- Özet için Agent'a en fazla 180 sn beklenir (`HANDOFF_ASK_TIMEOUT_SECONDS`);
+  yanıt gelmezse rapor **yerelde** (tur kayıtları + kontrol listesi) kurulur, yani
+  rapor için koşu dakikalarca beklemez ve Max'e hiç sorulmaz.
 
 ### 1.6 Uzun süreli hedef döngüsü (duvar saati + tutarlı evrim)
 
@@ -197,14 +207,9 @@ python -m app.autopilot run \
   --state-file autopilot_state.json \
   --idea "..."
 
-# İsteğe bağlı (deney): uzak Max köprüsü
-python -m app.autopilot run \
-  --agent-curl-file agent_curl.txt \
-  --max-mode external_http \
-  --max-url https://SIZIN-SERVISINIZ.onrender.com \
-  --max-api-key sk-SIZIN_ANAHTARINIZ \
-  --max-endpoint ask \
-  --idea "..."
+# Deney (ortam değişkeniyle, CLI bayrağı yok):
+#   AUTOPILOT_DECISION_MODE=external_http MAX_BASE_URL=... MAX_API_KEY=... \
+python -m app.autopilot run --agent-curl-file agent_curl.txt --idea "..."
 ```
 
 ---
@@ -219,8 +224,8 @@ python -m app.autopilot run \
   **atomik** takas eder (aynı hesap iki yuvaya düşerse reddedilir)
 - `POST /v1/autopilot/inspect-curl` — Agent cURL doğrulaması, çerez parça sağlığı, `verify_live` canlı oturum testi ve yuva bazlı çakışma kontrolü (`conflict_slots`)
 - `POST /v1/autopilot/runs` — Yeni otopilot koşusu başlatma (`auto_turns`, `respect_night_window` destekli).
-  `max_mode` alanı `local` (varsayılan, Max'sız yerel motor) / `in_process` / `external_http`
-  değerlerini alır; boş bırakılırsa `AUTOPILOT_DECISION_MODE` kullanılır
+  Karar motoru alanı **yoktur**: koşu her zaman yerel motorla açılır (sunucu tarafı
+  `AUTOPILOT_DECISION_MODE` deney ayarı hariç)
 - `GET  /v1/autopilot/runs` — Koşuları listeleme
 - `GET  /v1/autopilot/runs/{run_id}` — Detay, hafıza defteri, akşam planı ve sabah teslim raporu
   (süreç yeniden başladıysa kayıt diskten yüklenir; `restored_from_disk: true`)

@@ -2919,7 +2919,21 @@ def test_start_run_defaults_to_local_decision_mode_without_max_service() -> None
         client.post(f"/v1/autopilot/runs/{run_id}/stop", headers=headers)
 
 
-def test_start_run_wires_local_engine_and_respects_explicit_mode() -> None:
+def test_start_run_request_surface_has_no_max_fields() -> None:
+    """Max olayı yüzeyden kalktı: istek modelinde karar motoru alanları olmamalı."""
+    from app.api.v1.autopilot import StartAutopilotRequest
+
+    fields = set(StartAutopilotRequest.model_fields)
+    for legacy in ("max_mode", "max_base_url", "max_api_key", "max_endpoint_mode"):
+        assert legacy not in fields, f"{legacy} istemci yüzeyinde kalmamalı"
+
+    # Eski istemciler bu alanı gönderse bile koşu yerel modda açılır (sunucu kararı).
+    from app.api.v1.autopilot import _decision_mode
+
+    assert _decision_mode(None) == "local"
+
+
+def test_start_run_wires_local_engine() -> None:
     """Varsayılan koşu yerel motora bağlanır; açıkça istenirse eski mod korunur."""
     settings = Settings(
         api_keys=["sk-test-key"],

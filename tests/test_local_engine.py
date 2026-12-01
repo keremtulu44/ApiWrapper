@@ -503,3 +503,122 @@ async def test_local_mode_skips_same_account_guard(tmp_path: Path) -> None:
 
     assert state.status not in {"failed", "stopped"}
     assert state.turns
+
+
+# --------------------------------------------------------------------------- #
+# 4. Teslim raporu: tek uzun mesaj, ~8000 karakter tavanı, dış bağımlılık yok
+# --------------------------------------------------------------------------- #
+
+
+def test_clamp_report_keeps_short_reports_and_marks_long_ones() -> None:
+    from app.autopilot.orchestrator import REPORT_MAX_CHARS, _clamp_report
+
+    short = "başlık\nsatır 1\nsatır 2"
+    assert _clamp_report(short) == short
+
+    long_text = "\n".join(f"satır {i} " + "x" * 40 for i in range(600))
+    clamped = _clamp_report(long_text, limit=2000)
+
+    assert len(clamped) <= 2000 + len("\n… (rapor kısaltıldı; ayrıntı için /durum ve /rapor)")
+    assert "rapor kısaltıldı" in clamped
+    assert REPORT_MAX_CHARS == 8000
+    # Son satır yarım bırakılmaz.
+    assert all(len(line) >= 5 for line in clamped.splitlines()[:-1])
+
+
+def test_local_report_body_uses_goals_evidence_and_pending_items() -> None:
+    """Rapor Max/LLM'e sormadan, gerçek tur kayıtlarından kurulur."""
+    from app.autopilot.orchestrator import (
+        AutopilotConfig,
+        AutopilotOrchestrator,
+        AutopilotTurnRecord,
+    )
+
+    orch = AutopilotOrchestrator(
+        config=AutopilotConfig(project_idea="Rapor", max_turns=4, local_decisions=True),
+        agent=SimpleNamespace(
+            account_identity=lambda: "a",
+            config=SimpleNamespace(chat_id="c1", target_domain="proje.test"),
+        ),
+        max_bridge=LocalMaxBridge(),
+    )
+    orch.state.goal_history = [
+        {"cycle": "1", "goal": "Çekirdek akışı kur", "evidence": "GET / 200 döndü"}
+    ]
+    orch.state.turns = [
+        AutopilotTurnRecord(
+            turn=1,
+            phase=PHASE_ORDER[0],
+            max_status="HEDEF_TAMAM",
+            max_evaluation="ok",
+            sent_to_agent="talimat",
+            agent_message_id="m1",
+            agent_reply_text="yaptım",
+            sandbox_evidence="pytest -> 5 passed",
+            tool_count=1,
+            bash_count=1,
+            error_tool_count=0,
+            duration_seconds=1.0,
+            completed_at="2026-12-01T00:00:00Z",
+        )
+    ]
+    orch.state.memory_summary = "- [x] Aşama 1\n- [ ] 🧪 Doğrulama & sunucu — bekliyor"
+
+    body = orch._local_report_body()
+
+    assert "Kabul edilen hedefler" in body
+    assert "Çekirdek akışı kur" in body
+    assert "pytest -> 5 passed" in body
+    assert "Kalan işler" in body
+
+
+@pytest.mark.asyncio
+async def test_completion_report_is_single_message_within_char_cap(
+    tmp_path: Path,
+) -> None:
+    """Bitişte gelen teslim mesajı tek uzun mesaj ve 8000 karakteri aşmaz."""
+    from app.autopilot.orchestrator import (
+        REPORT_MAX_CHARS,
+        AutopilotConfig,
+        AutopilotOrchestrator,
+    )
+    from tests.test_autopilot import _FlakyAgent
+
+    sent: list[str] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, label: str = "") -> None:
+            sent.append(text)
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _no_wait  # type: ignore[method-assign]
+    try:
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Rapor boyutu",
+                max_turns=3,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                local_decisions=True,
+                enable_handoff_report=False,  # rapor yerelde kurulur, bekleme yok
+                state_file=tmp_path / "report.json",
+            ),
+            agent=_FlakyAgent(failures=0),
+            max_bridge=LocalMaxBridge(),
+            alerter=_Alerter(),  # type: ignore[arg-type]
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    report = "\n".join(sent)
+    assert state.status in {"completed", "max_turns_reached"}
+    assert report
+    # Telegram parçaları ayrı ayrı sayılır: toplam rapor tavanı aşılmamalı.
+    assert len(report) <= REPORT_MAX_CHARS + 200
+    assert "Teslim Özeti" in report

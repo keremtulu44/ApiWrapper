@@ -171,6 +171,50 @@ def _utc_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+#: Aşama anahtarı → raporda kullanılan kısa etiket.
+_PHASE_SHORT: dict[str, str] = {
+    "1_VIZYON_VE_CEKIRDEK": "vizyon",
+    "2_YARATICI_DERINLIK": "derinlik",
+    "3_DENEYIM_VE_CILA": "cila",
+    "4_DOGRULAMA_VE_SUNUCU": "doğrulama",
+    "5_KABUL": "kabul",
+}
+#: Aşamaların raporda okunur adları (Telegram etiketleriyle aynı ruh).
+_PHASE_LABEL: dict[str, str] = {
+    "1_VIZYON_VE_CEKIRDEK": "🧭 Vizyon & çekirdek",
+    "2_YARATICI_DERINLIK": "🎨 Yaratıcı derinlik",
+    "3_DENEYIM_VE_CILA": "✨ Deneyim & cila",
+    "4_DOGRULAMA_VE_SUNUCU": "🧪 Doğrulama & sunucu",
+    "5_KABUL": "🏁 Kabul",
+}
+
+
+def _phase_short(phase: str) -> str:
+    """Aşama anahtarını rapor için kısa ve okunur biçime çevirir."""
+    key = (phase or "").strip()
+    return _PHASE_SHORT.get(key) or _summarize_one_line(key, 24) or "?"
+
+
+def _clamp_report(text: str, *, limit: int | None = None) -> str:
+    """Teslim raporunu tek mesaja sığdırır; kuyruğu sessizce kesmez, işaretler.
+
+    Kullanıcı sözleşmesi: "tek uzun mesaj olsun, önemli noktalar kalsın, gereksiz
+    uzamasın". Sınır aşılırsa son satırlar atılır ve bunun görünür bir notu
+    eklenir (sessiz veri kaybı yok).
+    """
+    body = (text or "").strip()
+    cap = max(1000, int(limit if limit is not None else REPORT_MAX_CHARS))
+    if len(body) <= cap:
+        return body
+    note = "\n… (rapor kısaltıldı; ayrıntı için /durum ve /rapor)"
+    keep = cap - len(note)
+    trimmed = body[:keep].rstrip()
+    cut = trimmed.rfind("\n")
+    if cut > keep // 2:
+        trimmed = trimmed[:cut]
+    return f"{trimmed}{note}"
+
+
 def _summarize_one_line(text: str, limit: int = 160) -> str:
     flat = " ".join((text or "").split())
     return flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…"
@@ -223,6 +267,13 @@ AGENT_RETRY_SCHEDULE: tuple[float, ...] = (30.0, 60.0, 120.0, 300.0, 600.0)
 #: `stopped` olur; tur geçmişi/Agent sohbeti korunur ve `/devam` ile sürer.
 #: 0 = eski davranış (yalnız `MAX_TRANSIENT_TURN_RETRIES` deneme).
 AGENT_PATIENCE_SECONDS = 1800.0
+#: Teslim raporunun Telegram'a gidecek azami uzunluğu (karakter). Kullanıcı
+#: sözleşmesi: "tek uzun mesaj olsun ama gereksiz uzamasın". 8000 karakter
+#: ~2 Telegram mesajı; önemli kanıt ve hedefler korunur, kuyruk kısaltılır.
+REPORT_MAX_CHARS = 8000
+#: Teslim özeti Agent'tan istenirken azami bekleme (sn). Ajan yavaşsa koşu
+#: raporu **yerel** olarak kurar; rapor için dakikalarca beklenmez.
+HANDOFF_ASK_TIMEOUT_SECONDS = 180.0
 #: Upstream kotası (429) dolduğunda tur **ölmeden** beklenecek süreler. Dış
 #: trafik (başka bir istemci/otopilot olmayan çağrı) hesabı doldurduğunda koşu
 #: kalıcı olarak durmak yerine pencerenin açılmasını bekler; `/durdur` her an
@@ -297,6 +348,9 @@ class AutopilotConfig:
     run_id: str = field(default_factory=lambda: f"auto_{random_suffix(12)}")
     append_guardrails_on_first_turn: bool = True
     enable_handoff_report: bool = True
+    #: Teslim özeti için Agent'tan yanıt bekleme üst sınırı (sn) ve rapor tavanı.
+    handoff_timeout_seconds: float = HANDOFF_ASK_TIMEOUT_SECONDS
+    report_max_chars: int = REPORT_MAX_CHARS
     max_stuck_recoveries: int = MAX_STUCK_RECOVERIES
     max_transient_turn_retries: int = MAX_TRANSIENT_TURN_RETRIES
     #: Geçici Agent hatalarında kademeli bekleme takvimi ve toplam sabır bütçesi.
@@ -1077,9 +1131,12 @@ class AutopilotOrchestrator:
             try:
                 await self._sleep_gap()
                 self._emit_progress("Sabah teslim özeti Agent'tan alınıyor...")
-                summary_reply = await self.agent.send_and_wait(
-                    AGENT_MORNING_HANDOFF_PROMPT,
-                    on_delta=self.on_agent_delta,
+                summary_reply = await asyncio.wait_for(
+                    self.agent.send_and_wait(
+                        AGENT_MORNING_HANDOFF_PROMPT,
+                        on_delta=self.on_agent_delta,
+                    ),
+                    timeout=max(1.0, float(self.config.handoff_timeout_seconds)),
                 )
                 if summary_reply.text.strip():
                     self.state.handoff_report = summary_reply.text.strip()
@@ -1093,18 +1150,22 @@ class AutopilotOrchestrator:
 
         body_section = (
             self.state.handoff_report.strip()
+            or self._local_report_body()
             or self.state.memory_summary.strip()
             or _summarize_one_line(self.state.stop_reason, 400)
         )
-        report_text = "\n".join(
-            [
-                headline,
-                *self._project_header_lines(),
-                f"Tamamlanan Tur: {len(self.state.turns)}",
-                "",
-                "📋 Agent Teslim Özeti (Neler Yapıldı & Sonraki Adımlar):",
-                body_section,
-            ]
+        report_text = _clamp_report(
+            "\n".join(
+                [
+                    headline,
+                    *self._project_header_lines(),
+                    f"Tamamlanan Tur: {len(self.state.turns)}",
+                    "",
+                    "📋 Teslim Özeti (Neler Yapıldı & Sonraki Adımlar):",
+                    body_section,
+                ]
+            ),
+            limit=self.config.report_max_chars,
         )
 
         delay = (
@@ -1456,6 +1517,53 @@ class AutopilotOrchestrator:
                 )
             )
         return out
+
+    def _local_report_body(self) -> str:
+        """Teslim özetini **yerelde** kurar: hedefler, kanıt, kalan işler.
+
+        Rapor için dış karar motoruna (Max) hiç sorulmaz; Agent yavaş/yanıtsız
+        kalsa bile teslim mesajı saniyeler içinde hazır olur. İçerik yalnız
+        gerçek tur kayıtlarından (kanıt metinleri) ve kontrol listesinden gelir.
+        """
+        lines: list[str] = []
+        accepted = self.state.goal_history[-5:]
+        if accepted:
+            lines.append("✅ Kabul edilen hedefler:")
+            for item in accepted:
+                goal = _summarize_one_line(item.get("goal", ""), 120)
+                evidence = _summarize_one_line(item.get("evidence", ""), 120)
+                cycle = item.get("cycle", "?")
+                lines.append(
+                    f"• Hedef {cycle}: {goal}" + (f" — kanıt: {evidence}" if evidence else "")
+                )
+            lines.append("")
+
+        recent = [rec for rec in self.state.turns if rec.sandbox_evidence.strip()][-3:]
+        if recent:
+            lines.append("🔬 Son kanıt:")
+            for rec in recent:
+                evidence = _summarize_one_line(rec.sandbox_evidence, 140)
+                lines.append(f"• Tur {rec.turn} [{_phase_short(rec.phase)}]: {evidence}")
+            lines.append("")
+
+        pending: list[str] = []
+        for raw_line in (self.state.memory_summary or "").splitlines():
+            line = raw_line.strip()
+            head = line[:6].lower()
+            if "[ ]" in head or "bekliyor" in line.lower():
+                body = re.sub(r"^[-*•]\s*(\[[ xX]\])?\s*", "", line).strip()
+                if body:
+                    pending.append(f"• {_summarize_one_line(body, 110)}")
+        if pending:
+            lines.append("📌 Kalan işler:")
+            lines.extend(pending[:5])
+
+        if not lines:
+            return ""
+        if self.state.stop_reason.strip():
+            lines.append("")
+            lines.append(f"🧾 Durum: {_summarize_one_line(self.state.stop_reason, 240)}")
+        return "\n".join(lines)
 
     def _project_header_lines(self) -> list[str]:
         lines = [

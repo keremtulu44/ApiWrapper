@@ -9,6 +9,7 @@ değerleri ne yanıtlara ne de loglara yazılır.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from datetime import datetime
 from typing import Any, Literal, cast
@@ -160,12 +161,9 @@ class StartAutopilotRequest(BaseModel):
     gap_min_seconds: float = Field(default=TURN_GAP_MIN_SECONDS, ge=0.0, le=120.0)
     gap_max_seconds: float = Field(default=TURN_GAP_MAX_SECONDS, ge=0.0, le=180.0)
     agent_turn_timeout: float | None = Field(default=None, ge=0.0)
-    #: Karar motoru. Boş bırakılırsa `AUTOPILOT_DECISION_MODE` kullanılır
-    #: (varsayılan `local`: Max'sız yerel motor, hiçbir dış çağrı yok).
-    max_mode: Literal["local", "in_process", "external_http"] | None = None
-    max_base_url: str = ""
-    max_api_key: str = ""
-    max_endpoint_mode: Literal["chat", "ask"] = "chat"
+    # NOT: Karar motoru seçimi artık istemci yüzeyinde **yok**. Max olayı
+    # kaldırıldı; koşu her zaman yerel motorla açılır. Eski modlar yalnız sunucu
+    # tarafında `AUTOPILOT_DECISION_MODE` ile (deney amaçlı) seçilebilir.
 
 
 @router.post("/autopilot/inspect-curl")
@@ -520,7 +518,7 @@ async def start_autopilot_run(
     completion_service = getattr(request.app.state, "completion_service", None)
     alerter = getattr(request.app.state, "alerter", None)
     settings = getattr(request.app.state, "settings", None)
-    decision_mode = body.max_mode or _decision_mode(settings)
+    decision_mode = _decision_mode(settings)
 
     try:
         state = manager.start_run(
@@ -540,9 +538,13 @@ async def start_autopilot_run(
             agent_turn_timeout=body.agent_turn_timeout,
             max_mode=decision_mode,
             in_process_service=completion_service,
-            external_max_url=body.max_base_url,
-            external_max_api_key=body.max_api_key,
-            external_endpoint_mode=body.max_endpoint_mode,
+            # Yalnız sunucu tarafı deney modu (`AUTOPILOT_DECISION_MODE=external_http`)
+            # için: dış köprü ayarları ortamdan okunur, istemci yüzeyinde yoktur.
+            external_max_url=os.environ.get("MAX_BASE_URL", ""),
+            external_max_api_key=os.environ.get("MAX_API_KEY", ""),
+            external_endpoint_mode=(
+                "ask" if os.environ.get("MAX_ENDPOINT_MODE", "chat") == "ask" else "chat"
+            ),
             alerter=alerter,
             allow_same_account_agent_max=_same_account_guard_disabled(
                 getattr(request.app.state, "settings", None)
