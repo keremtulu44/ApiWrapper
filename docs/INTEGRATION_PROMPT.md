@@ -65,6 +65,44 @@ KURALLAR
   başarı bilgisi üretme.
 ```
 
+## Model seçimi — kopyala-yapıştır (kısa)
+
+Entegrasyonu yapan AI'ya bu bloğu ayrıca ver; yukarıdaki prompt'un §2'sini
+tamamlar.
+
+```text
+MODEL SEÇİMİ (bu serviste)
+- Seçilebilir model listesi SUNUCUDAN gelir: GET /models → {"data":[{"id":"fleet",...}]}
+- Bugün TEK model var: `fleet`. Takma adları da geçerlidir: `max`, `max-auto`, `free`.
+- Sağlayıcı adları (openai/gpt-oss-120b, meta/llama-3.3-70b-instruct,
+  @cf/zai-org/glm-4.7-flash, gemini-3.8-flash) DIŞARIYA KAPALIDIR. Bunlardan
+  birini `model` alanına yazarsan `model_not_found` alırsın. `fleet` yaz.
+- `fleet` = dört ücretsiz sağlayıcı arasında otomatik dağıtım (429/timeout
+  olursa cevap başlamadan başka sağlayıcıya geçer). Sağlayıcı seçimi istemciye
+  bırakılmaz; böylece hiçbir anahtar/kota tek başına darboğaz olmaz.
+- UI'da dropdown yine de /models'ten doldurulsun (bugün tek seçenek görünür,
+  yarın liste büyürse kod değişmez). Seçim state'te tutulur, isteğe aynen yazılır.
+
+ETKİN SINIRLAR (istemci tarafında uyulacak)
+- max_tokens / max_completion_tokens: en fazla 8192. Daha büyük değer
+  sessizce 8192'ye kırpılır (hata değil). Uzun çıktıda istemci tarafında
+  parçalı/akışlı üretim yap.
+- Prompt (tüm mesajlar toplamı): en fazla 240.000 karakter
+  (≈ 60.000 token). Aşarsan 400 invalid_request_error alırsın; kısalt.
+- Bağlam penceresi sağlayıcıya göre 131.072 ile 1.048.576 token arasında
+  değişir; 131K'yı güvenli üst sınır kabul et.
+- stream=true önerilir: ilk token ~0,3-1 sn, tam yanıt uzunlukla orantılı.
+
+ÖRNEK İSTEK
+POST <BASE_URL>/chat/completions
+{"model":"fleet","messages":[{"role":"user","content":"..."}],"max_tokens":1024,"stream":true}
+
+YAPMA
+- Model listesini koda gömme, /models'e sor.
+- Sağlayıcı model kimliği isteme, sağlayıcıya göre dallanma yazma.
+- max_tokens'ı 8192 üstünde göndermeye çalışıp "kırpılmadı" varsayma.
+```
+
 ## Kısa kontrol listesi (sen, sahip)
 
 | Adım | Ne yapılır |
