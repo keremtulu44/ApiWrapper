@@ -48,7 +48,11 @@ from app.autopilot.prompts import (
     similarity_ratio,
 )
 from app.core.logging import get_logger
-from app.services.alerting import TelegramAlerter
+from app.services.alerting import (
+    AUTOPILOT_CRITICAL_LABEL,
+    AUTOPILOT_PROGRESS_LABEL,
+    TelegramAlerter,
+)
 from app.upstream.client import error_excerpt
 from app.upstream.exceptions import (
     UpstreamException,
@@ -986,8 +990,14 @@ class AutopilotOrchestrator:
         suppressed, self._telegram_suppressed = self._telegram_suppressed, 0
         if suppressed:
             text = f"{text}\n⤷ (bu arada {suppressed} ilerleme güncellemesi atlandı)"
+        # Etiket, Telegram'daki "sessiz mod"u mümkün kılar: `/sessiz` yalnız
+        # "autopilot" (ilerleme) etiketini susturur; plan/kabul/duraklatma/hata
+        # gibi kritik satırlar "autopilot_critical" etiketiyle gelmeye devam eder.
+        label = (
+            AUTOPILOT_CRITICAL_LABEL if kind == "critical" else AUTOPILOT_PROGRESS_LABEL
+        )
         for chunk in split_notification_chunks(text):
-            await self.alerter.send(chunk, label="autopilot")
+            await self.alerter.send(chunk, label=label)
         return True
 
     async def _collect_and_dispatch_morning_report(self, *, headline: str) -> None:

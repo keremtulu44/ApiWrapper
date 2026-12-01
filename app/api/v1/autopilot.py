@@ -440,6 +440,60 @@ def _autopilot_tuning(settings: Any) -> dict[str, float]:
     return out
 
 
+class NotificationProfileRequest(BaseModel):
+    """Otopilot Telegram bildirim profili (`/sessiz`, `/sesli`, `/bildirim`)."""
+
+    mode: Literal["full", "quiet", "off"] = "quiet"
+    #: Profilin kaç dakika süreceği; boş/0 = süresiz.
+    minutes: float | None = Field(default=None, ge=0.0, le=24 * 60.0)
+
+
+def _alerter(request: Request) -> Any:
+    return getattr(request.app.state, "alerter", None)
+
+
+@router.get("/autopilot/notifications")
+async def get_notification_profile(request: Request) -> dict[str, Any]:
+    """Otopilot bildirim profilini döndürür (Telegram `/bildirim`)."""
+    alerter = _alerter(request)
+    if alerter is None or not getattr(alerter, "enabled", False):
+        return {"available": False, "mode": "full", "muted_labels": []}
+    status = alerter.notification_status()
+    return {"available": True, **status}
+
+
+@router.post("/autopilot/notifications")
+async def set_notification_profile(
+    body: NotificationProfileRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Otopilot bildirimlerini susturur/açar; böylece Telegram "premium" bir
+    bildirim profiline kavuşur.
+
+    Profiller:
+
+    * ``full`` — her şey gelir (varsayılan).
+    * ``quiet`` — yalnız **ilerleme** satırları susar; plan, kabul,
+      duraklatma, hata ve teslim raporu gelmeye devam eder.
+    * ``off`` — otopilotla ilgili hiçbir Telegram mesajı gelmez.
+
+    ``minutes`` verilirse süre sonunda profil kendiliğinden ``full`` olur.
+    """
+    alerter = _alerter(request)
+    if alerter is None or not getattr(alerter, "enabled", False):
+        raise InvalidRequestError(
+            "Telegram bildirimleri bu kurulumda kapalı (TELEGRAM_ALERTS_ENABLED / token)."
+        )
+    seconds = body.minutes * 60 if body.minutes else None
+    status = alerter.set_notification_mode(body.mode, seconds=seconds)
+    logger.info(
+        "autopilot_notification_profile",
+        mode=body.mode,
+        minutes=body.minutes,
+    )
+    return {"available": True, **status}
+
+
 @router.post("/autopilot/runs")
 async def start_autopilot_run(
     body: StartAutopilotRequest,

@@ -188,7 +188,8 @@ async def test_poll_advances_offset_and_processes_message():
         next_offset = await bot.poll_once(None)
 
     assert next_offset == 101
-    assert polls[0]["allowed_updates"] == ["message"]
+    # Butonlar (inline keyboard) callback_query ile gelir; poll bunu da istemeli.
+    assert polls[0]["allowed_updates"] == ["message", "callback_query"]
     assert "Wrapper /healthz" in sent[0]["text"]
 
 
@@ -1536,3 +1537,226 @@ def test_documented_commands_exist_in_bot_help_and_menu() -> None:
         assert name in menu_names, f"/{name} yan menüde yok"
         assert f"/{name}" in _HELP, f"/{name} /help metninde yok"
         assert f"/{name}" in _KNOWN_BOT_COMMANDS, f"/{name} komut olarak tanınmıyor"
+
+
+# ---------------------------------------------------------------------------
+# Premium otopilot katmanı: kontrol paneli, kartlar, butonlar, bildirim profili
+# ---------------------------------------------------------------------------
+
+
+def _run_summary(**overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "run_id": "auto_premium01",
+        "status": "running",
+        "project_idea": "Bütçe grafiği olan kişisel finans paneli",
+        "current_turn": 4,
+        "max_turns": 12,
+        "planned_turns": 10,
+        "turn_count": 3,
+        "current_phase": "3_DENEYIM_VE_CILA",
+        "active_goal": "Grafiği gerçek veriyle bağla",
+        "goal_cycle": 2,
+        "last_note": "Tur 4: arayüz cilalanıyor",
+        "agent_url": "https://proje.test/agent/chat-1",
+        "duration_hours": 24,
+    }
+    base.update(overrides)
+    return base
+
+
+@pytest.mark.asyncio
+async def test_menu_shows_premium_cards_with_inline_buttons() -> None:
+    """/menu: her aktif koşu için kart + tek dokunuş butonlar (premium panel)."""
+    sent: list[dict[str, Any]] = []
+    requested: list[str] = []
+
+    def telegram_handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return ok_telegram(request)
+
+    def wrapper_handler(request: httpx.Request) -> httpx.Response:
+        requested.append(request.url.path)
+        return httpx.Response(
+            200,
+            json={"active_count": 1, "runs": [_run_summary()]},
+        )
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(telegram_handler)) as telegram,
+        httpx.AsyncClient(
+            base_url="https://wrapper.test", transport=httpx.MockTransport(wrapper_handler)
+        ) as wrapper,
+    ):
+        bot = TelegramBot(make_settings(), telegram, wrapper)
+        await bot.handle_message({"chat": {"id": 42}, "text": "/menu"})
+
+    assert requested == ["/v1/autopilot/runs"]
+    assert len(sent) == 2  # panel başlığı + koşu kartı
+    panel_text = sent[0]["text"]
+    assert "KONTROL PANELİ" in panel_text
+    assert "Çalışan: 1" in panel_text
+    card = sent[1]
+    assert "▰" in card["text"] and "%" in card["text"]
+    assert "🧩 Aşama: ✨ Deneyim & Cila" in card["text"]
+    assert "Hedef #2" in card["text"]
+    assert "agent/chat-1" in card["text"]
+    buttons = [b for row in card["reply_markup"]["inline_keyboard"] for b in row]
+    callbacks = {b.get("callback_data") for b in buttons}
+    assert "r:durum:auto_premium01" in callbacks
+    assert "r:rapor:auto_premium01" in callbacks
+    assert "r:durdur:auto_premium01" in callbacks  # çalışan koşu: durdurulabilir
+
+
+@pytest.mark.asyncio
+async def test_callback_button_opens_status_card() -> None:
+    """Butona basınca `answerCallbackQuery` + güncel kart gönderilir."""
+    sent: list[dict[str, Any]] = []
+    answered: list[dict[str, Any]] = []
+
+    def telegram_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if request.url.path.endswith("/answerCallbackQuery"):
+            answered.append(body)
+        else:
+            sent.append(body)
+        return ok_telegram(request)
+
+    def wrapper_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/autopilot/runs/auto_premium01"
+        return httpx.Response(200, json=_run_summary(turns=[]))
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(telegram_handler)) as telegram,
+        httpx.AsyncClient(
+            base_url="https://wrapper.test", transport=httpx.MockTransport(wrapper_handler)
+        ) as wrapper,
+    ):
+        bot = TelegramBot(make_settings(), telegram, wrapper)
+        await bot.handle_callback_query(
+            {
+                "id": "cb-1",
+                "data": "r:durum:auto_premium01",
+                "message": {"chat": {"id": 42}},
+            }
+        )
+
+    assert answered and answered[0]["callback_query_id"] == "cb-1"
+    assert sent and "OTOPİLOT KARTI" in sent[0]["text"]
+    assert sent[0]["reply_markup"]["inline_keyboard"]
+
+
+@pytest.mark.asyncio
+async def test_callback_from_unauthorized_chat_is_refused() -> None:
+    """Allowlist dışı sohbet butonu kullanamaz (mesaj yoluyla aynı güvenlik)."""
+    answered: list[dict[str, Any]] = []
+    sent: list[dict[str, Any]] = []
+
+    def telegram_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if request.url.path.endswith("/answerCallbackQuery"):
+            answered.append(body)
+        else:
+            sent.append(body)
+        return ok_telegram(request)
+
+    def wrapper_handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover
+        raise AssertionError("yetkisiz sohbet wrapper'a istek göndermemeli")
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(telegram_handler)) as telegram,
+        httpx.AsyncClient(
+            base_url="https://wrapper.test", transport=httpx.MockTransport(wrapper_handler)
+        ) as wrapper,
+    ):
+        bot = TelegramBot(make_settings(), telegram, wrapper)
+        await bot.handle_callback_query(
+            {"id": "cb-x", "data": "r:durum:x", "message": {"chat": {"id": 7}}}
+        )
+
+    assert sent == []
+    assert answered and answered[0].get("show_alert") is True
+
+
+@pytest.mark.asyncio
+async def test_sessiz_command_sets_quiet_profile_and_reports_it() -> None:
+    """`/sessiz 45` -> sessiz profil (45 dk) ve ardından profil özeti."""
+    sent: list[dict[str, Any]] = []
+    posted: list[dict[str, Any]] = []
+
+    def telegram_handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return ok_telegram(request)
+
+    def wrapper_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        posted.append({"path": request.url.path, **body})
+        return httpx.Response(
+            200,
+            json={
+                "available": True,
+                "mode": body.get("mode", "quiet"),
+                "muted_labels": ["autopilot"],
+                "expires_in_seconds": 2700.0,
+            },
+        )
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(telegram_handler)) as telegram,
+        httpx.AsyncClient(
+            base_url="https://wrapper.test", transport=httpx.MockTransport(wrapper_handler)
+        ) as wrapper,
+    ):
+        bot = TelegramBot(make_settings(), telegram, wrapper)
+        await bot.handle_message({"chat": {"id": 42}, "text": "/sessiz 45"})
+
+    assert posted == [
+        {"path": "/v1/autopilot/notifications", "mode": "quiet", "minutes": 45.0}
+    ]
+    assert "Sessiz" in sent[-1]["text"]
+    assert "45 dk" in sent[-1]["text"]
+    # Profil mesajı da butonla gelir: tek dokunuşla sesli/tam moda dönülebilir.
+    callbacks = {
+        b.get("callback_data")
+        for row in sent[-1]["reply_markup"]["inline_keyboard"]
+        for b in row
+    }
+    assert "r:sesli:-" in callbacks
+
+
+@pytest.mark.asyncio
+async def test_sesli_command_restores_full_profile() -> None:
+    """`/sesli` tam bildirime döner (mode=full, süre istenmez)."""
+    posted: list[dict[str, Any]] = []
+
+    def telegram_handler(request: httpx.Request) -> httpx.Response:
+        return ok_telegram(request)
+
+    def wrapper_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        posted.append(body)
+        return httpx.Response(200, json={"available": True, "mode": "full"})
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(telegram_handler)) as telegram,
+        httpx.AsyncClient(
+            base_url="https://wrapper.test", transport=httpx.MockTransport(wrapper_handler)
+        ) as wrapper,
+    ):
+        bot = TelegramBot(make_settings(), telegram, wrapper)
+        await bot.handle_message({"chat": {"id": 42}, "text": "/sesli"})
+
+    assert posted == [{"mode": "full", "minutes": None}]
+
+
+def test_progress_bar_and_phase_labels_are_human_readable() -> None:
+    """Yardımcılar: çubuk oranı, aşama etiketi ve süre biçimi."""
+    from app.telegram.bot import _human_seconds, _phase_label, _progress_bar
+
+    assert _progress_bar(3, 12) == "▰▰▰▱▱▱▱▱▱▱ %25"
+    assert _progress_bar(0, 0) == "▱▱▱▱▱▱▱▱▱▱ —"
+    assert _phase_label("4_DOGRULAMA_VE_SUNUCU") == "🧪 Doğrulama & Sunucu"
+    assert _phase_label("bilinmeyen_asama") == "Bilinmeyen Asama"
+    assert _human_seconds(0) == "0 sn"
+    assert _human_seconds(90) == "1 dk"
+    assert _human_seconds(3600 + 14 * 60) == "1 sa 14 dk"
+    assert _human_seconds(2 * 86400 + 3 * 3600) == "2 gün 3 sa"

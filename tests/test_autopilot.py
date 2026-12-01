@@ -3636,3 +3636,87 @@ async def test_quota_waits_instead_of_pausing_run(tmp_path: Path) -> None:
     assert waits == [0.01, 0.01]
     assert state.status == "completed"
     assert len(state.turns) == 1
+
+
+# ---------------------------------------------------------------------------
+# 14. Premium Telegram katmanı: etiketler + bildirim profili uçları
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_critical_notifications_use_separate_alert_label() -> None:
+    """Kritik satırlar ayrı etiket taşır: `/sessiz` yalnız ilerlemeyi susturur."""
+    labelled: list[tuple[str, str]] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, label: str = "") -> None:
+            labelled.append((label, text))
+
+    orch = AutopilotOrchestrator(
+        config=AutopilotConfig(project_idea="Etiket", max_turns=2),
+        agent=SimpleNamespace(
+            config=SimpleNamespace(target_domain="t.test", chat_id="c1")
+        ),
+        max_bridge=SimpleNamespace(),
+        alerter=_Alerter(),  # type: ignore[arg-type]
+    )
+
+    await orch._notify_telegram("▶️ Tur 1 başladı", kind="update")
+    await orch._notify_telegram("⏸️ duraklatıldı", kind="critical")
+
+    assert [label for label, _ in labelled] == ["autopilot", "autopilot_critical"]
+
+
+def test_notification_profile_endpoints(monkeypatch: Any) -> None:
+    """`/v1/autopilot/notifications`: profil okuma/yazma (Telegram `/sessiz`)."""
+    from app.core.config import Settings as _Settings
+    from app.main import create_app as _create_app
+
+    settings = _Settings(_env_file=None, api_keys=["sk-profile"], target_domain="t.test")
+    app = _create_app(settings)
+    alerter = TelegramAlerter("123:test-token", 42)
+    headers = {"Authorization": "Bearer sk-profile"}
+
+    with TestClient(app) as client:
+        app.state.alerter = alerter
+
+        initial = client.get("/v1/autopilot/notifications", headers=headers)
+        assert initial.status_code == 200
+        assert initial.json()["mode"] == "full"
+
+        quiet = client.post(
+            "/v1/autopilot/notifications",
+            headers=headers,
+            json={"mode": "quiet", "minutes": 30},
+        )
+        assert quiet.status_code == 200
+        body = quiet.json()
+        assert body["mode"] == "quiet"
+        assert body["muted_labels"] == ["autopilot"]
+        assert body["expires_in_seconds"] and body["expires_in_seconds"] <= 1800
+        assert alerter.is_muted("autopilot") is True
+        assert alerter.is_muted("autopilot_critical") is False
+
+        off = client.post(
+            "/v1/autopilot/notifications", headers=headers, json={"mode": "off"}
+        )
+        assert off.status_code == 200
+        assert set(off.json()["muted_labels"]) == {
+            "autopilot",
+            "autopilot_critical",
+            "autopilot_morning",
+        }
+
+        back = client.post(
+            "/v1/autopilot/notifications", headers=headers, json={"mode": "full"}
+        )
+        assert back.status_code == 200
+        assert back.json()["muted_labels"] == []
+        assert alerter.is_muted("autopilot") is False
+
+        bad = client.post(
+            "/v1/autopilot/notifications", headers=headers, json={"mode": "yarim"}
+        )
+        assert bad.status_code == 422

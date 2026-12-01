@@ -97,11 +97,49 @@ Koşu artık **tek bir kötü turda ölmez**:
   gönderildiği an başla). `/gece` 22:00–07:00 penceresini açar; `/gece kapat` geri alır.
 - `/devam [run_id] [simdi]` — `stopped` / `failed` / `max_turns_reached` koşuyu aynı Agent
   sohbetinde sürdür (tur geçmişi + hafıza korunur)
+- `/menu` (veya `/panel`) — **Premium kontrol paneli**: her aktif koşu için kart + butonlar
 - `/projeler` | `/durum [run_id]` — Tüm projelerin anlık durumu, hata özeti ve Agent linkleri
+  (`/durum` artık ilerleme çubuğu, aşama, son kanıt ve butonlarla gelir)
 - `/rapor [run_id]` — Akşam başlangıç planı ve Agent sabah teslim raporunu görüntüle
 - `/durdur [run_id | zorla <run_id> | hepsi]` — Çalışan/bekleyen projeyi güvenli veya anında (`zorla` / `hepsi`) durdur
 - `/temizle [hepsi | bitenler | <run_id>]` — Çalışan/bekleyen/hatalı otopilot projelerini durdurup bellekten sil (1. ana `max` hesabına dokunmaz)
 - `/iptal` — Açık cURL/fikir girişini temizle
+- `/sessiz [dk | hepsi]` · `/sesli` · `/bildirim` — Otopilot **bildirim profili**
+  (aşağıdaki 2.1)
+
+### 2.1 Premium Telegram katmanı (2026-12)
+
+| Bileşen | Ne yapar |
+|---|---|
+| `/menu` kontrol paneli | Çalışan koşular için tek ekran; her kartta 📊 Durum · 📑 Rapor · ⏸ Durdur · ▶️ Devam · ⚡ Şimdi · 🎛️ Panel butonları. Butonlar **duruma göre** görünür (bitmiş koşuda "Durdur" yok). |
+| Koşu kartı | İlerleme çubuğu (`▰▰▰▱▱▱ %30`), aşama etiketi (`✨ Deneyim & Cila`), tur/plan/emniyet zarfı, ortalama tur süresi, araç+hata sayısı ve hata yüzdesi, aktif hedef, son adım, son tur **kanıtı**, gerekçeli sonuç ve Agent linki. |
+| `/durum <run_id>` | Aynı kart + fikir/çalışma penceresi/son tur kanıtı; altında aksiyon butonları. |
+| `/rapor <run_id>` | Bölümlenmiş teslim raporu + **"Agent'ı Aç"** URL butonu + durum/panel butonları. |
+| Buton güvenliği | `callback_query` yalnız `TELEGRAM_ALLOWED_CHAT_IDS` içindeki sohbetlerden kabul edilir; her basışta `answerCallbackQuery` yanıtlanır (buton "dönüyor" kalmaz). |
+| `/sessiz [dk]` | Yalnız **ilerleme** satırları susar; plan, kabul, duraklatma, hata ve teslim raporu gelmeye devam eder. Varsayılan 120 dk, süre bitince kendiliğinden tam bildirime döner. |
+| `/sessiz hepsi [dk]` | Otopilotla ilgili **hiçbir** Telegram mesajı gelmez (koşu etkilenmez). |
+| `/sesli` · `/bildirim` | Tam bildirime dön / mevcut profili göster. |
+
+Bildirim profili sunucuda `TelegramAlerter` üzerinde tutulur ve etiket bazlıdır:
+ilerleme satırları `autopilot`, kritik satırlar `autopilot_critical`, sabah raporu
+`autopilot_morning` etiketiyle gider. Uçlar:
+
+- `GET  /v1/autopilot/notifications` — `{mode, muted_labels, expires_in_seconds}`
+- `POST /v1/autopilot/notifications` — `{"mode": "full|quiet|off", "minutes": 30}`
+
+### 2.2 Yol haritası — sıradaki anlamlı fikirler
+
+Bunlar bilinçli olarak **henüz uygulanmadı**; her biri ayrı bir sözleşme/test ister:
+
+1. **Günlük tek özet (09:00)**: gece boyunca olan biten tek mesajda — tur sayısı, kabul edilen
+   hedefler, hata oranı, sabah raporu bağlantısı. (bugün: sabah raporu + ayrı satırlar)
+2. **Sıkışma dedektörü**: 2 saat ilerleme yoksa "takılmış olabilir" kartı + `⏸ / 🔁 Devam` butonu.
+3. **Kota/rate-limit paneli**: `/saglik` tek ekranda Max köprüsü, kota penceresi, sabır bütçesi.
+4. **`/devam` sihirbazı**: butonla açılan adım adım "yeni cURL yapıştır → doğrula → sürdür" akışı.
+5. **Tur bazlı mikro özet**: her tur sonunda tek satır (süre, araç, hata) — bildirim profilinden
+   bağımsız, `/sessiz` iken bile isteğe bağlı.
+6. **Hedef onayı isteğe bağlı**: `HEDEF_TAMAM` sonrası "yeni hedefi onayla / değiştir" butonu
+   (bugün onay beklenmez, tutarlı evrim sürer).
 
 ---
 
