@@ -769,6 +769,265 @@ def test_head_tail_bash_evidence_and_interactive_blocker_recovery() -> None:
 # ---------------------------------------------------------------------------
 
 
+class _MicroAgent:
+    """İlk N yanıtta "tek küçük adım" (kanıtsız) dönen, sonra gerçek iş yapan ajan."""
+
+    def __init__(self, micro_replies: int) -> None:
+        from app.autopilot.events_parser import AgentMessage
+
+        self._message_cls = AgentMessage
+        self.remaining_micro = micro_replies
+        self.calls = 0
+        self.prompts: list[str] = []
+        self.config = SimpleNamespace(chat_id="chat-micro", target_domain="proje.test")
+
+    def account_identity(self) -> str:
+        return "agent-micro-sub"
+
+    async def startup(self) -> None:
+        return None
+
+    async def shutdown(self) -> None:
+        return None
+
+    async def connect(self, **kwargs: Any) -> Any:
+        return SimpleNamespace(last_assistant_message=None, has_pending_turn=False)
+
+    async def send_and_wait(self, text: str, *, on_delta: Any = None) -> Any:
+        from app.autopilot.events_parser import ToolExecutionEvidence
+
+        self.calls += 1
+        self.prompts.append(text)
+        if self.remaining_micro > 0:
+            self.remaining_micro -= 1
+            return self._message_cls(
+                id=f"m{self.calls}",
+                role="assistant",
+                text="Dosyayı açtım, sırada stil dosyası var.",
+                # Her mikro adım gerçek bir dosyaya dokunur: ilerleme ölçülebilir.
+                tools=[
+                    ToolExecutionEvidence(
+                        tool_name="write_file", summary=f"src/page-{self.calls}.tsx"
+                    )
+                ],
+            )
+        return self._message_cls(
+            id=f"m{self.calls}",
+            role="assistant",
+            text="Sayfa yazıldı; curl http://localhost:8000/ 200 döndü, pytest 12 passed.",
+            tools=[],
+        )
+
+
+def test_micro_turn_detection_is_evidence_based() -> None:
+    """Kısa süren ama kanıt üreten tur mikro tur DEĞİLDİR."""
+    from app.autopilot.events_parser import AgentMessage, ToolExecutionEvidence
+    from app.autopilot.orchestrator import (
+        MICRO_TURN_MIN_SECONDS,
+        is_micro_turn,
+    )
+
+    empty = AgentMessage(id="a", role="assistant", text="Dosyayı açtım.", tools=[])
+    micro, reason = is_micro_turn(empty, elapsed=5.0)
+    assert micro and "araç" in reason
+
+    verified = AgentMessage(
+        id="b",
+        role="assistant",
+        text="GET / 200 döndü; pytest 12 passed.",
+        tools=[],
+    )
+    assert is_micro_turn(verified, elapsed=5.0)[0] is False
+
+    one_tool_short = AgentMessage(
+        id="c",
+        role="assistant",
+        text="x" * 700,
+        tools=[ToolExecutionEvidence(tool_name="read_file", summary="app/page.tsx")],
+    )
+    # Uzun metin tek başına yetmez: süre de iş paketi ölçeğinde olmalı.
+    assert is_micro_turn(one_tool_short, elapsed=5.0)[0] is True
+    assert is_micro_turn(one_tool_short, elapsed=MICRO_TURN_MIN_SECONDS + 1)[0] is False
+
+    # Gerçek araç çıktısı (çıkış kodu) doğrulama sayılır.
+    tool_backed = AgentMessage(
+        id="d",
+        role="assistant",
+        text="Dosyaları yazdım.",
+        tools=[
+            ToolExecutionEvidence(
+                tool_name="bash", summary="npm test", exit_code=0, stdout_preview="ok"
+            ),
+            ToolExecutionEvidence(tool_name="write_file", summary="app/page.tsx"),
+        ],
+    )
+    assert is_micro_turn(tool_backed, elapsed=30.0)[0] is False
+
+    # KANIT ŞABLONU kanıt değildir: hiç araç yoksa uzun süre de kurtarmaz
+    # (eski hata: format_sandbox_evidence metnindeki "test" kelimesi eşleşiyordu).
+    assert is_micro_turn(empty, elapsed=3600.0)[0] is True
+
+
+@pytest.mark.anyio
+async def test_micro_steps_are_merged_not_counted_as_turns(tmp_path: Path) -> None:
+    """3-5 dakikalık iş 20 tura bölünmesin: erken kapanan tur aynı turda sürer."""
+    bridge = _FakeMaxBridge(
+        [
+            "<DURUM>DEVAM</DURUM><MESAJ>Sayfayı yaz ve çalıştır.</MESAJ>"
+            "<HAFIZA>Başladı.</HAFIZA>",
+            "<DURUM>TAMAMLANDI</DURUM><DEGERLENDIRME>Kanıt geldi.</DEGERLENDIRME>",
+        ],
+        sub="max-micro-sub",
+    )
+    notes: list[str] = []
+    agent = _MicroAgent(micro_replies=3)
+    cfg = AutopilotConfig(
+        project_idea="Mikro tur birleştirme",
+        max_turns=3,
+        gap_min_seconds=0.0,
+        gap_max_seconds=0.0,
+        enable_handoff_report=False,
+        min_turns_before_complete=1,
+        state_file=tmp_path / "micro.json",
+    )
+    orch = AutopilotOrchestrator(
+        config=cfg,
+        agent=agent,  # type: ignore[arg-type]
+        max_bridge=bridge,
+        on_progress=lambda _state, note: notes.append(note),
+    )
+    state = await orch.run()
+
+    # 1 talimat + 3 "aynı turda devam" = 4 ajan çağrısı; tur kaydı 1.
+    assert agent.calls == 4
+    assert len(state.turns) == 1
+    assert state.turns[0].continuations == 3
+    assert state.status == "completed"
+    assert "AYNI TURDA DEVAM" in agent.prompts[1]
+    assert "Sayfayı yaz ve çalıştır." in agent.prompts[1]
+    assert any("aynı turda sürdürülüyor" in note for note in notes)
+    # Birleşen turun metni tek kayıtta toplanır.
+    assert "pytest 12 passed" in state.turns[0].agent_reply_text
+    assert "sırada stil" in state.turns[0].agent_reply_text
+
+
+@pytest.mark.anyio
+async def test_merge_is_bounded_so_run_never_hangs(tmp_path: Path) -> None:
+    """Sürekli mikro adım atan ajan koşuyu kilitlemez: birleştirme sayısı sınırlı."""
+    from app.autopilot.orchestrator import MICRO_TURN_MAX_CONTINUATIONS
+
+    notes: list[str] = []
+    agent = _MicroAgent(micro_replies=999)
+    cfg = AutopilotConfig(
+        project_idea="Mikro tur freni",
+        max_turns=2,
+        gap_min_seconds=0.0,
+        gap_max_seconds=0.0,
+        local_decisions=True,
+        enable_handoff_report=False,
+        state_file=tmp_path / "micro-bounded.json",
+    )
+    orch = AutopilotOrchestrator(
+        config=cfg,
+        agent=agent,  # type: ignore[arg-type]
+        max_bridge=_LocalBridgeForTests(),
+        on_progress=lambda _state, note: notes.append(note),
+    )
+    state = await orch.run()
+
+    # Her tur en fazla 1 + N çağrı yapar, sonra tur ilerler (kilitlenme yok).
+    assert len(state.turns) == 2
+    assert agent.calls == 2 * (1 + MICRO_TURN_MAX_CONTINUATIONS)
+    assert all(t.continuations == MICRO_TURN_MAX_CONTINUATIONS for t in state.turns)
+    assert state.status in {"max_turns_reached", "stopped", "completed"}
+
+
+@pytest.mark.anyio
+async def test_long_verified_work_package_is_not_interrupted(tmp_path: Path) -> None:
+    """1-2 saatlik gerçek iş paketi tek turdur: ne nudge ne bölme yapılmaz."""
+    notes: list[str] = []
+    agent = _MicroAgent(micro_replies=0)  # her turda gerçek iş + doğrulama
+    cfg = AutopilotConfig(
+        project_idea="Uzun çalışma paketi",
+        max_turns=3,
+        gap_min_seconds=0.0,
+        gap_max_seconds=0.0,
+        local_decisions=True,
+        enable_handoff_report=False,
+        state_file=tmp_path / "long-package.json",
+    )
+    orch = AutopilotOrchestrator(
+        config=cfg,
+        agent=agent,  # type: ignore[arg-type]
+        max_bridge=_LocalBridgeForTests(),
+        on_progress=lambda _state, note: notes.append(note),
+    )
+    state = await orch.run()
+
+    assert len(state.turns) == 3
+    assert agent.calls == 3, "doğrulanmış tur için ekstra ajana mesaj gitmemeli"
+    assert all(t.continuations == 0 for t in state.turns)
+    assert not any("aynı turda sürdürülüyor" in note for note in notes)
+
+
+class _DeadAgent:
+    """Hiç araç çalıştırmadan "yaptım" diyen ajan (dürtme freni testi)."""
+
+    def __init__(self) -> None:
+        from app.autopilot.events_parser import AgentMessage
+
+        self._message_cls = AgentMessage
+        self.calls = 0
+        self.config = SimpleNamespace(chat_id="chat-dead", target_domain="proje.test")
+
+    def account_identity(self) -> str:
+        return "agent-dead-sub"
+
+    async def startup(self) -> None:
+        return None
+
+    async def shutdown(self) -> None:
+        return None
+
+    async def connect(self, **kwargs: Any) -> Any:
+        return SimpleNamespace(last_assistant_message=None, has_pending_turn=False)
+
+    async def send_and_wait(self, text: str, *, on_delta: Any = None) -> Any:
+        self.calls += 1
+        return self._message_cls(
+            id=f"m{self.calls}",
+            role="assistant",
+            text="Tamam, her şey hazır.",
+            tools=[],
+        )
+
+
+@pytest.mark.anyio
+async def test_nudge_stops_when_agent_makes_no_progress(tmp_path: Path) -> None:
+    """Hiç çalışmayan ajanı dürtmek tek seferle sınırlı: API ve ajan boşa yakılmaz."""
+    agent = _DeadAgent()
+    cfg = AutopilotConfig(
+        project_idea="Dürtme freni",
+        max_turns=2,
+        gap_min_seconds=0.0,
+        gap_max_seconds=0.0,
+        local_decisions=True,
+        enable_handoff_report=False,
+        state_file=tmp_path / "dead.json",
+    )
+    orch = AutopilotOrchestrator(
+        config=cfg,
+        agent=agent,  # type: ignore[arg-type]
+        max_bridge=_LocalBridgeForTests(),
+    )
+    state = await orch.run()
+
+    assert len(state.turns) == 2
+    # Tur başına: 1 talimat + en fazla 1 dürtme (ilerleme yok, tekrar denenmez).
+    assert agent.calls == 4
+    assert all(t.continuations == 1 for t in state.turns)
+
+
 class _FakeMaxBridge(MaxBridge):
     """Durumsuzluğu doğrulayan sahte Max köprüsü."""
 

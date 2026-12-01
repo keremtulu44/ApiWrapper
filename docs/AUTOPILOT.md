@@ -139,6 +139,50 @@ python scripts/live_check_autopilot.py \
 Beklenen çıktı: 5-6 kontrol ✅ (ağ yoksa koşu `stopped` + `/devam` olur ve
 "basit hata koşuyu `failed` yapmıyor" kontrolü yine geçer).
 
+### 1.5.5 Tur = iş paketi (2026-12): mikro adım tur sayılmaz
+
+**Şikâyet:** ajan her turda tek küçük adım atıp dönüyordu; 3-5 dakikalık iş 20
+ayrı tura bölünüyor, her tur yeni talimat + yeni karar demek oluyordu (gereksiz
+API kullanımı, ajanın boşa meşgul edilmesi, `max_turns` bütçesinin erimesi).
+
+**Sözleşme (talimat tarafı).** Ajan talimatı artık bir tür sözleşmesi taşır
+(`local_engine` `_WORK_PACKAGE_HINT` + `prompts.AGENT_*_GUARDRAIL`):
+
+| Kural | Metin |
+|---|---|
+| Kapsam | "Tur bir **iş paketi**dir, tek komut değil: 20-90 dakikalık gerçek iş" |
+| Süre | "Uzun çalışma serbesttir: tek istek 1-2 saat sürebilir; süre doldu diye yarıda bırakma" |
+| Alt sınır | "Turda en az 3 somut değişiklik + en az 1 doğrulama komutu" |
+| Yasak | "'Sırada şu var' deyip turu kapatma; madde listesi bitene kadar devam et" |
+
+**Ölçüm (orkestratör tarafı).** Tur kapandığında `is_micro_turn()` kanıta bakar:
+araç yoksa, tek araçla birlikte doğrulama yoksa **ya da** tur 10 dakikanın
+altında kapanıp doğrulama üretmediyse tur *mikro* sayılır.
+
+* Mikro tur **tur sayılmaz**: aynı tur içinde `build_continuation_nudge()`
+  mesajı gider ("AYNI TURDA DEVAM — tur sayılmadı" + talimat hatırlatması).
+* Birleştirme **ilerleme şartına** bağlıdır: dürtme sonrası yeni araç/kanıt
+  gelmezse döngü durur — çalışmayan ajanı dürtmek API ve ajan süresi yakmaz
+  (tur başına en fazla 1 dürtme). Üst sınır `MICRO_TURN_MAX_CONTINUATIONS = 4`.
+* Doğrulama üreten tur (test çıktısı, HTTP kodu, `exit_code`) süresi ne olursa
+  olsun **gerçek iştir**; 90 dakikalık tek tur bölünmez.
+* Tur kaydında `continuations` alanı görünür (`/v1/autopilot/runs` çıktısında).
+
+**Kanıt.** `python scripts/simulate_turn_policy.py` gerçek orkestratörü sahte
+ajan + sahte saatle koşturur:
+
+| Senaryo | Tur | Ajan çağrısı | Birleştirme |
+|---|---|---|---|
+| Eski (birleştirme yok), 12 mikro adım | 12 | 12 | 0 |
+| Yeni, aynı 12 mikro adım | **3** | 13 | 10 |
+| Yeni, tur başına 90 dk iş paketi | 3 | 3 | 0 |
+| Yeni, hiç çalışmayan ajan | 12 | 24 | 12 |
+
+Aynı 12 adımlık iş: **12 tur → 3 tur (%75 daha az)**; ajanın yaptığı iş aynı.
+90 dakikalık iş paketi tek turda kalır (0 dürtme). Testler:
+`tests/test_autopilot.py::test_micro_*`, `test_long_verified_work_package_is_not_interrupted`,
+`test_nudge_stops_when_agent_makes_no_progress`.
+
 ---
 
 ## 2. Telegram Komut Özeti

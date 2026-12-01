@@ -182,6 +182,20 @@ _EVIDENCE_HINT = (
     "özeti) göster. 'Yaptım' demek yetmez."
 )
 
+#: Tur = iş paketi. Kullanıcı şikâyeti (2026-12): "sistem 3-5 dakikalık işi 20
+#: mesaja bölüyor, her turda tek küçük adım atıp duruyor". Bu blok ajanı bir
+#: turda aşama hedefinin tamamını bitirmeye zorlar; mikro adımda durmayı yasaklar.
+_WORK_PACKAGE_HINT = (
+    "TUR SÖZLEŞMESİ — bu tur bir iş paketidir, tek komut değil:\n"
+    "- Hedef 20-90 dakikalık gerçek iş: birden çok dosya yaz/düzenle, çalıştır, hatayı düzelt.\n"
+    "- Uzun çalışmak serbest: 1-2 saatlik tek çalışma normaldir, süre doldu diye durma.\n"
+    "- Yukarıdaki maddelerin TAMAMI bitmeden turu bitirme; 'sırada şu var' deyip durmak yasak.\n"
+    "- Turda en az 3 somut değişiklik ve en az 1 doğrulama komutu "
+    "(test/build/sunucu isteği) olsun.\n"
+    "- Bir madde uzun sürüyorsa parçalayıp yeni tur istemek yerine aynı turda sürdür.\n"
+    "- Turu bitirmeden kendini denetle: her madde için 'yapıldı + kanıt' var mı? Yoksa devam et."
+)
+
 
 def _normalize(text: str) -> str:
     """Kanıt aramasında büyük/küçük harf ve Türkçe i sorununu eşitler."""
@@ -272,6 +286,8 @@ class LocalDecisionEngine:
             "",
             "Yapılacaklar:",
             steps,
+            "",
+            _WORK_PACKAGE_HINT,
             "",
             _EVIDENCE_HINT,
         ]
