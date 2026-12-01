@@ -15,6 +15,7 @@ import asyncio
 import json
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -23,6 +24,7 @@ from app.autopilot.curl_parse import parse_agent_curl
 from app.autopilot.events_parser import AgentStreamDelta
 from app.autopilot.max_bridge import ExternalHttpMaxBridge, MaxBridge
 from app.autopilot.orchestrator import (
+    DEFAULT_AUTOPILOT_MAX_TURNS,
     AutopilotConfig,
     AutopilotOrchestrator,
     AutopilotRunState,
@@ -172,6 +174,18 @@ async def _run_or_resume_async(args: argparse.Namespace, *, resume: bool) -> int
         project_idea=idea,
         max_turns=args.max_turns,
         auto_turns=args.auto_turns,
+        work_duration_seconds=(
+            args.duration_hours * 3600
+            if args.duration_hours is not None
+            else (resume_state.work_duration_seconds if resume_state else 24 * 3600)
+        ),
+        scheduled_start_at=(
+            datetime.fromisoformat(args.start_at).replace(
+                tzinfo=timezone(timedelta(hours=3))
+            )
+            if args.start_at and datetime.fromisoformat(args.start_at).tzinfo is None
+            else (datetime.fromisoformat(args.start_at) if args.start_at else None)
+        ),
         respect_night_window=args.night_window,
         gap_min_seconds=args.gap_min,
         gap_max_seconds=args.gap_max,
@@ -203,13 +217,23 @@ async def _run_or_resume_async(args: argparse.Namespace, *, resume: bool) -> int
     print("\n" + "=" * 64)
     print(f"Sonuç Durumu : {final_state.status}")
     print(f"Tamamlanan   : {len(final_state.turns)} / {final_state.max_turns} tur")
+    if final_state.deadline_at:
+        print(f"Çalışma Bitiş: {final_state.deadline_at} (duvar saati)")
+    if final_state.active_goal:
+        print(f"Aktif Hedef  : {final_state.active_goal}")
+    print(f"Kabul Edilen : {len(final_state.goal_history)} hedef")
     print(f"Durum Dosyası: {state_path}")
     if final_state.stop_reason:
         print(f"Açıklama     : {final_state.stop_reason}")
     if final_state.handoff_report:
         print("\n--- Agent Teslim Özeti ---\n" + final_state.handoff_report)
     print("=" * 64)
-    return 0 if final_state.status in {"completed", "max_turns_reached", "stopped"} else 1
+    return (
+        0
+        if final_state.status
+        in {"completed", "deadline_reached", "max_turns_reached", "stopped"}
+        else 1
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -259,13 +283,33 @@ def build_parser() -> argparse.ArgumentParser:
             "--max-model", default="max", help="Max model adı (varsayılan: max)"
         )
         target.add_argument(
-            "--max-turns", type=int, default=12, help="Üst tur sınırı (varsayılan: 12)"
+            "--max-turns",
+            type=int,
+            default=DEFAULT_AUTOPILOT_MAX_TURNS,
+            help=(
+                "Başlangıç emniyet zarfı "
+                f"(varsayılan: {DEFAULT_AUTOPILOT_MAX_TURNS}; otomatik mod uzatabilir)"
+            ),
         )
         target.add_argument(
             "--auto-turns",
-            action="store_true",
-            default=False,
-            help="Max projenin kapsamına göre ideal tur sayısını otomatik belirlesin",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help=(
+                "Kabul oluşmadığında emniyet zarfını otomatik uzat "
+                "(sabit tavan için --no-auto-turns)"
+            ),
+        )
+        target.add_argument(
+            "--duration-hours",
+            type=float,
+            default=None,
+            help="Duvar saati çalışma bütçesi (saat; varsayılan: 24, resumede korunur)",
+        )
+        target.add_argument(
+            "--start-at",
+            default=None,
+            help="Planlanan başlangıç (ISO, ör. 2026-12-02T09:00; saat dilimsizse TR)",
         )
         target.add_argument(
             "--night-window",

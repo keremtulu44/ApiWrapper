@@ -565,6 +565,9 @@ async def test_full_day_night_morning_lifecycle_via_telegram_end_to_end() -> Non
                 def now(_tz: Any = None) -> datetime:
                     return datetime(2026, 11, 20, 15, 0, tzinfo=TR_TZ)
 
+                # Orkestratör artık duvar saati bütçesi için ISO ayrıştırır.
+                fromisoformat = datetime.fromisoformat
+
             orch_mod.datetime = _DaytimeClock  # type: ignore[assignment]
             try:
                 await bot.handle_message(

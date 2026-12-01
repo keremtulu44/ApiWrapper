@@ -18,6 +18,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 import httpx
@@ -29,6 +30,10 @@ from app.autopilot.curl_parse import (
     looks_like_agent_curl_start,
     reassemble_agent_curl_chunks,
     reassemble_upstream_curl_chunks,
+)
+from app.autopilot.orchestrator import (
+    DEFAULT_AUTOPILOT_MAX_TURNS,
+    MAX_CONFIGURED_AUTOPILOT_TURNS,
 )
 from app.core.diagnostics import format_failure
 from app.core.logging import configure_logging, get_logger
@@ -47,8 +52,10 @@ _HELP = (
     "• /agent_test — Bellekteki Agent cURL oturumunun canlı sağlığını tekrar test et\n"
     "• /agent_test canlı — Sohbete gerçek yoklama gönder, cevabı kanıtla (kota harcar)\n"
     "• /bitir — Yapıştırılan (Telegram'ın böldüğü) tüm cURL parçalarını birleştir ve doğrula\n"
-    "• /tur oto | /tur <1-25> — Otomatik tur (Max projeye göre seçer) veya sabit tavan\n"
-    "• /gece — Yalnız 22:00–07:00 (TR) arasında çalıştır (artık isteğe bağlı)\n"
+    "• /tur oto | /tur <1-60> — Otomatik tur veya sabit emniyet zarfı\n"
+    "• /sure <1-168> — Uzun görev penceresi, saat (varsayılan 24)\n"
+    "• /baslangic simdi | YYYY-AA-GG SS:DD — Başlangıç (Türkiye saati)\n"
+    "• /gece — Yalnız 22:00–07:00 (TR) arasında çalıştır (isteğe bağlı)\n"
     "• /simdi [run_id] — 22:00'yi beklemeden hemen çalıştır / sıradaki projeyi uyandır\n"
     "• /devam [run_id] [simdi] — Taze cURL sonrası yarıda kalan projeyi kaldığı yerden sürdür\n"
     "• /projeler (veya /durum) — Çalışan, sırada bekleyen ve biten projeleri listele\n"
@@ -157,6 +164,8 @@ _KNOWN_BOT_COMMANDS: frozenset[str] = frozenset(
         "/curlbitir",
         "/tamam",
         "/tur",
+        "/sure",
+        "/baslangic",
         "/gece",
         "/simdi",
         "/hemen",
@@ -192,9 +201,11 @@ _CURL_TARGET_LABELS: dict[str, str] = {
 
 _STATUS_LABELS: dict[str, str] = {
     "starting": "⏳ Başlatılıyor",
+    "scheduled": "🗓️ Planlı Başlangıç Bekliyor",
     "waiting_window": "🌙 Gece Sırasında (22:00–07:00)",
     "running": "🔄 Çalışıyor",
-    "completed": "✅ Tamamlandı",
+    "completed": "✅ Kabul Edildi",
+    "deadline_reached": "⏰ Süre Doldu (Kanıtlı Teslim)",
     "max_turns_reached": "⏹️ Tur Sınırına Ulaştı",
     "stopped": "🛑 Durduruldu",
     "failed": "🔴 Hata / Takıldı",
@@ -213,6 +224,51 @@ def _extract_raw_command_body(raw_text: str) -> str:
     return raw_text[match.end() :]
 
 
+#: Telegram'ın sol altındaki **komut menüsü** (☰ / "/" düğmesi).
+#: Bot ayağa kalkarken `setMyCommands` ile Telegram'a kaydedilir; böylece yeni
+#: komutlar yazılmadan da görünür. Bot API komut adlarında yalnız `a-z0-9_`
+#: kabul ettiği için `baslangic` gibi Türkçe karaktersiz adlar kullanılır.
+_MENU_COMMANDS: tuple[tuple[str, str], ...] = (
+    ("start", "Yardım ve komut listesini göster"),
+    ("help", "Yardım ve komut listesini göster"),
+    ("projeler", "Otopilot projelerini listele"),
+    ("durum", "Proje detayı: tur, hedef, süre, Agent linki"),
+    ("curl", "Agent Mode cURL'ünü yapıştır (proje başlatmak için)"),
+    ("bitir", "Yapıştırılan cURL parçalarını birleştir ve doğrula"),
+    ("tur", "Tur emniyet zarfı: /tur oto veya /tur 24"),
+    ("sure", "Çalışma süresi (saat): /sure 24"),
+    ("baslangic", "Planlı başlangıç: /baslangic 2026-12-02 09:00"),
+    ("gece", "Yalnız 22:00-07:00 arasında çalıştır"),
+    ("simdi", "Bekleyen projeyi şimdi başlat"),
+    ("devam", "Yarıda kalan projeyi kaldığı yerden sürdür"),
+    ("rapor", "Plan ve teslim raporunu göster"),
+    ("durdur", "Projeyi durdur"),
+    ("temizle", "Otopilot kayıtlarını temizle"),
+    ("hesaplar", "Max hesaplarının durumunu göster"),
+    ("ping", "Wrapper sağlığını kontrol et"),
+)
+
+#: Bot API sınırı: açıklama en fazla 256 karakter, tek seferde 100 komut.
+_MENU_DESCRIPTION_MAX = 256
+
+
+def _menu_command_payload() -> list[dict[str, str]]:
+    """`setMyCommands` gövdesi (bot API'nin istediği `command`/`description`)."""
+    payload: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for name, description in _MENU_COMMANDS:
+        if name in seen:
+            continue
+        seen.add(name)
+        payload.append(
+            {
+                "command": name,
+                "description": description[:_MENU_DESCRIPTION_MAX],
+            }
+        )
+    return payload
+
+
 @dataclass(slots=True)
 class _ChatAutopilotSession:
     """Telegram sohbeti başına geçici cURL birleştirme ve proje başlatma durumu."""
@@ -223,8 +279,10 @@ class _ChatAutopilotSession:
     validated_curl: str = ""
     validated_chat_id: str = ""
     validated_domain: str = ""
-    max_turns: int = 12
+    max_turns: int = DEFAULT_AUTOPILOT_MAX_TURNS
     auto_turns: bool = True
+    duration_hours: float = 24.0
+    scheduled_start_at: str = ""
     respect_night_window: bool = True
     updated_at: float = field(default_factory=time.monotonic)
 
@@ -236,8 +294,10 @@ class _ChatAutopilotSession:
         self.validated_chat_id = ""
         self.validated_domain = ""
         # Bir sonraki proje için güvenli varsayılanlara (otomatik tur + gece penceresi) dön:
-        self.max_turns = 12
+        self.max_turns = DEFAULT_AUTOPILOT_MAX_TURNS
         self.auto_turns = True
+        self.duration_hours = 24.0
+        self.scheduled_start_at = ""
         self.respect_night_window = True
         self.updated_at = time.monotonic()
 
@@ -404,6 +464,30 @@ class TelegramBot:
         # bu URL veya token yazılmaz.
         return f"https://api.telegram.org/bot{self.settings.telegram_bot_token.strip()}"
 
+    async def sync_command_menu(self) -> bool:
+        """Komut menüsünü Telegram'a kaydeder (yan menüdeki `/` listesi).
+
+        Başarısız olursa bot çalışmayı **sürdürür**: menü yalnız kolaylıktır,
+        komutlar elle yazıldığında da çalışır. Token hiçbir log'a yazılmaz.
+        """
+        try:
+            response = await self.telegram.post(
+                f"{self.telegram_api_url}/setMyCommands",
+                json={"commands": _menu_command_payload()},
+            )
+        except Exception as exc:  # ağ hatası menüyü engeller ama botu durdurmaz
+            logger.warning(
+                "telegram_menu_sync_failed", error_type=type(exc).__name__
+            )
+            return False
+        if response.status_code >= 400:
+            logger.warning(
+                "telegram_menu_sync_failed", status_code=response.status_code
+            )
+            return False
+        logger.info("telegram_menu_synced", command_count=len(_MENU_COMMANDS))
+        return True
+
     async def send_text(
         self,
         chat_id: int,
@@ -529,6 +613,9 @@ class TelegramBot:
 
         if is_real_command:
             if command in {"/start", "/help"}:
+                # Menü kaydı düşmüşse (bot yeniden deploy edildi vb.) burada tazelenir;
+                # başarısızlık yardım yanıtını engellemez.
+                await self.sync_command_menu()
                 await self.send_text(chat_id, _HELP)
                 return
             if command == "/ping":
@@ -565,6 +652,12 @@ class TelegramBot:
                 return
             if command == "/tur":
                 await self._handle_turn_limit(chat_id, sess, arg)
+                return
+            if command == "/sure":
+                await self._handle_duration(chat_id, sess, arg)
+                return
+            if command == "/baslangic":
+                await self._handle_scheduled_start(chat_id, sess, arg)
                 return
             if command == "/gece":
                 await self._handle_night_mode(chat_id, sess, arg)
@@ -1317,12 +1410,13 @@ class TelegramBot:
         cleaned = arg.strip().lower()
         if cleaned in {"oto", "otomatik", "auto"}:
             sess.auto_turns = True
-            sess.max_turns = 12
+            sess.max_turns = DEFAULT_AUTOPILOT_MAX_TURNS
             sess.updated_at = time.monotonic()
             await self.send_text(
                 chat_id,
-                "⚙️ Tur planlaması OTOMATİK moda alındı (Max projenin kapsamına göre "
-                "ideal tur sayısını kendi belirleyecek, üst güvenlik tavanı: 12).",
+                "⚙️ Tur planlaması SÜREKLİ OTOMATİK moda alındı (başlangıç emniyet "
+                f"zarfı: {DEFAULT_AUTOPILOT_MAX_TURNS}; proje kabul edilmediyse sistem "
+                "tavanı kendisi uzatır; tur başına süre sınırı yok).",
             )
             return
         if not cleaned:
@@ -1334,7 +1428,8 @@ class TelegramBot:
             await self.send_text(
                 chat_id,
                 f"Mevcut tur ayarı: {mode_txt}\n"
-                "Değiştirmek için: /tur oto veya /tur <1 ile 25 arası sayı>",
+                f"Değiştirmek için: /tur oto veya /tur <1 ile {MAX_CONFIGURED_AUTOPILOT_TURNS} "
+                "arası sayı>",
             )
             return
         try:
@@ -1342,11 +1437,15 @@ class TelegramBot:
         except ValueError:
             await self.send_text(
                 chat_id,
-                "Kullanım: /tur oto veya /tur <1 ile 25 arası sayı> (ör. /tur 10)",
+                f"Kullanım: /tur oto veya /tur <1 ile {MAX_CONFIGURED_AUTOPILOT_TURNS} arası "
+                "sayı> (ör. /tur 24)",
             )
             return
-        if turns < 1 or turns > 25:
-            await self.send_text(chat_id, "Tur sayısı 1 ile 25 arasında olmalıdır.")
+        if turns < 1 or turns > MAX_CONFIGURED_AUTOPILOT_TURNS:
+            await self.send_text(
+                chat_id,
+                f"Tur sayısı 1 ile {MAX_CONFIGURED_AUTOPILOT_TURNS} arasında olmalıdır.",
+            )
             return
         sess.max_turns = turns
         sess.auto_turns = False
@@ -1359,6 +1458,54 @@ class TelegramBot:
         await self.send_text(
             chat_id,
             f"⚙️ Otopilot azami tur sayısı {turns} olarak ayarlandı.{extra}",
+        )
+
+    async def _handle_duration(
+        self, chat_id: int, sess: _ChatAutopilotSession, arg: str
+    ) -> None:
+        cleaned = arg.strip().lower().removesuffix("saat").strip()
+        try:
+            hours = float(cleaned)
+        except ValueError:
+            await self.send_text(chat_id, "Kullanım: /sure <1 ile 168 saat arası>")
+            return
+        if not 1 <= hours <= 168:
+            await self.send_text(chat_id, "Çalışma süresi 1 ile 168 saat arasında olmalıdır.")
+            return
+        sess.duration_hours = hours
+        sess.updated_at = time.monotonic()
+        await self.send_text(
+            chat_id,
+            f"⏳ Çalışma penceresi {hours:g} saat oldu. Süre takvim saatidir; hedefler "
+            "kabul edilince sistem yeni tutarlı hedef seçip devam eder.",
+        )
+
+    async def _handle_scheduled_start(
+        self, chat_id: int, sess: _ChatAutopilotSession, arg: str
+    ) -> None:
+        cleaned = arg.strip()
+        if cleaned.lower() in {"", "simdi", "şimdi", "hemen"}:
+            sess.scheduled_start_at = ""
+            sess.updated_at = time.monotonic()
+            await self.send_text(chat_id, "⚡ Başlangıç zamanı: şimdi.")
+            return
+        try:
+            local = datetime.strptime(cleaned, "%Y-%m-%d %H:%M").replace(
+                tzinfo=timezone(timedelta(hours=3))
+            )
+        except ValueError:
+            await self.send_text(
+                chat_id, "Kullanım: /baslangic simdi veya /baslangic 2026-12-02 09:00"
+            )
+            return
+        if local <= datetime.now(local.tzinfo):
+            await self.send_text(chat_id, "Başlangıç zamanı gelecekte olmalıdır.")
+            return
+        sess.scheduled_start_at = local.isoformat()
+        sess.updated_at = time.monotonic()
+        await self.send_text(
+            chat_id,
+            "🗓️ Başlangıç planlandı: " + local.strftime("%Y-%m-%d %H:%M TR"),
         )
 
     async def _handle_night_mode(
@@ -1702,6 +1849,8 @@ class TelegramBot:
         agent_curl = sess.validated_curl
         max_turns = sess.max_turns
         auto_turns = sess.auto_turns
+        duration_hours = sess.duration_hours
+        scheduled_start_at = sess.scheduled_start_at
         respect_night = sess.respect_night_window
         try:
             response = await self.wrapper.post(
@@ -1711,6 +1860,9 @@ class TelegramBot:
                     "agent_curl": agent_curl,
                     "max_turns": max_turns,
                     "auto_turns": auto_turns,
+                    "duration_hours": duration_hours,
+                    "scheduled_start_at": scheduled_start_at or None,
+                    "evolution_mode": "coherent",
                     "respect_night_window": respect_night,
                 },
             )
@@ -1742,12 +1894,15 @@ class TelegramBot:
             if auto_turns
             else str(data.get("max_turns", max_turns))
         )
-        sched_desc = (
-            "🌙 Gece Penceresi (22:00–07:00 TR · hemen başlatmak için: /simdi "
-            f"{run_id})"
-            if respect_night
-            else "⚡ Anında Yürütme"
-        )
+        if scheduled_start_at:
+            sched_desc = "🗓️ Planlı başlangıç: " + scheduled_start_at
+        elif respect_night:
+            sched_desc = (
+                "🌙 Gece Penceresi (22:00–07:00 TR · hemen başlatmak için: /simdi "
+                f"{run_id})"
+            )
+        else:
+            sched_desc = "⚡ Anında yürütme"
         headline = (
             "🌙 Otopilot projesi gece sırasına alındı!"
             if respect_night and run_status == "waiting_window"
@@ -1812,7 +1967,7 @@ class TelegramBot:
                 block.append(f"  Proje: {idea}")
             if link:
                 block.append(f"  Agent: {link}")
-            if note and st in {"running", "starting", "waiting_window"}:
+            if note and st in {"running", "starting", "scheduled", "waiting_window"}:
                 block.append(f"  Son adım: {note}")
             elif item.get("morning_report_pending"):
                 block.append(f"  Sabah Raporu: 🌅 Hazır (07:00'de iletilecek · /rapor {rid})")
@@ -1850,6 +2005,13 @@ class TelegramBot:
             f"• Agent: {link}",
             f"• Fikir: {idea}",
         ]
+        if data.get("duration_hours"):
+            window = f"• Çalışma Penceresi: {data['duration_hours']:g} saat"
+            if data.get("deadline_at"):
+                window += f" · Bitiş: {str(data['deadline_at'])[:16].replace('T', ' ')} UTC"
+            lines.append(window)
+        if data.get("active_goal"):
+            lines.append(f"• Aktif Hedef #{data.get('goal_cycle', 0)}: {data['active_goal']}")
         if data.get("last_note"):
             lines.append(f"• Son Not: {data['last_note']}")
         if data.get("stop_reason"):
@@ -2250,6 +2412,8 @@ class TelegramBot:
             allowlist_configured=bool(self.settings.allowed_chat_ids),
             transport="long_polling",
         )
+        # Yan menüdeki komut listesini kaydet: kullanıcı ezberlemek zorunda kalmasın.
+        await self.sync_command_menu()
         while True:
             try:
                 offset = await self.poll_once(offset)

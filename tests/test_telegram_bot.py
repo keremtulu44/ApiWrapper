@@ -556,14 +556,14 @@ async def test_telegram_default_night_window_auto_turns_and_simdi_wake():
         await bot.handle_message({"chat": {"id": 42}, "text": sample_curl})
         await bot.handle_message({"chat": {"id": 42}, "text": "/bitir"})
         # Hiç /tur yazmadan doğrudan proje fikri gönderildiğinde varsayılan:
-        # auto_turns=True, respect_night_window=True, max_turns=12
+        # auto_turns=True, respect_night_window=True, başlangıç zarfı=24
         await bot.handle_message(
             {"chat": {"id": 42}, "text": "Akıllı envanter ve tedarik simülatörü"}
         )
         assert len(started_payloads) == 1
         assert started_payloads[0]["auto_turns"] is True
         assert started_payloads[0]["respect_night_window"] is True
-        assert started_payloads[0]["max_turns"] == 12
+        assert started_payloads[0]["max_turns"] == 24
         assert "gece sırasına alındı" in sent[-1]
 
         # Kullanıcı isterse /simdi yazarak bekleyen gece projesini hemen uyandırabilir
@@ -1389,3 +1389,150 @@ async def test_agent_test_canli_reports_busy_without_queueing() -> None:
         await bot.handle_message({"chat": {"id": 42}, "text": "/agent_test canlı"})
 
     assert "meşgul" in sent[-1]["text"]
+
+
+# ---------------------------------------------------------------------------
+# Yan menü (setMyCommands) ve yeni komutların tanınması
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_command_menu_is_registered_with_valid_bot_api_payload() -> None:
+    """Bot açılışta `/setMyCommands` çağırmalı; adlar bot API kurallarına uymalı."""
+    menu_posts: list[dict[str, Any]] = []
+
+    def telegram_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/setMyCommands"):
+            menu_posts.append(json.loads(request.content))
+        return ok_telegram(request)
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(telegram_handler)) as telegram,
+        httpx.AsyncClient(
+            base_url="https://wrapper.test",
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={})),
+        ) as wrapper,
+    ):
+        bot = TelegramBot(make_settings(), telegram, wrapper)
+        assert await bot.sync_command_menu() is True
+
+    assert len(menu_posts) == 1
+    commands = menu_posts[0]["commands"]
+    names = [item["command"] for item in commands]
+    assert names == list(dict.fromkeys(names)), "komut adları tekrarlanmamalı"
+    # Bot API yalnız a-z0-9_ kabul eder; Türkçe karakter veya eğik çizgi olmamalı.
+    for name in names:
+        assert name == name.lower()
+        assert all(ch.isalnum() or ch == "_" for ch in name) and name.isascii()
+    for item in commands:
+        assert 1 <= len(item["description"]) <= 256
+    # Menüde gerçekten kullanılan komutlar görünmeli.
+    for expected in ("sure", "baslangic", "tur", "projeler", "durum", "durdur"):
+        assert expected in names
+
+
+@pytest.mark.asyncio
+async def test_menu_sync_failure_does_not_break_bot() -> None:
+    """Telegram menü kaydını reddetse bile bot yardım yanıtı vermeye devam etmeli."""
+
+    def telegram_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/setMyCommands"):
+            return httpx.Response(400, json={"ok": False, "description": "bad"})
+        return ok_telegram(request)
+
+    sent: list[dict[str, Any]] = []
+
+    def wrapper_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"status": "ok"})
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(telegram_handler)) as telegram,
+        httpx.AsyncClient(
+            base_url="https://wrapper.test",
+            transport=httpx.MockTransport(wrapper_handler),
+        ) as wrapper,
+    ):
+        bot = TelegramBot(make_settings(), telegram, wrapper)
+        assert await bot.sync_command_menu() is False
+    assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_sure_and_baslangic_are_real_commands_not_chat_messages() -> None:
+    """/sure ve /baslangic sohbete gitmemeli; oturum ayarını değiştirmeli."""
+    sent: list[dict[str, Any]] = []
+    chat_calls: list[dict[str, Any]] = []
+
+    def telegram_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/sendMessage"):
+            sent.append(json.loads(request.content))
+        return ok_telegram(request)
+
+    def wrapper_handler(request: httpx.Request) -> httpx.Response:
+        chat_calls.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "id": "x",
+                "model": "max",
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+            },
+        )
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(telegram_handler)) as telegram,
+        httpx.AsyncClient(
+            base_url="https://wrapper.test",
+            transport=httpx.MockTransport(wrapper_handler),
+        ) as wrapper,
+    ):
+        bot = TelegramBot(make_settings(), telegram, wrapper)
+        await bot.handle_message({"chat": {"id": 42}, "text": "/sure 24"})
+        await bot.handle_message(
+            {"chat": {"id": 42}, "text": "/baslangic 2026-12-02 09:00"}
+        )
+
+        session = bot._session(42)
+        assert session.duration_hours == 24
+        assert session.scheduled_start_at.startswith("2026-12-02T09:00")
+
+    # Komutlar dil modeline sohbet mesajı olarak GİTMEMELİ.
+    assert chat_calls == []
+    joined = "\n".join(str(item.get("text", "")) for item in sent)
+    assert "24" in joined
+    assert "Planlandı" in joined or "planlandı" in joined
+
+
+@pytest.mark.asyncio
+async def test_duration_command_rejects_out_of_range_values() -> None:
+    sent: list[dict[str, Any]] = []
+
+    def telegram_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/sendMessage"):
+            sent.append(json.loads(request.content))
+        return ok_telegram(request)
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(telegram_handler)) as telegram,
+        httpx.AsyncClient(
+            base_url="https://wrapper.test",
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={})),
+        ) as wrapper,
+    ):
+        bot = TelegramBot(make_settings(), telegram, wrapper)
+        await bot.handle_message({"chat": {"id": 42}, "text": "/sure 200"})
+        session = bot._session(42)
+        assert session.duration_hours == 24  # varsayılan korunur
+        assert "1 ile 168" in sent[-1]["text"]
+
+
+def test_documented_commands_exist_in_bot_help_and_menu() -> None:
+    """Doküman ile gerçek kod sürüklenmesin: yeni komutlar hem menüde hem yardımda."""
+    from app.telegram.bot import _HELP, _KNOWN_BOT_COMMANDS, _MENU_COMMANDS
+
+    documented = ("sure", "baslangic", "tur", "gece", "projeler", "durum", "durdur")
+    menu_names = {name for name, _ in _MENU_COMMANDS}
+    for name in documented:
+        assert name in menu_names, f"/{name} yan menüde yok"
+        assert f"/{name}" in _HELP, f"/{name} /help metninde yok"
+        assert f"/{name}" in _KNOWN_BOT_COMMANDS, f"/{name} komut olarak tanınmıyor"

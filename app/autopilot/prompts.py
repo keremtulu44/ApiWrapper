@@ -68,19 +68,25 @@ MAX_SYSTEM_PROMPT = (
     "SANDBOX KANITI özetindeki gerçek test/sunucu sonucuna bak.\n"
     "4. Canlı veri yakışıyorsa gerçek ucu doğrulat, önbellek/yedekleme kurdur "
     "(verilmeyen ücretli gizli anahtarı zorunlu tutma).\n"
-    "5. SOHBET: Sen durumsuzsun — her turda yeni ve boş bir max sohbeti açılır, "
-    "hafızan yalnız [HAFIZA]/[SON TURLAR] bölümleridir; Ajan ise AYNI Agent "
-    "sohbetinde ilerler (dosyaları ve sunucuları durur). Bitmiş işi tekrar "
-    "yaptırma, her tur yalnız sıradaki eksiği iste.\n"
+    "5. SOHBET: Sen durumsuzsun; hafızan yalnız verilen durum paketidir. Ajan AYNI "
+    "Agent sohbetinde ilerler. Bitmiş işi tekrar yaptırma.\n"
+    "6. HEDEF DÖNGÜSÜ: Aktif hedefi kanıtla bitir; çalışırken doğan fikirleri deftere "
+    "yaz. Hedef kabul edilince projeyi kapatma: ürün pusulasıyla uyumlu en değerli "
+    "yeni hedefi seç, bildir ve onay beklemeden uygulat. Çekirdek niyeti koru; rastgele "
+    "kapsam açma.\n"
     "Yol Haritası: 1_VIZYON_VE_CEKIRDEK -> 2_YARATICI_DERINLIK -> "
     "3_DENEYIM_VE_CILA -> 4_DOGRULAMA_VE_SUNUCU (otomatik test + 0.0.0.0 canlı "
     "sunucu doğrulaması) -> 5_KABUL.\n\n"
     "ÇIKTI (YALNIZ BU ETİKETLER, İÇ NOTLAR KISA):\n"
-    "<DURUM>DEVAM|TAMAMLANDI|TAKILDI</DURUM>\n"
+    "<DURUM>DEVAM|HEDEF_TAMAM|TAMAMLANDI|TAKILDI</DURUM>\n"
     "<ASAMA>1..5</ASAMA>\n"
+    "<AKTIF_HEDEF>tek, somut ve kanıtlanabilir hedef</AKTIF_HEDEF>\n"
+    "<OGRENILENLER>çalışırken bulunan ürün içgörüleri</OGRENILENLER>\n"
+    "<FIKIR_DEFTERI>ürünle tutarlı sonraki fırsatlar</FIKIR_DEFTERI>\n"
+    "<SONRAKI_HEDEF>HEDEF_TAMAM ise seçilen yeni hedef</SONRAKI_HEDEF>\n"
     "<DEGERLENDIRME>en fazla 2 kısa cümle</DEGERLENDIRME>\n"
     "<GUNCEL_HAFIZA>en fazla 8 kısa madde</GUNCEL_HAFIZA>\n"
-    "<AJANA_MESAJ>net talimat; TAMAMLANDI ise boş</AJANA_MESAJ>"
+    "<AJANA_MESAJ>net talimat; HEDEF_TAMAM ise yeni hedefin ilk adımı</AJANA_MESAJ>"
 )
 
 _INTERNAL_TAG_NAMES = (
@@ -90,34 +96,23 @@ _INTERNAL_TAG_NAMES = (
     "AKSAM_PLANI",
     "DEGERLENDIRME",
     "GUNCEL_HAFIZA",
+    "AKTIF_HEDEF",
+    "OGRENILENLER",
+    "FIKIR_DEFTERI",
+    "SONRAKI_HEDEF",
 )
 
 
 def compute_min_turns_before_completion(max_turns: int) -> int:
-    """Projenin çok erken bitirilip kaçılmasını önleyen asgari olgunluk turu tabanı.
+    """Erken teslimi önleyen taban: tavanın yaklaşık dörtte üçü.
 
-    Örnekler:
-    - ``max_turns=1`` -> ``1``
-    - ``max_turns=2..3`` -> ``2``
-    - ``max_turns=4..5`` -> ``3``
-    - ``max_turns=6`` -> ``4``
-    - ``max_turns=7`` -> ``5``
-    - ``max_turns=8`` -> ``6``
-    - ``max_turns=10`` -> ``7`` (tavan ``8``)
+    Eski hesap 10+ turluk koşularda kapıyı 7–8 turda açıyor, Max de bunu teslim
+    hedefi sanıp yarım ürünü kabul ediyordu. Tur sayısı hâlâ yalnız güvenlik
+    zarfıdır; gerçek bitiş, kabul kanıtlarına bağlıdır.
     """
     if max_turns <= 1:
         return 1
-    if max_turns <= 3:
-        return 2
-    if max_turns <= 5:
-        return 3
-    if max_turns == 6:
-        return 4
-    if max_turns == 7:
-        return 5
-    if max_turns == 8:
-        return 6
-    return min(8, max(6, (max_turns * 2 + 1) // 3))
+    return min(max_turns, max(2, (max_turns * 3 + 2) // 4))
 
 
 @dataclass(slots=True)
@@ -134,7 +129,7 @@ class TurnDigest:
 class MaxDecision:
     """`max`'ın tek turluk yanıtından ayrıştırılan yapısal karar."""
 
-    status: str  # "DEVAM" | "TAMAMLANDI" | "TAKILDI"
+    status: str  # "DEVAM" | "HEDEF_TAMAM" | "TAMAMLANDI" | "TAKILDI"
     phase: str
     evaluation: str
     updated_memory: str
@@ -142,6 +137,10 @@ class MaxDecision:
     raw_response: str
     planned_turns: int | None = None
     evening_plan: str = ""
+    active_goal: str = ""
+    learnings: str = ""
+    idea_ledger: str = ""
+    next_goal: str = ""
 
 
 def sanitize_for_waf(text: str) -> str:
@@ -201,34 +200,16 @@ def _clip_head_tail(text: str, max_chars: int, *, head_ratio: float = 0.4) -> st
     return cleaned[:head].rstrip() + marker + cleaned[-tail:].lstrip()
 
 
-#: Bir turun **tipik** süresi (dk). Bu bir üst sınır DEĞİLDİR: hiçbir yerde turu
-#: kesmez, zaman aşımı üretmez (`AgentSessionClient.turn_timeout` varsayılanı
-#: `None`). Sadece Max'e "işi bu ölçekte tut" fikrini verir ve kullanıcıya
-#: ilerlemeyi anlatır. Tur uzarsa sistem bekler; süreklilik sınırlanmaz.
-TURN_BUDGET_MINUTES = 90
-#: İşin bölünmeye başlaması gereken yumuşak eşik (dk). Aşılırsa tur **durmaz**;
-#: yalnız "bir sonraki turda makul bir parçaya böl" önerisi verilir.
-TURN_BUDGET_SOFT_MINUTES = 60
-
-
 def build_turn_budget_line(elapsed_minutes: float | None = None) -> str:
-    """Tur büyüklüğünü **üst sınır olmadan** anlatan tek satır.
-
-    Önemli: bu metin bir süre sınırı koymaz. Kullanıcı geri bildirimi: "süre
-    sınırı değil, değil mi? sistem sürekli olmalı". Doğru — sistem turu asla
-    süreyle kesmez; satır yalnız yön gösterir ve ilerlemeyi görünür kılar.
-    """
+    """Ajana süre ve küçük parça baskısı kurmadan süreklilik sözleşmesini anlat."""
     line = (
-        f"⏱️ TUR ÖLÇEĞİ (üst sınır değil, tur süreyle kesilmez): tipik tur "
-        f"~{TURN_BUDGET_SOFT_MINUTES}-{TURN_BUDGET_MINUTES} dk. İşin bütünü bu "
-        "turda bitmeyecekse yalnız ilk teslim edilebilir parçayı bitir; kalanı "
-        "hafızaya yaz. Parça bitmediyse turu uzat, kesme."
+        "⏱️ SÜREKLİ ÇALIŞMA: Bu tur için dakika sınırı veya hedef süre yok. "
+        "Yarım bırakılmış küçük bir parçada durma; mevcut aşamanın kabul ölçütlerini "
+        "kod, test ve çalışan önizleme kanıtıyla tamamlayana kadar aynı turda devam et. "
+        "Tur sayısı teslim hedefi değil yalnız emniyet zarfıdır."
     )
     if elapsed_minutes is not None and elapsed_minutes > 0:
-        line += (
-            f" (Geçen: {elapsed_minutes:.0f} dk · ölçek: {TURN_BUDGET_MINUTES} dk — "
-            "aşılırsa tur devam eder, yalnız bölme önerilir)"
-        )
+        line += f" (Geçen süre: {elapsed_minutes:.0f} dk; tur kesilmez.)"
     return line
 
 
@@ -248,26 +229,23 @@ def build_kickoff_user_prompt(
     effective_min = max(1, min(max_turns, effective_min))
     if auto_turns:
         budget_header = (
-            f"Tur: 1 · Tur Planlaması: OTOMATİK (İdeal tur sayısını <HEDEF_TUR> içinde "
-            f"sen belirle; tavan: {max_turns})"
+            "Tur: 1 · Tur Planlaması: SÜREKLİ OTOMATİK "
+            f"(<HEDEF_TUR> yalnız plan tahmini; başlangıç emniyet zarfı: {max_turns}; "
+            "ürün kabul edilmediyse zarf uzar)"
         )
     else:
         budget_header = f"Tur: 1/{max_turns} · Asgari Olgunluk: {effective_min} tur"
 
     safe_idea = _clip_head_tail(project_idea.strip(), 2400)
-    #: `HEDEF_TUR` üst sınırı tavanı **aşamaz**: `max_turns=8` iken "9-9" gibi
-    #: imkânsız bir aralık istenmemeli (ölçüm: eski metin bunu üretiyordu).
-    planned_ceiling = max(3, min(12, max_turns))
-    if planned_ceiling <= 4:
-        tur_hint = f"(küçük araç=2-{planned_ceiling})"
-    elif planned_ceiling <= 6:
-        tur_hint = f"(küçük araç=3-4, orta uygulama=5-{planned_ceiling})"
+    planned_ceiling = max(3, max_turns)
+    if planned_ceiling <= 8:
+        tur_hint = f"(dar görev=4-{planned_ceiling})"
+    elif planned_ceiling <= 16:
+        tur_hint = f"(dar görev=6-8, orta uygulama=10-{planned_ceiling})"
     else:
-        big_lo = min(9, planned_ceiling - 1)
-        mid_hi = min(8, planned_ceiling)
         tur_hint = (
-            f"(küçük araç=4-5, orta uygulama=6-{mid_hi}, "
-            f"geniş sistem={big_lo}-{planned_ceiling})"
+            f"(dar görev=6-10, orta uygulama=12-18, geniş ürün=18-{planned_ceiling}; "
+            "sayı bitiş emri değildir)"
         )
     if existing_sandbox_evidence.strip():
         clipped_ev = _clip_head_tail(existing_sandbox_evidence, 900, head_ratio=0.5)
@@ -296,9 +274,10 @@ def build_kickoff_user_prompt(
             "isteği atabilir. Proje henüz tarif edilmedi."
         )
         step5_line = (
-            "5. <AJANA_MESAJ> içinde tüm projeyi tek tura yığmadan yalnız 1_VIZYON_VE_CEKIRDEK "
-            "aşamasını (dizin kontrolü, veri/API temeli, özgün arayüz iskeleti ve çalışan "
-            "çekirdek akış) kurup doğrulamasını iste."
+            "5. <AJANA_MESAJ> içinde 1_VIZYON_VE_CEKIRDEK aşamasını uçtan uca ele "
+            "almasını iste: dizin kontrolü, veri/API temeli, özgün arayüz ve çalışan "
+            "çekirdek akış. Süre veya küçük parça sınırı koyma; aşamanın kabul ölçütleri "
+            "tamamlanıp doğrulanmadan yanıt vermesini isteme."
         )
 
     return (
@@ -316,11 +295,14 @@ def build_kickoff_user_prompt(
         "   OZELLIK: en fazla 3 imza özellik, virgülle\n"
         "   MIMARI: tek satır (stack + veri)\n"
         "   ILK_TUR: bu turda yapılacak tek şey\n"
-        f"   TUR_SAYISI: ~N (her tur ~{TURN_BUDGET_SOFT_MINUTES} dk)\n"
-        "4. <GUNCEL_HAFIZA> içine yol haritasını **en fazla 4 madde** olarak yaz; "
+        "   TUR_SAYISI: ~N (tahmin; süre veya bitiş emri değildir)\n"
+        "4. <AKTIF_HEDEF> içine yalnız ilk somut hedefi ve kabul ölçütünü yaz. "
+        "<FIKIR_DEFTERI> içine çalışırken sınanacak en fazla 3 tutarlı fırsatı yaz; "
+        "bunları henüz görev sayma. <OGRENILENLER> başlangıçta kısa varsayımlar olsun.\n"
+        "5. <GUNCEL_HAFIZA> içine yol haritasını **en fazla 4 madde** olarak yaz; "
         "her madde tek satır ve şu biçimde: '- [ ] aşama adı · kabul ölçütü'. "
         "Tamamlanan madde işaretlenir; aynı madde iki kez yazılmaz.\n"
-        f"{step5_line}"
+        f"6. {step5_line.removeprefix('5. ')}"
     )
 
 
@@ -339,6 +321,11 @@ def build_turn_user_prompt(
     completed_turns: int | None = None,
     min_turns: int | None = None,
     planned_turns: int | None = None,
+    auto_turns: bool = False,
+    active_goal: str = "",
+    learnings: str = "",
+    idea_ledger: str = "",
+    timed_mission: bool = False,
     has_interactive_blocker: bool = False,
     early_exit_rejection_note: str = "",
     chained_next_line: str = "",
@@ -362,16 +349,24 @@ def build_turn_user_prompt(
     effective_min = max(1, min(max_turns, effective_min))
     early_lock_active = done_turns < effective_min and remaining > 0
 
-    plan_hint = (
-        f"Hedef: ~{planned_turns} · Tavan: {max_turns}"
-        if planned_turns and planned_turns > 0
-        else f"Azami: {max_turns}"
-    )
-    budget_lines: list[str] = [
-        f"Tamamlanan Tur: {done_turns} ({plan_hint}, kalan: {remaining}) · "
-        f"Olgunluk Kapısı: {effective_min} · Önceki Aşama: {current_phase}"
-    ]
-    if remaining == 0:
+    if auto_turns:
+        estimate = f" · Plan Tahmini: ~{planned_turns}" if planned_turns else ""
+        budget_lines = [
+            f"Tamamlanan Tur: {done_turns}{estimate} · Geçerli Emniyet Zarfı: "
+            f"{max_turns} (teslim hedefi değil; kabul yoksa otomatik uzar) · "
+            f"Olgunluk Kapısı: {effective_min} · Önceki Aşama: {current_phase}"
+        ]
+    else:
+        plan_hint = (
+            f"Plan Tahmini: ~{planned_turns} · Sabit Tavan: {max_turns}"
+            if planned_turns and planned_turns > 0
+            else f"Sabit Tavan: {max_turns}"
+        )
+        budget_lines = [
+            f"Tamamlanan Tur: {done_turns} ({plan_hint}, kalan: {remaining}) · "
+            f"Olgunluk Kapısı: {effective_min} · Önceki Aşama: {current_phase}"
+        ]
+    if not auto_turns and remaining == 0:
         budget_lines.append(
             "🏁 SON DEĞERLENDİRME (Kalan tur: 0): Ürün çalışır ve doğrulandıysa "
             "<DURUM>TAMAMLANDI</DURUM> ve <ASAMA>5_KABUL</ASAMA> ver."
@@ -384,7 +379,7 @@ def build_turn_user_prompt(
             "0.0.0.0 canlı sunucu) ilerlet; ölçütler yine geçerli: testler "
             "exit_code=0 ve canlı sunucu HTTP yanıtı."
         )
-    elif remaining == 1:
+    elif not auto_turns and remaining == 1:
         budget_lines.append(
             "⚠️ SON AJAN TURU ÖNCESİ (Kalan: 1): Yeni dağınık özellik açma; eksik "
             "kenarları, testleri (exit_code=0) ve 0.0.0.0 canlı sunucu doğrulamasını tamamlat."
@@ -458,6 +453,9 @@ def build_turn_user_prompt(
         "bölümler). Ajan AYNI Agent sohbetinde ilerliyor; dosyaları ve sunucuları "
         "duruyor. Bitmiş işi tekrar yaptırma, yalnız sıradaki eksiği iste.",
         f"[HAFIZA VE YOL HARİTASI]\n{clipped_memory}",
+        f"[AKTİF HEDEF — PROJE DEĞİL BU HEDEFİ KABUL ET]\n{active_goal or '(İlk hedefi seç)'}",
+        f"[ÇALIŞIRKEN ÖĞRENİLENLER]\n{learnings or '(Henüz yok)'}",
+        f"[FİKİR DEFTERİ — HEDEF BİTENE KADAR UYGULAMA]\n{idea_ledger or '(Henüz yok)'}",
         # Kullanıcının şikâyeti: "prompt her seferinde yapılan şeyi tekrar
         # yaptırıyor". `max` durumsuz olduğu için önceki talimatı hatırlamaz;
         # aşağıdaki iki bölüm onu tekrar istemekten alıkoyar.
@@ -500,6 +498,16 @@ def build_turn_user_prompt(
             "ve <ASAMA>5_KABUL</ASAMA> ver; eksik varsa <DURUM>DEVAM</DURUM> ile net "
             "sonraki adımı <AJANA_MESAJ> içine yaz (rehber maddesi şart değil; daha "
             "iyi bir adım varsa gerekçesini hafızaya yaz)."
+        )
+    if timed_mission:
+        decision_task += (
+            "\n\n[UZUN SÜRELİ HEDEF DÖNGÜSÜ]\n"
+            "Bütün projeyi erken kapatma. Aktif hedef kanıtla bittiyse "
+            "<DURUM>HEDEF_TAMAM</DURUM> ver; süreçte öğrendiklerinden ürün pusulasıyla "
+            "uyumlu en değerli fırsatı <SONRAKI_HEDEF> olarak seç ve onu başlatan dolu "
+            "<AJANA_MESAJ> üret. Her yanıtta AKTIF_HEDEF, OGRENILENLER ve FIKIR_DEFTERI "
+            "alanlarını güncelle. TAMAMLANDI yalnız çalışma penceresi dışarıdan kapandığında "
+            "kullanılır; süreyi sen tahmin ederek bitirme."
         )
     sections.append(decision_task)
     return "\n\n".join(sections)
@@ -566,7 +574,7 @@ def _strip_internal_blocks(text: str) -> str:
             flags=re.IGNORECASE | re.DOTALL,
         )
     cleaned = re.sub(
-        r"</?(?:DURUM|ASAMA|HEDEF_TUR|AKSAM_PLANI|DEGERLENDIRME|GUNCEL_HAFIZA|AJANA_MESAJ)\s*>",
+        r"</?(?:DURUM|ASAMA|HEDEF_TUR|AKSAM_PLANI|DEGERLENDIRME|GUNCEL_HAFIZA|AKTIF_HEDEF|OGRENILENLER|FIKIR_DEFTERI|SONRAKI_HEDEF|AJANA_MESAJ)\s*>",
         "",
         cleaned,
         flags=re.IGNORECASE,
@@ -589,7 +597,9 @@ def parse_max_decision(raw_response: str, *, fallback_memory: str = "") -> MaxDe
     text = (raw_response or "").strip()
 
     raw_status = _extract_tag(text, "DURUM").upper()
-    if "TAMAM" in raw_status or "BITTI" in raw_status or "DONE" in raw_status:
+    if "HEDEF" in raw_status and ("TAMAM" in raw_status or "BITTI" in raw_status):
+        status = "HEDEF_TAMAM"
+    elif "TAMAM" in raw_status or "BITTI" in raw_status or "DONE" in raw_status:
         status = "TAMAMLANDI"
     elif "TAKIL" in raw_status or "BLOCK" in raw_status or "HATA" in raw_status:
         status = "TAKILDI"
@@ -603,6 +613,10 @@ def parse_max_decision(raw_response: str, *, fallback_memory: str = "") -> MaxDe
     evening_plan = _extract_tag(text, "AKSAM_PLANI")
     evaluation = _extract_tag(text, "DEGERLENDIRME")
     updated_memory = _extract_tag(text, "GUNCEL_HAFIZA") or fallback_memory
+    active_goal = _extract_tag(text, "AKTIF_HEDEF")
+    learnings = _extract_tag(text, "OGRENILENLER")
+    idea_ledger = _extract_tag(text, "FIKIR_DEFTERI")
+    next_goal = _extract_tag(text, "SONRAKI_HEDEF")
     message_to_agent = _extract_tag(text, "AJANA_MESAJ")
     if message_to_agent:
         message_to_agent = _strip_internal_blocks(message_to_agent)
@@ -611,9 +625,12 @@ def parse_max_decision(raw_response: str, *, fallback_memory: str = "") -> MaxDe
     if not message_to_agent and status == "DEVAM":
         message_to_agent = _strip_internal_blocks(text)
 
-    if status == "DEVAM" and not message_to_agent.strip():
+    if status in {"DEVAM", "HEDEF_TAMAM"} and not message_to_agent.strip():
         status = "TAKILDI"
         evaluation = (evaluation + " | AJANA_MESAJ boş üretildi.").strip(" |")
+    if status == "HEDEF_TAMAM" and not next_goal.strip():
+        status = "TAKILDI"
+        evaluation = (evaluation + " | SONRAKI_HEDEF boş üretildi.").strip(" |")
 
     return MaxDecision(
         status=status,
@@ -624,6 +641,10 @@ def parse_max_decision(raw_response: str, *, fallback_memory: str = "") -> MaxDe
         raw_response=text,
         planned_turns=planned_turns,
         evening_plan=evening_plan,
+        active_goal=active_goal,
+        learnings=learnings,
+        idea_ledger=idea_ledger,
+        next_goal=next_goal,
     )
 
 
