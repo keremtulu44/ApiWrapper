@@ -14,6 +14,7 @@ from app.core.errors import InvalidRequestError
 from app.core.logging import get_logger
 from app.core.security import api_key_dependency
 from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse, ChatMessage
+from app.services.alerting import source_is_quiet
 from app.services.completion_service import Admission, CompletionService
 from app.services.lanes import ACCOUNT_HEADER
 from app.services.request_queue import SOURCE_HEADER, max_queue_wait, source_label
@@ -58,6 +59,15 @@ def _report_reroutes(
     if alerter is None or tasks is None:
         return
     request_id = getattr(request.state, "request_id", None) or "-"
+    if source_is_quiet(request.headers.get(SOURCE_HEADER)):
+        # Otopilotun kendi çağrısı: aynı hesap arızasını koşunun kendi özeti
+        # bildirir; burada ikinci bir Telegram mesajı üretmeyiz.
+        logger.info(
+            "chat_alert_suppressed",
+            request_id=request_id,
+            reroutes=len(admission.reroutes),
+        )
+        return
     for report in service.reroute_reports(
         admission, request_id=request_id, answered=answered, source="chat"
     ):

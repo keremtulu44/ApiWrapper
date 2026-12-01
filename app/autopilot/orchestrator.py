@@ -28,7 +28,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from app.autopilot.agent_client import AgentSessionClient, DeltaCallback
 from app.autopilot.events_parser import AgentMessage, format_sandbox_evidence
@@ -54,6 +54,7 @@ from app.upstream.exceptions import (
     UpstreamException,
     UpstreamNetworkError,
     UpstreamProtocolError,
+    UpstreamQuotaExceeded,
     UpstreamTimeout,
 )
 from app.utils.ids import random_suffix
@@ -209,6 +210,11 @@ MAX_STUCK_RECOVERIES = 1
 #: Bir turda oluşan geçici hatada (ağ/olay akışı) koşuyu öldürmeden önce
 #: yapılacak yeniden deneme sayısı.
 MAX_TRANSIENT_TURN_RETRIES = 2
+#: Upstream kotası (429) dolduğunda tur **ölmeden** beklenecek süreler. Dış
+#: trafik (başka bir istemci/otopilot olmayan çağrı) hesabı doldurduğunda koşu
+#: kalıcı olarak durmak yerine pencerenin açılmasını bekler; `/durdur` her an
+#: keser. Sıra bitince (üç bekleme) koşu `stopped` olur ve `/devam` ile sürer.
+MAX_QUOTA_WAIT_SCHEDULE: tuple[float, ...] = (300.0, 900.0, 1800.0)
 #: En düşük başlangıçtan acil frene kadar verilebilecek toplam ek tur sayısı
 #: (varsayılan 24 saatlik bütçe için; gerçek sınır `effective_turn_ceiling`).
 MAX_TURN_EXTENSIONS = MAX_AUTOPILOT_TURNS - 1
@@ -233,6 +239,22 @@ TURN_HEARTBEAT_MAX_GAP_SECONDS = 3600.0
 #: Tur başına en çok sessizlik notu (20/40/60. dk). Son notta "bundan sonra
 #: sessizce bekliyorum" denir; tur yine de kesilmez, `/durum` her an bakılabilir.
 SILENT_NOTICE_MAX_PER_TURN = 3
+
+#: Telegram'a "ilerleme güncellemesi" (tur başlangıcı, kalp atışı) yazma aralığı.
+#: Tur ~5 dk sürdüğünde her tur için ayrı mesaj = saatte 12 mesaj demekti; bu
+#: sınır güncellemeleri yarım saatte bire indirir. Kritik mesajlar (plan, kabul,
+#: duraklatma, hata, teslim raporu) bu sınırı **beklemez**.
+TELEGRAM_UPDATE_GAP_SECONDS = 1800.0
+#: Faz/hedef değişimi gibi ara dönüm noktalarının en sık yazılma aralığı.
+TELEGRAM_MILESTONE_GAP_SECONDS = 600.0
+#: Sert tavan: kritik olmayan mesajların saatte en fazla kaç kez yazılacağı.
+#: Tek tek frenler yetmezse (ör. çok kısa turlar) bu tavan devreye girer.
+TELEGRAM_MAX_NONCRITICAL_PER_HOUR = 24
+#: Max karar motoru üst üste cevap veremezse koşu `failed` olmaz: bu süre
+#: boyunca soğuma takvimi döngüye alınır. Süre dolunca koşu **duraklatılır**
+#: (`stopped`) ve `/devam` ile aynı yerden sürdürülür. Gerekçe: dış servis
+#: kesintisi koşunun işini (Agent sohbeti, tur geçmişi, hafıza) yok etmemeli.
+MAX_BRIDGE_PATIENCE_SECONDS = 10800.0
 
 
 @dataclass(slots=True)
@@ -264,6 +286,16 @@ class AutopilotConfig:
     enable_handoff_report: bool = True
     max_stuck_recoveries: int = MAX_STUCK_RECOVERIES
     max_transient_turn_retries: int = MAX_TRANSIENT_TURN_RETRIES
+    #: Kota (429) dolduğunda turu öldürmeden beklenecek süreler (sn).
+    quota_wait_schedule: tuple[float, ...] = MAX_QUOTA_WAIT_SCHEDULE
+    #: Telegram gürültü freni: ilerleme güncellemeleri arasındaki en kısa süre
+    #: (sn). 0 = eski davranış (tur başında ve her kalp atışında mesaj).
+    telegram_update_gap_seconds: float = TELEGRAM_UPDATE_GAP_SECONDS
+    #: Ara dönüm noktaları için en kısa aralık (sn).
+    telegram_milestone_gap_seconds: float = TELEGRAM_MILESTONE_GAP_SECONDS
+    #: Max karar motoru cevapsızken sabredilecek toplam süre (sn); sonunda koşu
+    #: `failed` değil `stopped` olur (`/devam` ile sürer).
+    max_bridge_patience_seconds: float = MAX_BRIDGE_PATIENCE_SECONDS
     #: Kaç kez tur uzatıldığı (kalıcı durumda saklanır; yeniden başlatmada korunur).
     turn_extensions: int = 0
     #: True ise aynı-hesap koruması engellemez, yalnız uyarır
@@ -549,6 +581,17 @@ class AutopilotOrchestrator:
         self._morning_dispatcher = morning_dispatcher
         self._stop_requested = False
         self._wake_event = asyncio.Event()
+        #: Telegram gürültü freni: son gönderim anı ve o andan beri bastırılan
+        #: ilerleme güncellemesi sayısı (bkz. `_notify_telegram`).
+        self._last_telegram_at = 0.0
+        self._last_update_at = 0.0
+        self._last_milestone_at = 0.0
+        self._telegram_suppressed = 0
+        #: Son bir saatte gönderilen kritik olmayan mesajların zaman damgaları
+        #: (saatlik sert tavan için).
+        self._telegram_recent: list[float] = []
+        #: Max cevapsızlığının başladığı an; sabır bütçesi buradan ölçülür.
+        self._max_outage_started_at = 0.0
 
         if resume_state is not None:
             self.state = resume_state
@@ -704,7 +747,9 @@ class AutopilotOrchestrator:
         self.state.active_goal = next_goal
         self._persist_state()
         await self._notify_telegram(
-            "\n".join(
+            # Hedef kabulü seyrek ve anlamlı bir dönüm noktası: frenlenmez.
+            kind="critical",
+            text="\n".join(
                 [
                     f"✅ Hedef {self.state.goal_cycle - 1} kabul edildi",
                     f"Tamamlanan: {_summarize_one_line(old_goal, 180)}",
@@ -733,7 +778,8 @@ class AutopilotOrchestrator:
             for item in self.state.goal_history[-8:]
         ]
         await self._notify_telegram(
-            "\n".join(
+            kind="critical",
+            text="\n".join(
                 [
                     "⏰ Çalışma penceresi doldu — kısmi ama kanıtlı teslim",
                     *self._project_header_lines(),
@@ -776,7 +822,8 @@ class AutopilotOrchestrator:
             "— Max'a istek gönderilmiyor."
         )
         await self._notify_telegram(
-            "\n".join(
+            kind="milestone",
+            text="\n".join(
                 [
                     f"🌙 ApiWrapper Autopilot gece sırasına alındı ({win_label})",
                     *self._project_header_lines(),
@@ -850,10 +897,98 @@ class AutopilotOrchestrator:
         if self.on_progress is not None:
             self.on_progress(self.state, note)
 
-    async def _notify_telegram(self, text: str) -> None:
-        if self.alerter is not None and self.alerter.enabled:
-            for chunk in split_notification_chunks(text):
-                await self.alerter.send(chunk, label="autopilot")
+    async def _notify_telegram(
+        self,
+        text: str,
+        *,
+        kind: Literal[
+            "critical", "milestone", "update", "silence", "heartbeat"
+        ] = "update",
+    ) -> bool:
+        """Telegram'a mesaj yazar; **gürültü freni** burada uygulanır.
+
+        Kullanıcı şikâyeti: "Telegram'a gereksiz mesaj geliyor". Tur ~5 dk
+        sürerken tur başına bir "başladı" mesajı + 10 dk'da bir kalp atışı,
+        saatte onlarca satır üretiyordu. Bu yüzden mesajlar beş sınıfa ayrıldı:
+
+        ``critical``
+            Plan, kabul, duraklatma, hata, teslim raporu. **Her zaman** gider.
+        ``milestone``
+            Faz/hedef değişimi gibi ara dönüm noktaları; en sık
+            `telegram_milestone_gap_seconds` (vars. 10 dk) aralıkla.
+        ``update``
+            Tur başlangıcı; en sık `telegram_update_gap_seconds` (vars. 30 dk)
+            aralıkla. Bastırılanlar sayılır ve bir sonraki mesajda
+            "(+N güncelleme atlandı)" olarak tek satırda özetlenir.
+        ``heartbeat``
+            Tur sürerken "ne yapılıyor" satırı. Kendi freni var: ilerleme
+            imzası (tur, biten sayısı, etkinlik) değişmedikçe tekrar yazmaz.
+        ``silence``
+            Sessizlik nöbetçisi. Kendi tavanı var (turda en çok 3); bu yüzden
+            ayrıca frenlenmez.
+
+        Ayrıca kritik olmayan her mesaj için **saatlik sert tavan** vardır
+        (`TELEGRAM_MAX_NONCRITICAL_PER_HOUR`): çok kısa turlarda bile Telegram
+        saatte en fazla o kadar satır alır.
+
+        Dönüş: mesaj gerçekten gönderildiyse ``True``. Fren yüzünden atlandıysa
+        ``False`` (çağıran taraf davranışını değiştirmez).
+        """
+        if self.alerter is None or not self.alerter.enabled:
+            return False
+        now = time.monotonic()
+        # Fren tür başına ölçülür: kritik bir mesaj (plan, kabul) araya girdiğinde
+        # ilk tur başlangıcı satırını yutmaz.
+        if kind == "update":
+            gap = max(0.0, float(self.config.telegram_update_gap_seconds))
+            last = self._last_update_at
+        elif kind == "milestone":
+            gap = max(0.0, float(self.config.telegram_milestone_gap_seconds))
+            last = self._last_milestone_at
+        else:
+            # `heartbeat`/`silence` kendi iç frenlerini taşır (ilerleme imzası,
+            # turda en çok 3 not); burada ikinci kez frenlenmez.
+            gap, last = 0.0, 0.0
+        if kind not in {"critical", "silence"}:
+            # Sert tavan: kısa turlarda art arda gelen satırlar saatte en fazla
+            # `TELEGRAM_MAX_NONCRITICAL_PER_HOUR` kez Telegram'a yazılır.
+            cutoff = now - 3600.0
+            self._telegram_recent = [t for t in self._telegram_recent if t > cutoff]
+            if len(self._telegram_recent) >= TELEGRAM_MAX_NONCRITICAL_PER_HOUR:
+                self._telegram_suppressed += 1
+                logger.info(
+                    "autopilot_telegram_hourly_cap",
+                    run_id=self.state.run_id,
+                    kind=kind,
+                    cap=TELEGRAM_MAX_NONCRITICAL_PER_HOUR,
+                )
+                return False
+        if gap > 0 and last > 0.0:
+            elapsed = now - last
+            if elapsed < gap:
+                self._telegram_suppressed += 1
+                logger.info(
+                    "autopilot_telegram_throttled",
+                    run_id=self.state.run_id,
+                    kind=kind,
+                    elapsed_seconds=round(elapsed, 1),
+                    gap_seconds=gap,
+                    suppressed=self._telegram_suppressed,
+                )
+                return False
+        if kind == "update":
+            self._last_update_at = now
+        elif kind == "milestone":
+            self._last_milestone_at = now
+        if kind not in {"critical", "silence"}:
+            self._telegram_recent.append(now)
+        self._last_telegram_at = now
+        suppressed, self._telegram_suppressed = self._telegram_suppressed, 0
+        if suppressed:
+            text = f"{text}\n⤷ (bu arada {suppressed} ilerleme güncellemesi atlandı)"
+        for chunk in split_notification_chunks(text):
+            await self.alerter.send(chunk, label="autopilot")
+        return True
 
     async def _collect_and_dispatch_morning_report(self, *, headline: str) -> None:
         """Geliştirme bitince Agent'tan teslim raporunu alır ve (geceyse 07:00'de) iletir."""
@@ -921,7 +1056,7 @@ class AutopilotOrchestrator:
             )
             self._morning_dispatcher(self.state.run_id, report_text, delay)
         else:
-            await self._notify_telegram(report_text)
+            await self._notify_telegram(report_text, kind="critical")
 
     async def _sleep_interruptible(self, total_seconds: float) -> bool:
         """`/durdur` geldiğinde kesilebilen bekleme (`True`=bitti, `False`=durduruldu)."""
@@ -1047,7 +1182,7 @@ class AutopilotOrchestrator:
                     "`/durum` ile her an bakabilirsin."
                 )
             self._emit_progress(line)
-            await self._notify_telegram(text)
+            await self._notify_telegram(text, kind="silence")
             return True
         if (
             TURN_HEARTBEAT_SECONDS > 0
@@ -1063,7 +1198,7 @@ class AutopilotOrchestrator:
                 self._last_heartbeat = now
                 self._last_heartbeat_signature = signature
                 self._emit_progress(line)
-                await self._notify_telegram(line)
+                await self._notify_telegram(line, kind="heartbeat")
                 return True
             # Aynı ilerleme: atla. `_last_heartbeat` korunur; böylece zorunlu
             # aralık (`TURN_HEARTBEAT_MAX_GAP_SECONDS`) dolunca yine yayınlanır.
@@ -1080,12 +1215,26 @@ class AutopilotOrchestrator:
         """Ajan turunu geçici hatada yeniden dener; olmazsa koşuyu duraklatır.
 
         Dönen `None`, koşunun `stopped` durumuna alındığını bildirir (yeniden
-        başlatılabilir; tur geçmişi ve hafıza korunur). Kota/kimlik hatalarında
-        hiç denenmez, doğrudan duraklatılır.
+        başlatılabilir; tur geçmişi ve hafıza korunur).
+
+        İki ayrı bekleme politikası vardır:
+
+        * **Ağ/akış hatası** (`UpstreamTimeout`/`Network`/`Protocol`): kısa
+          artan aralıklarla `max_transient_turn_retries` kez yeniden denenir.
+        * **Kota (429)**: dış trafik hesabı doldurmuş olabilir; koşuyu hemen
+          öldürmek "ajan modu gereksiz yere durduruldu" demekti. Kota penceresi
+          (`quota_wait_schedule`, vars. 5/15/30 dk) beklenir ve tur yeniden
+          denenir. Bekleme `/durdur` ile kesilebilir.
+
+        Kimlik reddi ve captcha beklemez: yeniden denemek kilidi uzatır, koşu
+        `stopped` olur ve `/devam` ile sürer.
         """
         attempts = max(0, self.config.max_transient_turn_retries)
+        quota_schedule = tuple(self.config.quota_wait_schedule)
+        quota_attempt = 0
+        attempt = 0
         last_exc: BaseException | None = None
-        for attempt in range(attempts + 1):
+        while True:
             def _delta(delta: Any) -> None:
                 self._note_agent_activity(delta)
                 if self.on_agent_delta is not None:
@@ -1113,13 +1262,28 @@ class AutopilotOrchestrator:
                 )
             except UpstreamException as exc:
                 last_exc = exc
+                if isinstance(exc, UpstreamQuotaExceeded) and quota_attempt < len(
+                    quota_schedule
+                ):
+                    wait_sec = max(0.0, float(quota_schedule[quota_attempt]))
+                    quota_attempt += 1
+                    self._emit_progress(
+                        "⏳ Upstream kotası doldu (dış trafik hesabı doldurmuş "
+                        f"olabilir); koşu durdurulmuyor, {wait_sec / 60:.0f} dk "
+                        f"beklenip aynı tur yeniden denenecek "
+                        f"({quota_attempt}/{len(quota_schedule)})."
+                    )
+                    if not await self._sleep_interruptible(wait_sec):
+                        return None
+                    continue
                 if not self._is_transient_turn_error(exc) or attempt >= attempts:
                     break
-                backoff = 30.0 * (2**attempt)
+                attempt += 1
+                backoff = 30.0 * (2 ** (attempt - 1))
                 self._emit_progress(
                     f"⏳ Geçici Agent hatası ({type(exc).__name__}); "
                     f"{backoff:.0f} sn sonra yeniden denenecek "
-                    f"({attempt + 1}/{attempts})."
+                    f"({attempt}/{attempts})."
                 )
                 if not await self._sleep_interruptible(backoff):
                     return None
@@ -1139,7 +1303,8 @@ class AutopilotOrchestrator:
             "kaldığı yerden sürer."
         )
         await self._notify_telegram(
-            "\n".join(
+            kind="critical",
+            text="\n".join(
                 [
                     "⏸️ Otopilot duraklatıldı (geçici olmayan Agent hatası)",
                     *self._project_header_lines(),
@@ -1241,13 +1406,23 @@ class AutopilotOrchestrator:
 
     async def _complete_max_safe(self, *, system_prompt: str, user_prompt: str) -> str:
         """`max` hız sınırı (`429` / `/v1/ask problem` / geçici yoğunluk) verdiğinde
-        güm güm istek atıp hesabı zorlamak yerine 5+ dk kademeli dinlenip devam eder.
+        güm güm istek atıp hesabı zorlamak yerine kademeli dinlenip devam eder.
+
+        Sabır bütçesi (`max_bridge_patience_seconds`, vars. 3 saat): soğuma
+        takvimi bir kez tükenince koşu **ölmez**. Takvim döngüye alınır ve dış
+        servis (base URL + şifre doğru olsa bile) geçici olarak hata döndürdüğü
+        sürece beklenir. Bütçe dolunca `MaxBridgeError` fırlar; çağıran taraf
+        bunu `failed` değil **duraklatma** (`stopped`, `/devam`) olarak işler.
         """
-        schedule = tuple(self.config.max_cooldown_schedule)
+        schedule = tuple(self.config.max_cooldown_schedule) or (60.0,)
+        patience = max(0.0, float(self.config.max_bridge_patience_seconds))
+        if self._max_outage_started_at <= 0.0:
+            self._max_outage_started_at = time.monotonic()
+        deadline = self._max_outage_started_at + patience
         attempt = 0
         while True:
             try:
-                return await self.max_bridge.complete(
+                reply = await self.max_bridge.complete(
                     system_prompt=system_prompt,
                     user_prompt=user_prompt,
                 )
@@ -1255,10 +1430,13 @@ class AutopilotOrchestrator:
                 if (
                     self._stop_requested
                     or self._is_fatal_max_error(exc)
-                    or attempt >= len(schedule)
+                    or self._deadline_reached()
+                    or (patience > 0 and time.monotonic() >= deadline)
                 ):
                     raise
-                wait_sec = max(0.0, float(schedule[attempt]))
+                # Takvim tükendiyse son basamağı döngüye al: hata geçiciyse
+                # (dış servis 5xx/429/boş yanıt) koşu ayakta kalır.
+                wait_sec = max(0.0, float(schedule[min(attempt, len(schedule) - 1)]))
                 attempt += 1
                 mins, secs = divmod(int(round(wait_sec)), 60)
                 human_wait = (
@@ -1266,22 +1444,65 @@ class AutopilotOrchestrator:
                     if mins and secs
                     else (f"{mins} dk" if mins else f"{wait_sec:.0f} sn")
                 )
+                remaining = max(0.0, deadline - time.monotonic())
                 logger.warning(
                     "autopilot_max_cooldown_wait",
                     run_id=self.state.run_id,
                     attempt=attempt,
-                    max_retries=len(schedule),
                     wait_seconds=wait_sec,
+                    patience_left_seconds=round(remaining, 1),
                     reason=str(exc),
                 )
                 self._emit_progress(
-                    f"⏳ Max geçici hız sınırı / yoğunluk bildirdi; hesabı zorlamamak için "
+                    f"⏳ Max geçici hata/yoğunluk bildirdi; hesabı zorlamamak için "
                     f"{human_wait} dinlenip kaldığı yerden devam edilecek "
-                    f"(deneme {attempt}/{len(schedule)})..."
+                    f"(deneme {attempt}, kalan sabır {remaining / 60:.0f} dk)..."
                 )
                 completed_sleep = await self._sleep_interruptible(wait_sec)
                 if not completed_sleep:
                     raise MaxBridgeError("Dinlenme sırasında durdurma istendi.") from exc
+                continue
+            self._max_outage_started_at = 0.0
+            return reply
+
+    async def _pause_on_max_outage(self, exc: MaxBridgeError) -> AutopilotRunState:
+        """Max karar motoru cevap veremediğinde koşuyu **öldürmeden** duraklatır.
+
+        Kullanıcı sözleşmesi: "ajan modu gereksiz yere durdurulmamalı". Dış
+        servis geçici olarak hata döndürdüğünde tur geçmişi, hafıza ve Agent
+        sohbeti korunur; koşu `failed` (kırmızı alarm) olmaz, `stopped` olur ve
+        `/devam` ile aynı yerden sürer. Durdurma istenmişse neden o yazılır.
+        """
+        self._persist_state()
+        if self._stop_requested:
+            return await self._finish_stopped("Kullanıcı tarafından durduruldu.")
+        self.state.status = "stopped"
+        self.state.stop_reason = (
+            "Max karar motoru geçici olarak cevap veremedi; koşu silinmedi. "
+            f"Kaldığı yerden sürdürmek için: /devam {self.state.run_id} "
+            f"({_summarize_one_line(str(exc), 160)})"
+        )
+        self.state.error_detail = _summarize_one_line(str(exc), 900)
+        self._persist_state()
+        self._emit_progress(
+            "⏸️ Max cevap veremedi; otopilot duraklatıldı (tur geçmişi korundu, "
+            "/devam ile sürer)."
+        )
+        await self._notify_telegram(
+            "\n".join(
+                [
+                    "⏸️ ApiWrapper Autopilot duraklatıldı (Max yanıt vermedi)",
+                    *self._project_header_lines(),
+                    f"Tur: {self.state.current_turn}",
+                    f"Neden: {_summarize_one_line(str(exc), 200)}",
+                    f"Sürdürmek için: /devam {self.state.run_id}",
+                    "Not: base URL ve şifre doğruysa bu genellikle dış servisin "
+                    "geçici hatasıdır; koşu ve Agent sohbeti olduğu gibi duruyor.",
+                ]
+            ),
+            kind="critical",
+        )
+        return self.state
 
     async def _ask_max_for_kickoff(
         self,
@@ -1646,7 +1867,8 @@ class AutopilotOrchestrator:
         self.state.stop_reason = reason
         self._emit_progress(f"⏸️ Otopilot duraklatıldı: {_summarize_one_line(reason, 200)}")
         await self._notify_telegram(
-            "\n".join(
+            kind="critical",
+            text="\n".join(
                 [
                     "⏸️ ApiWrapper Autopilot duraklatıldı (koşu silinmedi)",
                     *self._project_header_lines(),
@@ -1663,7 +1885,8 @@ class AutopilotOrchestrator:
         self.state.stop_reason = reason
         self._emit_progress(reason)
         await self._notify_telegram(
-            "\n".join(
+            kind="critical",
+            text="\n".join(
                 [
                     "🛑 ApiWrapper Autopilot durduruldu",
                     *self._project_header_lines(),
@@ -1866,10 +2089,11 @@ class AutopilotOrchestrator:
                     plan_lines.extend(
                         ["", "📋 Ne yapacağız:", _compact_plan(self.state.evening_plan)]
                     )
-                await self._notify_telegram("\n".join(plan_lines))
+                await self._notify_telegram("\n".join(plan_lines), kind="critical")
             else:
                 await self._notify_telegram(
-                    "\n".join(
+                    kind="critical",
+                    text="\n".join(
                         [
                             "🔄 ApiWrapper Autopilot kaldığı yerden devam ediyor",
                             *self._project_header_lines(),
@@ -1968,7 +2192,8 @@ class AutopilotOrchestrator:
                     )
                     self._emit_progress(f"⚠️ Otopilot durdu: {self.state.stop_reason}")
                     await self._notify_telegram(
-                        "\n".join(
+                        kind="critical",
+                        text="\n".join(
                             [
                                 "⚠️ ApiWrapper Autopilot takıldı",
                                 *self._project_header_lines(),
@@ -2019,7 +2244,7 @@ class AutopilotOrchestrator:
                 if remaining is not None and remaining <= DEADLINE_MIN_TURN_SECONDS:
                     return await self._finish_deadline()
                 await self._notify_telegram(
-                    self._turn_start_line(turn, outgoing)
+                    self._turn_start_line(turn, outgoing), kind="milestone"
                 )
                 agent_reply = await self._send_turn_with_retries(
                     outgoing, turn=turn
@@ -2157,6 +2382,17 @@ class AutopilotOrchestrator:
             )
             return self.state
 
+        except MaxBridgeError as exc:
+            # Max karar motoru (dış `/v1/ask`, `/v1/chat/completions` ya da süreç
+            # içi filo) cevap veremedi. Bu bir **koşu ölümü değil**: tur geçmişi,
+            # hafıza ve Agent sohbeti korunur; `/devam` ile aynı yerden sürer.
+            # Kullanıcı sözleşmesi: "ajan modu gereksiz yere durdurulmamalı".
+            logger.warning(
+                "autopilot_max_unavailable_pause",
+                run_id=self.state.run_id,
+                reason=str(exc)[:300],
+            )
+            return await self._pause_on_max_outage(exc)
         except asyncio.CancelledError:
             if self.state.status not in {
                 "completed",
@@ -2193,7 +2429,7 @@ class AutopilotOrchestrator:
             ]
             if safe_detail:
                 alert_lines.append(f"Detay: {safe_detail}")
-            await self._notify_telegram("\n".join(alert_lines))
+            await self._notify_telegram("\n".join(alert_lines), kind="critical")
             raise
         finally:
             await self.max_bridge.shutdown()

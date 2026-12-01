@@ -72,10 +72,11 @@ from app.services.alerting import (
     format_event,
     format_rejected,
     human_duration,
+    source_is_quiet,
 )
 from app.services.completion_service import Admission, CompletionService
 from app.services.lanes import Lane, LaneUnavailable
-from app.services.request_queue import QueueAbandoned
+from app.services.request_queue import SOURCE_HEADER, QueueAbandoned
 from app.services.upstream_health import Hold
 from app.upstream.client import error_excerpt
 from app.utils.ids import new_request_id
@@ -113,6 +114,10 @@ def report_rejected(request: Request, exc: APIWrapperError) -> None:
     alerter: TelegramAlerter | None = getattr(request.app.state, "alerter", None)
     tasks: TaskRegistry | None = getattr(request.app.state, "tasks", None)
     if alerter is None or tasks is None:
+        return
+    if source_is_quiet(request.headers.get(SOURCE_HEADER)):
+        # Otopilotun kendi çağrısı: koşu bu reddi kendi özetinde bildirir.
+        logger.info("ask_rejected_alert_suppressed", ask_id=request_id, code=code)
         return
     text = format_rejected(
         code, exc.status_code, error_excerpt(exc.message), (f"İstek {request_id}",)
@@ -213,6 +218,9 @@ class AskRunner:
         self._alerter = alerter
         self._tasks = tasks
         self._accepted = time.monotonic()
+        #: Otopilot gibi makine-makine çağıranlar: alarmı çağıranın kendisi
+        #: verir, wrapper ikinci kez Telegram'a yazmaz (bkz. `source_is_quiet`).
+        self._quiet_alerts = source_is_quiet(request.headers.get(SOURCE_HEADER))
         # Sıfır/negatif ayar sonsuz döngü üretmesin diye alt sınır.
         self._first_wait = max(0.01, float(settings.ask_first_wait_seconds))
         self._interval = max(0.01, float(settings.ask_wait_interval_seconds))
@@ -501,15 +509,28 @@ class AskRunner:
     ) -> AskOutcome:
         """Upstream arızası olmayan sorun: arıza kaydı açılmaz, seyreltilmiş bildirim."""
         self._log_problem(code, status_code, reason, admission, None)
-        if self._alerter is not None:
+        if self._alerter is not None and not self._quiet_alerts:
             text = format_event(code, status_code, (self._request_line(admission),))
             self._tasks.spawn(self._alerter.notify_event(code, text), name="ask-alert")
         return AskOutcome("problem", code=code)
 
     # --------------------------------------------------------- bildirim
     def _notify(self, result: ProbeResult) -> None:
-        """Telegram bildirimini arka planda gönderir; cevabı geciktirmez."""
+        """Telegram bildirimini arka planda gönderir; cevabı geciktirmez.
+
+        Otopilot kaynaklı isteklerde (`x-apiwrapper-source: autopilot`) bildirim
+        gönderilmez: aynı arıza otopilotun kendi duraklatma/özet mesajında
+        operatöre ulaşır. Arıza kaydı ve metrik yine işlenir (durum kaybolmaz).
+        """
         if self._alerter is None:
+            return
+        if self._quiet_alerts:
+            logger.info(
+                "ask_alert_suppressed",
+                ask_id=self.request_id,
+                code=result.code,
+                ok=result.ok,
+            )
             return
         self._tasks.spawn(self._alerter.notify(result), name="ask-alert")
 

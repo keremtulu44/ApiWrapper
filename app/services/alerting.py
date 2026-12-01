@@ -44,6 +44,19 @@ logger = get_logger(__name__)
 
 _TELEGRAM_API = "https://api.telegram.org"
 
+#: Kaynağı makine-makine olan istekler: çağıran (otopilot koşusu) kendi
+#: Telegram raporunu zaten gönderir. Aynı arızayı wrapper'ın bir de "arıza /
+#: düzeldi" çifti olarak yazması operatöre **iki kez** aynı mesajı götürürdü
+#: (kullanıcı şikâyeti: "Telegram'a gereksiz mesaj geliyor"). Bu kaynaklarda
+#: olay yalnız loglanır ve metriklenir; Telegram'a giden bildirim otopilotun
+#: kendi özetidir. `x-apiwrapper-source` başlığı ile eşleşir.
+QUIET_ALERT_SOURCES = frozenset({"autopilot"})
+
+
+def source_is_quiet(raw: str | None) -> bool:
+    """Bu kaynaktan gelen isteklerde Telegram alarmı susturulmalı mı?"""
+    return (raw or "").strip().lower() in QUIET_ALERT_SOURCES
+
 #: Telegram mesajı için "insan" okunur zaman.
 def _stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")

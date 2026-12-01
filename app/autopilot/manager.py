@@ -24,6 +24,9 @@ from app.autopilot.max_bridge import (
 )
 from app.autopilot.orchestrator import (
     DEFAULT_AUTOPILOT_MAX_TURNS,
+    MAX_BRIDGE_PATIENCE_SECONDS,
+    TELEGRAM_MILESTONE_GAP_SECONDS,
+    TELEGRAM_UPDATE_GAP_SECONDS,
     TURN_GAP_MAX_SECONDS,
     TURN_GAP_MIN_SECONDS,
     AutopilotConfig,
@@ -237,6 +240,9 @@ class AutopilotManager:
         external_endpoint_mode: Literal["chat", "ask"] = "chat",
         alerter: TelegramAlerter | None = None,
         allow_same_account_agent_max: bool = False,
+        telegram_update_gap_seconds: float | None = None,
+        telegram_milestone_gap_seconds: float | None = None,
+        max_bridge_patience_seconds: float | None = None,
     ) -> AutopilotRunState:
         if self.active_count() >= self.max_concurrent_runs:
             raise ValueError(
@@ -278,6 +284,21 @@ class AutopilotManager:
             run_id=run_id,
             state_file=self._state_path(run_id),
             allow_same_account_agent_max=allow_same_account_agent_max,
+            telegram_update_gap_seconds=(
+                telegram_update_gap_seconds
+                if telegram_update_gap_seconds is not None
+                else TELEGRAM_UPDATE_GAP_SECONDS
+            ),
+            telegram_milestone_gap_seconds=(
+                telegram_milestone_gap_seconds
+                if telegram_milestone_gap_seconds is not None
+                else TELEGRAM_MILESTONE_GAP_SECONDS
+            ),
+            max_bridge_patience_seconds=(
+                max_bridge_patience_seconds
+                if max_bridge_patience_seconds is not None
+                else MAX_BRIDGE_PATIENCE_SECONDS
+            ),
         )
 
         holder: dict[str, ManagedRun] = {}
@@ -363,6 +384,9 @@ class AutopilotManager:
         in_process_service: CompletionService | None = None,
         alerter: TelegramAlerter | None = None,
         allow_same_account_agent_max: bool | None = None,
+        telegram_update_gap_seconds: float | None = None,
+        telegram_milestone_gap_seconds: float | None = None,
+        max_bridge_patience_seconds: float | None = None,
     ) -> AutopilotRunState | None:
         """Yarıda kalmış (`failed` / `stopped` / `max_turns_reached`) bir koşuyu
         taze Agent cURL'üyle hafıza ve tur geçmişini koruyarak kaldığı yerden sürdürür.
@@ -449,6 +473,21 @@ class AutopilotManager:
                 allow_same_account_agent_max
                 if allow_same_account_agent_max is not None
                 else prev_cfg.allow_same_account_agent_max
+            ),
+            telegram_update_gap_seconds=(
+                telegram_update_gap_seconds
+                if telegram_update_gap_seconds is not None
+                else prev_cfg.telegram_update_gap_seconds
+            ),
+            telegram_milestone_gap_seconds=(
+                telegram_milestone_gap_seconds
+                if telegram_milestone_gap_seconds is not None
+                else prev_cfg.telegram_milestone_gap_seconds
+            ),
+            max_bridge_patience_seconds=(
+                max_bridge_patience_seconds
+                if max_bridge_patience_seconds is not None
+                else prev_cfg.max_bridge_patience_seconds
             ),
         )
 

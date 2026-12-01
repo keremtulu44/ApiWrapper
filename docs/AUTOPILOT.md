@@ -36,11 +36,21 @@ Koşu artık **tek bir kötü turda ölmez**:
 |---|---|---|
 | `TAKILDI` | koşu `failed` | 1 kurtarma turu, sonra `stopped` (`/devam` ile sürer) |
 | Ağ/timeout hatası | koşu `failed` | 30 + 60 sn sonra 2 kez yeniden dene; olmazsa `stopped` |
-| 401 / kota | koşu `failed` | yeniden denenmez (kilidi uzatır), `stopped` + Telegram bildirimi |
+| 401 / captcha | koşu `failed` | yeniden denenmez (kilidi uzatır), `stopped` + Telegram bildirimi |
+| Kota (429) | koşu hemen `stopped` | 5 + 15 + 30 dk beklenir, aynı tur yeniden denenir; hâlâ sürüyorsa `stopped` |
 | Tur tavanı | koşu kapanır | otomatik +3 tur; `/extend` ile istenirse daha fazla |
 | Süreç restart | koşu bellekten silinir | `AUTOPILOT_STATE_DIR` ile diskten yüklenir, `/devam`a açık |
 | Gece penceresi | varsayılan açık (22:00'e kadar bekleme) | varsayılan kapalı; `/gece` ile opt-in |
 | Tur aralığı | 15–30 sn × 2 | 0–3 sn (nazik aralık tel üstünde `REQUEST_GAP_*`) |
+
+### 1.5.1 Dış servis kesintisi ve Telegram gürültüsü (2026-12)
+
+| Konu | Davranış |
+|---|---|
+| Max (`/v1/ask` / `/v1/chat/completions`) cevap vermiyor | Koşu **ölmez**: soğuma takvimi (`60/180/420/900 sn`) döngüye alınır, `AUTOPILOT_MAX_BRIDGE_PATIENCE_SECONDS` (vars. 3 saat) boyunca beklenir. Süre dolarsa durum `failed` değil **`stopped`** olur; tur geçmişi, hafıza ve Agent sohbeti korunur, `/devam` ile sürer. Kırmızı "hata ile durdu" alarmı üretilmez. |
+| Base URL + şifre doğru, istek "hatalı" dönüyor | Köprü kendini onarır: model adı tanınmıyorsa `GET /v1/models`'tan geçerli model seçilir, uç yolu yoksa `chat` ↔ `ask` çevrilir, istem "çok uzun/geçersiz" denirse kısaltılıp bir kez daha denenir. Kimlik hatası (401/403) onarılmaz. |
+| Otopilotun kendi `/v1/ask` çağrıları | `x-apiwrapper-source: autopilot` taşıyan isteklerde wrapper ayrıca Telegram alarmı yazmaz (aynı arıza koşunun kendi özetinde var). Arıza kaydı, bekleme ve metrikler işlemeye devam eder. |
+| Telegram mesaj sıklığı | Tur başlangıcı satırları `AUTOPILOT_TELEGRAM_UPDATE_GAP_SECONDS` (vars. 30 dk), faz/hedef dönüm noktaları `AUTOPILOT_TELEGRAM_MILESTONE_GAP_SECONDS` (vars. 10 dk) aralıkla yazılır; kritik mesajlar (plan, kabul, duraklatma, hata, teslim raporu) freni beklemez. Ayrıca saatlik sert tavan vardır (24 kritik olmayan mesaj). Kalp atışı ve sessizlik nöbetçisi kendi frenlerini korur. |
 
 ### 1.6 Uzun süreli hedef döngüsü (duvar saati + tutarlı evrim)
 

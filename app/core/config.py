@@ -490,6 +490,18 @@ class Settings(BaseSettings):
     #: koşular `stopped` olarak geri yüklenir ve Telegram'da `/devam` ile aynı
     #: Agent sohbetinde sürdürülebilir (`app/autopilot/manager.py`).
     autopilot_state_dir: str = ""
+    #: Otopilotun Telegram'a **ilerleme güncellemesi** (tur başlangıcı, kalp
+    #: atışı) yazma aralığı (sn). Varsayılan 30 dk: tur ~5 dk sürerken her tur
+    #: için ayrı mesaj saatte onlarca bildirim üretiyordu. 0 = eski davranış.
+    #: Kritik mesajlar (plan, kabul, duraklatma, hata, teslim raporu) freni beklemez.
+    autopilot_telegram_update_gap_seconds: float = 1800.0
+    #: Faz/hedef değişimi gibi ara dönüm noktalarının en sık yazılma aralığı (sn).
+    autopilot_telegram_milestone_gap_seconds: float = 600.0
+    #: Max karar motoru üst üste cevap veremezse koşu **ölmez**: bu süre (sn)
+    #: boyunca soğuma takvimi döngüye alınıp beklenir; süre dolunca koşu
+    #: `failed` değil `stopped` olur ve `/devam` ile aynı yerden sürer.
+    #: 0 = sabırsız (takvim bir kez tükenince duraklat).
+    autopilot_max_bridge_patience_seconds: float = 10800.0
     #: DENEY ANAHTARI (varsayılan kapalı): `true` ise Max↔Agent aynı-hesap
     #: koruması engellemek yerine uyarıya dönüşür. Etkilenen 4 nokta:
     #: `inspect-curl` (`same_account_conflict`), `agent-probe` (`conflict`),

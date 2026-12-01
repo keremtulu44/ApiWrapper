@@ -420,6 +420,26 @@ async def probe_agent_chat(
     }
 
 
+def _autopilot_tuning(settings: Any) -> dict[str, float]:
+    """Ortamdan gelen otopilot gürültü/sabır ayarlarını manager'a taşır.
+
+    `Settings` yoksa (test/CLI) boş sözlük döner ve orchestrator kendi
+    varsayılanlarını kullanır.
+    """
+    if settings is None:
+        return {}
+    out: dict[str, float] = {}
+    for key in (
+        "autopilot_telegram_update_gap_seconds",
+        "autopilot_telegram_milestone_gap_seconds",
+        "autopilot_max_bridge_patience_seconds",
+    ):
+        value = getattr(settings, key, None)
+        if value is not None:
+            out[key.removeprefix("autopilot_")] = float(value)
+    return out
+
+
 @router.post("/autopilot/runs")
 async def start_autopilot_run(
     body: StartAutopilotRequest,
@@ -455,6 +475,7 @@ async def start_autopilot_run(
             allow_same_account_agent_max=_same_account_guard_disabled(
                 getattr(request.app.state, "settings", None)
             ),
+            **_autopilot_tuning(getattr(request.app.state, "settings", None)),
         )
     except SameAccountError as exc:
         raise InvalidRequestError(str(exc), param="agent_curl") from exc
@@ -632,6 +653,7 @@ async def resume_autopilot_run(
             allow_same_account_agent_max=_same_account_guard_disabled(
                 getattr(request.app.state, "settings", None)
             ),
+            **_autopilot_tuning(getattr(request.app.state, "settings", None)),
         )
     except SameAccountError as exc:
         raise InvalidRequestError(str(exc), param="agent_curl") from exc
