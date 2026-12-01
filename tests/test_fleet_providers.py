@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.core.config import Settings
 from app.core.errors import APIWrapperError
 from app.main import create_app
-from app.providers import build_fleet_router
+from app.providers import build_fleet_router, output_cap
 from app.providers.base import BaseProvider, ProviderError
 from app.providers.openai_compat import OpenAICompatProvider
 from app.providers.router import FleetRouter
@@ -331,6 +331,43 @@ def test_gemini_builds_two_independent_slots() -> None:
         if isinstance(provider, OpenAICompatProvider)
     )
     assert [item["rpm_limit"] for item in router.snapshot()] == [5, 5]
+
+
+def test_provider_output_cap_respects_smaller_provider_ceiling() -> None:
+    """NVIDIA NIM `max_tokens` üst sınırı 4096; ortak 8192 zarfı ona uygulanamaz."""
+
+    settings = Settings(
+        _env_file=None,
+        fleet_enabled=True,
+        provider_order="groq-1,nvidia-1,cloudflare-1,gemini-1",
+        groq_api_key="g",
+        groq_model="openai/gpt-oss-120b",
+        nvidia_api_key="n",
+        nvidia_model="meta/llama-3.3-70b-instruct",
+        cloudflare_api_key="c",
+        cloudflare_account_id="acct",
+        cloudflare_model="@cf/zai-org/glm-4.7-flash",
+        gemini_api_key="gm",
+        gemini_model="gemini-3.8-flash",
+        fleet_max_output_tokens=8192,
+    )
+    router = build_fleet_router(settings)
+    assert router is not None
+    caps = {
+        provider.name: provider.output_cap
+        for provider in router.providers
+        if isinstance(provider, OpenAICompatProvider)
+    }
+    assert caps["groq-1"] == 8192
+    assert caps["nvidia-1"] == 4096
+    assert caps["cloudflare-1"] == 8192
+    assert caps["gemini-1"] == 8192
+
+    # Ortak zarf sağlayıcı tavanının altına inilirse ortak zarf geçerlidir.
+    narrow = settings.model_copy(update={"fleet_max_output_tokens": 2048})
+    assert output_cap(narrow, "nvidia") == 2048
+    assert output_cap(narrow, "groq") == 2048
+    assert output_cap(settings, "bilinmeyen") == 8192
 
 
 def test_cloudflare_requires_account_id() -> None:

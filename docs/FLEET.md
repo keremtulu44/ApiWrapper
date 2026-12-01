@@ -52,11 +52,14 @@ yönleri birleştirir:
 GROQ_MODEL=openai/gpt-oss-120b
 NVIDIA_MODEL=meta/llama-3.3-70b-instruct
 CLOUDFLARE_MODEL=@cf/zai-org/glm-4.7-flash
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.8-flash
 ```
 
 Ortak 8.192 çıktı-token ve 240.000 karakter prompt zarfı, model sınırı
-farklarının failover sırasında 400 üretmesini önler. Provider başına kod
+farklarının failover sırasında 400 üretmesini önler. Sağlayıcı kendi tavanını
+daha düşük tutuyorsa (NVIDIA NIM: `max_tokens` 1..4096) gerçek tavan ikisinin
+küçüğüdür — `output_cap()`. Model kimlikleri, bağlam/çıktı sınırları ve ücretsiz
+katman kotaları: [`MODELS.md`](MODELS.md). Provider başına kod
 varsayılanları Groq 10, NVIDIA 5, Cloudflare 10, Gemini 5 RPM'dir; bilinmeyen
 sağlayıcı fallback'i 20 RPM'dir. Bunlar Render Environment'a ayrıca girilmez.
 

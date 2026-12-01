@@ -11,6 +11,7 @@ from app.core.errors import InvalidRequestError
 from app.core.logging import mask_value
 from app.core.metrics import metrics
 from app.core.security import api_key_dependency
+from app.providers import output_cap
 from app.services.account import AccountPool
 from app.services.recaptcha.base import RecaptchaProvider
 from app.services.session_manager import SessionManager
@@ -324,6 +325,14 @@ async def effective_config(request: Request) -> dict[str, Any]:
                 "gemini": settings.gemini_rpm_per_slot,
             },
             "max_output_tokens": settings.fleet_max_output_tokens,
+            # Sağlayıcı tavanı ortak zarftan küçükse gerçek değer buradadır
+            # (NVIDIA NIM: 4096). Kaynak: docs/MODELS.md
+            "output_cap": {
+                "groq": output_cap(settings, "groq"),
+                "nvidia": output_cap(settings, "nvidia"),
+                "cloudflare": output_cap(settings, "cloudflare"),
+                "gemini": output_cap(settings, "gemini"),
+            },
             "configured_slots": {
                 "groq": int(bool(settings.groq_api_key and settings.groq_model))
                 + int(bool(settings.groq_api_key_2 and settings.groq_model)),
