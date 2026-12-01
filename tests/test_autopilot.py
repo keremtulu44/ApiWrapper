@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from datetime import datetime, timedelta, timezone
@@ -51,6 +52,7 @@ from app.core.config import Settings
 from app.main import create_app
 from app.schemas.openai import ChatMessage
 from app.services.alerting import TelegramAlerter
+from app.upstream.exceptions import RecaptchaRejected, UpstreamTimeout
 
 
 @pytest.fixture(autouse=True)
@@ -351,6 +353,253 @@ def test_agent_event_stream_decoder_tracks_seq_and_turn_complete() -> None:
     assert collected_text == "Merhaba dünya!"
     assert any(d.kind == "tool_input" and d.tool_name == "bash" for d in deltas)
     assert any(d.kind == "turn_complete" and d.seq_num == 44 for d in deltas)
+
+
+# ---------------------------------------------------------------------------
+# 2b. Sohbette takılı tur: sınırsız bekleme yasak (saha: "/simdi sonrası sessizlik")
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_send_and_wait_bounds_pending_turn_wait() -> None:
+    """Sohbette `pending` işaretli eski bir tur varsa sonsuza kadar beklenmez.
+
+    Sahada: `/simdi` sonrası koşu hiç mesaj göndermedi, Telegram ise sürekli
+    "talimat gönderildi" dedi. Neden, `has_pending_turn` true iken yapılan
+    sınırsız `wait_for_turn_completion` çağrısıydı.
+    """
+    chat_id = "019da5d9-f4fc-7691-9e1e-34b5c1c9b7aa"
+    stale_user_id = "019da5d9-f37d-71be-9d31-0000000000aa"
+    raw_curl = _build_windows_cmd_input_curl(chat_id=chat_id, sub="agent-pending-sub")
+
+    posted = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path == "/" and not request.url.query:
+            return httpx.Response(200, text="<html>dpl_TestDeploy123</html>")
+        if request.method == "GET" and path == f"/api/chat/{chat_id}":
+            return httpx.Response(
+                200,
+                json={
+                    "id": chat_id,
+                    "triggerAddress": f"agent-runner:{chat_id}",
+                    "lastEventId": "10",
+                    "messages": [
+                        {
+                            "id": stale_user_id,
+                            "role": "user",
+                            "parts": [{"type": "text", "text": "yarım kalmış tur"}],
+                            # Ajan bu turu hiç bitirmedi (eski oturumdan kalmış).
+                            "metadata": {"pending": True},
+                        }
+                    ],
+                },
+            )
+        if path == f"/api/chat/{chat_id}/events":
+            # Hiçbir zaman tur tamamlanma olayı gelmez.
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=b"",
+            )
+        if request.method == "POST" and path == f"/api/chat/{chat_id}/input":
+            posted["count"] += 1
+            return httpx.Response(200, json={"ok": True, "seq": 11})
+        return httpx.Response(404)
+
+    async with AgentSessionClient.from_curl(
+        raw_curl,
+        turn_timeout=None,
+        pending_wait_seconds=0.2,
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        with pytest.raises(UpstreamTimeout) as err:
+            await client.send_and_wait("Tur 1 talimatı")
+
+    assert "bitmeyen bir Agent turu" in str(err.value)
+    assert posted["count"] == 0, "Takılı tur varken talimat gönderilmemeli"
+
+
+@pytest.mark.anyio
+async def test_send_and_wait_reports_acceptance() -> None:
+    """`on_sent` yalnızca sunucu kabulünden (200 + seq) sonra çağrılır."""
+    chat_id = "019da5d9-f4fc-7691-9e1e-34b5c1c9b7bb"
+    initial_user_id = "019da5d9-f37d-71be-9d31-0000000000bb"
+    raw_curl = _build_windows_cmd_input_curl(
+        chat_id=chat_id, sub="agent-ack-sub", prev_user_msg_id=initial_user_id
+    )
+    accepted: list[tuple[str, int | None]] = []
+    posted_once = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path == "/" and not request.url.query:
+            return httpx.Response(200, text="<html>dpl_TestDeploy123</html>")
+        if request.method == "GET" and path == f"/api/chat/{chat_id}":
+            return httpx.Response(
+                200,
+                json={
+                    "id": chat_id,
+                    "triggerAddress": f"agent-runner:{chat_id}",
+                    "lastEventId": "10",
+                    "messages": [
+                        {
+                            "id": initial_user_id,
+                            "role": "user",
+                            "parts": [{"type": "text", "text": "prompt"}],
+                            "metadata": {"pending": False},
+                        },
+                        {
+                            "id": "019da5d9-f37d-71be-9d31-0000000000b1",
+                            "role": "assistant",
+                            "parts": [{"type": "text", "text": "Tamam, kabul."}],
+                            "metadata": {"pending": False},
+                        },
+                        *(
+                            [
+                                {
+                                    "id": "019da5d9-f37d-71be-9d31-0000000000b2",
+                                    "role": "assistant",
+                                    "parts": [{"type": "text", "text": "Tur bitti."}],
+                                    "metadata": {"pending": False},
+                                }
+                            ]
+                            if posted_once["count"]
+                            else []
+                        ),
+                    ],
+                },
+            )
+        if request.method == "POST" and path == f"/api/chat/{chat_id}/input":
+            posted_once["count"] += 1
+            return httpx.Response(200, json={"ok": True, "seq": 21})
+        if request.method == "GET" and path == f"/api/chat/{chat_id}/events":
+            sse = (
+                "event: batch\ndata: "
+                + json.dumps(
+                    {
+                        "records": [
+                            {
+                                "seq_num": 22,
+                                "headers": [["content-type", "application/json"]],
+                                "body": json.dumps(
+                                    {
+                                        "data": {
+                                            "type": "text-delta",
+                                            "delta": "Tur bitti.",
+                                        }
+                                    }
+                                ),
+                            },
+                            {
+                                "seq_num": 23,
+                                "headers": [["trigger-control", "turn-complete"]],
+                                "body": "",
+                            },
+                        ]
+                    }
+                )
+                + "\n\n"
+            )
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=sse.encode("utf-8"),
+            )
+        return httpx.Response(404)
+
+    async with AgentSessionClient.from_curl(
+        raw_curl, turn_timeout=5.0, transport=httpx.MockTransport(handler)
+    ) as client:
+        reply = await client.send_and_wait(
+            "Tur 1 talimatı", on_sent=lambda m, q: accepted.append((m, q))
+        )
+
+    assert accepted and accepted[0][1] == 21
+    assert "Tur bitti." in reply.text
+
+
+@pytest.mark.anyio
+async def test_captcha_stream_error_raises_instead_of_looping() -> None:
+    """Saha: `/events` 200 döner ama içinde `recaptcha validation failed` vardır.
+
+    Eski davranış: hata yalnız uyarı sayılıyor, istemci 2 sn'lik döngüde saatlerce
+    bekliyordu (ajan hiç çalışmıyor, Telegram "talimat gönderildi" diyordu).
+    Yeni davranış: `RecaptchaRejected` yükselir → koşu net mesajla duraklar.
+    """
+    chat_id = "019da5d9-f4fc-7691-9e1e-34b5c1c9b7cc"
+    initial_user_id = "019da5d9-f37d-71be-9d31-0000000000cc"
+    raw_curl = _build_windows_cmd_input_curl(
+        chat_id=chat_id, sub="agent-captcha-sub", prev_user_msg_id=initial_user_id
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path == "/" and not request.url.query:
+            return httpx.Response(200, text="<html>dpl_TestDeploy123</html>")
+        if request.method == "GET" and path == f"/api/chat/{chat_id}":
+            return httpx.Response(
+                200,
+                json={
+                    "id": chat_id,
+                    "triggerAddress": f"agent-runner:{chat_id}",
+                    "lastEventId": "10",
+                    "messages": [
+                        {
+                            "id": initial_user_id,
+                            "role": "user",
+                            "parts": [{"type": "text", "text": "prompt"}],
+                            "metadata": {"pending": False},
+                        },
+                        {
+                            "id": "019da5d9-f37d-71be-9d31-0000000000c1",
+                            "role": "assistant",
+                            "parts": [{"type": "text", "text": "Tamam."}],
+                            "metadata": {"pending": False},
+                        },
+                    ],
+                },
+            )
+        if request.method == "POST" and path == f"/api/chat/{chat_id}/input":
+            return httpx.Response(200, json={"ok": True, "seq": 31})
+        if request.method == "GET" and path == f"/api/chat/{chat_id}/events":
+            sse = (
+                "event: batch\ndata: "
+                + json.dumps(
+                    {
+                        "records": [
+                            {
+                                "seq_num": 32,
+                                "headers": [["content-type", "application/json"]],
+                                "body": json.dumps(
+                                    {
+                                        "data": {
+                                            "type": "error",
+                                            "errorText": "recaptcha validation failed",
+                                        }
+                                    }
+                                ),
+                            }
+                        ]
+                    }
+                )
+                + "\n\n"
+            )
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=sse.encode("utf-8"),
+            )
+        return httpx.Response(404)
+
+    async with AgentSessionClient.from_curl(
+        raw_curl, turn_timeout=None, transport=httpx.MockTransport(handler)
+    ) as client:
+        with pytest.raises(RecaptchaRejected) as err:
+            await client.send_and_wait("Tur 1 talimatı")
+
+    assert "/agent_curl" in str(err.value)
 
 
 # ---------------------------------------------------------------------------
@@ -1043,6 +1292,168 @@ async def test_nudge_stops_when_agent_makes_no_progress(tmp_path: Path) -> None:
     # Tur başına: 1 talimat + en fazla 1 dürtme (ilerleme yok, tekrar denenmez).
     assert agent.calls == 4
     assert all(t.continuations == 1 for t in state.turns)
+
+
+@pytest.mark.anyio
+async def test_simdi_after_night_wait_announces_first_turn(tmp_path: Path) -> None:
+    """`/simdi` sonrası ilk tur satırı **kritik** olmalı.
+
+    Sahada görülen: gece sırası mesajı 10 dakikalık milestone aralığını kuruyor,
+    "/simdi" ile başlatılan koşunun "▶️ Tur 1 başladı" satırı bu aralığa takılıp
+    yutuluyordu. Kullanıcı plan kartından sonra sessizlik görüp "başlamıyor"
+    sanıyordu.
+    """
+    from app.services.alerting import AUTOPILOT_CRITICAL_LABEL, AUTOPILOT_PROGRESS_LABEL
+
+    seen: list[tuple[str, str]] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, *, label: str | None = None) -> bool:
+            seen.append((label or "", text))
+            return True
+
+    clock = {"now": datetime(2026, 12, 1, 21, 53, tzinfo=TR_TZ)}
+
+    async def fake_sleep(seconds: float) -> None:
+        clock["now"] = clock["now"] + timedelta(seconds=max(0.0, seconds))
+
+    orch = AutopilotOrchestrator(
+        config=AutopilotConfig(
+            project_idea="Gece penceresi testi",
+            max_turns=2,
+            respect_night_window=True,
+            local_decisions=True,
+            enable_handoff_report=False,
+            gap_min_seconds=0.0,
+            gap_max_seconds=0.0,
+            state_file=tmp_path / "night-simdi.json",
+        ),
+        agent=_MicroAgent(micro_replies=0),  # type: ignore[arg-type]
+        max_bridge=_LocalBridgeForTests(),
+        alerter=_Alerter(),  # type: ignore[arg-type]
+        now_fn=lambda: clock["now"],
+        sleep_fn=fake_sleep,
+    )
+    task = asyncio.create_task(orch.run())
+    for _ in range(200):
+        await asyncio.sleep(0)
+        if any("gece sırasına alındı" in text for _label, text in seen):
+            break
+    orch.bypass_night_window()
+    await asyncio.wait_for(task, timeout=10)
+
+    first_turn = [
+        (label, text) for label, text in seen if "Tur 1 başladı" in text
+    ]
+    assert first_turn, "İlk tur başlangıç satırı hiç gönderilmedi"
+    assert first_turn[0][0] == AUTOPILOT_CRITICAL_LABEL
+    assert all(label in {AUTOPILOT_CRITICAL_LABEL, AUTOPILOT_PROGRESS_LABEL} for label, _ in seen)
+
+
+@pytest.mark.anyio
+async def test_stalled_turn_send_notifies_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Talimat sunucuya ulaşmazsa kullanıcıya kritik uyarı gider.
+
+    Sahada: `/simdi` sonrası ajan sohbetinde hiç mesaj görünmedi, Telegram ise
+    "talimat gönderildi" dedi. Artık kabul sinyali gelmezse uyarı çıkar.
+    """
+    import app.autopilot.orchestrator as orch_mod
+
+    monkeypatch.setattr(orch_mod, "AGENT_SEND_ACK_SECONDS", 0.05)
+    alerts: list[tuple[str, str]] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, *, label: str | None = None) -> bool:
+            alerts.append((label or "", text))
+            return True
+
+    class _SilentAgent(_MicroAgent):
+        def __init__(self) -> None:
+            super().__init__(micro_replies=0)
+
+        async def send_and_wait(self, text: str, **kwargs: Any) -> Any:
+            await asyncio.sleep(3600)  # ne kabul sinyali ne yanıt
+
+    orch = AutopilotOrchestrator(
+        config=AutopilotConfig(
+            project_idea="Sessiz gönderim",
+            max_turns=1,
+            local_decisions=True,
+            enable_handoff_report=False,
+            state_file=tmp_path / "send-stall.json",
+        ),
+        agent=_SilentAgent(),  # type: ignore[arg-type]
+        max_bridge=_LocalBridgeForTests(),
+        alerter=_Alerter(),  # type: ignore[arg-type]
+    )
+    from app.services.alerting import AUTOPILOT_CRITICAL_LABEL
+
+    task = asyncio.create_task(orch._send_turn_with_retries("talimat", turn=1))
+    await asyncio.sleep(0.3)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    critical = [text for label, text in alerts if label == AUTOPILOT_CRITICAL_LABEL]
+    assert any("Agent'a talimat iletilemedi" in text for text in critical)
+
+
+@pytest.mark.anyio
+async def test_connect_outage_is_announced_to_user(tmp_path: Path) -> None:
+    """Agent'a bağlanılamazsa kullanıcı sessizlikte bırakılmaz (koşu durmaz)."""
+    from app.upstream.exceptions import UpstreamNetworkError
+
+    alerts: list[str] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, *, label: str | None = None) -> bool:
+            alerts.append(text)
+            return True
+
+    class _DeadConnectAgent(_MicroAgent):
+        def __init__(self) -> None:
+            super().__init__(micro_replies=0)
+
+        async def connect(self, **kwargs: Any) -> Any:
+            raise UpstreamNetworkError("DNS yok", url="https://agent.test/")
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _no_wait  # type: ignore[method-assign]
+    try:
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Bağlantı kesintisi",
+                max_turns=1,
+                local_decisions=True,
+                enable_handoff_report=False,
+                agent_patience_seconds=120.0,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                state_file=tmp_path / "connect-outage.json",
+            ),
+            agent=_DeadConnectAgent(),  # type: ignore[arg-type]
+            max_bridge=_LocalBridgeForTests(),
+            alerter=_Alerter(),  # type: ignore[arg-type]
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    joined = "\n".join(alerts)
+    assert "Agent'a bağlanılamadı" in joined
+    assert "koşu DURMADI" in joined
+    assert state.status == "stopped"
 
 
 class _FakeMaxBridge(MaxBridge):

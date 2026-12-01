@@ -64,7 +64,21 @@ from app.utils.ids import new_uuid4, new_uuid7
 
 logger = get_logger(__name__)
 
+#: SSE içinde gelen (HTTP 200 ama tur yürümüyor) kalıcı hata metinleri.
+#: Saha: Arena `/events` akışında `errorText: "recaptcha validation failed"`
+#: gönderiyor; istemci bunu yalnız uyarı saydığı için koşu saatlerce 2 sn'lik
+#: döngüde bekliyor, ajan hiç çalışmıyordu.
+_STREAM_CAPTCHA_MARKERS = ("recaptcha", "captcha", "verification failed", "bot detected")
+_STREAM_AUTH_MARKERS = (
+    "unauthorized",
+    "session expired",
+    "token expired",
+    "invalid token",
+    "401",
+)
+
 DeltaCallback = Callable[[AgentStreamDelta], None]
+SendCallback = Callable[[str, "int | None"], None]
 
 
 class AgentSessionClient:
@@ -78,6 +92,7 @@ class AgentSessionClient:
         read_timeout: float = 150.0,
         turn_timeout: float | None = None,
         events_window_seconds: int = 120,
+        pending_wait_seconds: float = 900.0,
         http2: bool = True,
         verify_tls: bool = True,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -87,6 +102,11 @@ class AgentSessionClient:
         self.read_timeout = read_timeout
         self.turn_timeout = turn_timeout
         self.events_window_seconds = max(30, min(300, int(events_window_seconds)))
+        # Sohbette bizden önce başlamış (ya da `pending` işaretli kalmış) bir tur
+        # varsa en fazla bu kadar beklenir. Sınırsız bekleme sahada kilitlenme
+        # üretti: `/simdi` sonrası koşu hiç mesaj göndermeden saatlerce
+        # "talimat gönderildi" diyebiliyordu.
+        self.pending_wait_seconds = max(0.0, float(pending_wait_seconds))
         self.http2 = http2
         self.verify_tls = verify_tls
         self._transport = transport
@@ -117,10 +137,16 @@ class AgentSessionClient:
         *,
         chat_id_override: str | None = None,
         turn_timeout: float | None = None,
+        pending_wait_seconds: float = 900.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> AgentSessionClient:
         config = parse_agent_curl(raw_curl, chat_id_override=chat_id_override)
-        return cls(config, turn_timeout=turn_timeout, transport=transport)
+        return cls(
+            config,
+            turn_timeout=turn_timeout,
+            pending_wait_seconds=pending_wait_seconds,
+            transport=transport,
+        )
 
     # --------------------------------------------------------------- lifecycle
     async def startup(self) -> None:
@@ -378,6 +404,38 @@ class AgentSessionClient:
             self._last_event_id = state.last_event_id
         return state
 
+    async def wait_for_pending_turn(self, *, reason: str) -> None:
+        """Sohbetteki bitmemiş turu **sınırlı** süre bekler.
+
+        `pending_wait_seconds` dolunca `UpstreamTimeout` yükseltir: koşu sonsuza
+        kadar sessizce beklemez, orkestratör yeniden dener ya da net bir mesajla
+        durur.
+        """
+        limit = self.pending_wait_seconds
+        if limit <= 0:
+            return
+        try:
+            await asyncio.wait_for(
+                self.wait_for_turn_completion(
+                    baseline_assistant_id=None,
+                    require_new_assistant=False,
+                ),
+                timeout=limit,
+            )
+        except asyncio.TimeoutError as exc:  # noqa: UP041 - 3.10 uyumu
+            logger.warning(
+                "agent_pending_turn_wait_timeout",
+                chat_id=self.config.chat_id,
+                seconds=limit,
+                reason=reason,
+            )
+            raise UpstreamTimeout(
+                "Sohbette bitmeyen bir Agent turu var: "
+                f"{limit / 60:.0f} dk beklendi, yeni talimat gönderilemedi "
+                "(sohbetteki çalışan turu durdurup yeniden deneyin).",
+                url=self.config.events_url,
+            ) from exc
+
     async def connect(self, *, wait_if_busy: bool = True) -> AgentChatState:
         """Sohbete bağlanır, zincir kimliklerini senkronize eder ve hazırsa döner."""
         await self.startup()
@@ -388,10 +446,7 @@ class AgentSessionClient:
                 chat_id=self.config.chat_id,
                 last_event_id=self._last_event_id,
             )
-            await self.wait_for_turn_completion(
-                baseline_assistant_id=None,
-                require_new_assistant=False,
-            )
+            await self.wait_for_pending_turn(reason="connect")
             state = await self.fetch_state(recover_run=False)
         logger.info(
             "agent_session_connected",
@@ -399,6 +454,7 @@ class AgentSessionClient:
             message_count=len(state.messages),
             last_event_id=self._last_event_id,
             has_last_user_id=bool(self._last_user_message_id),
+            has_recaptcha_token=bool(getattr(self.config, "recaptcha_token", "")),
         )
         return state
 
@@ -514,6 +570,29 @@ class AgentSessionClient:
             logger.info("agent_input_accepted", chat_id=self.config.chat_id, seq=seq)
             return message_id, seq
 
+    def _raise_on_fatal_stream_error(self, detail: str, url: str) -> None:
+        """Akış içi `error` olayını sınıflandırır; kalıcıysa yükseltir.
+
+        Kalıcı hatalar (reCAPTCHA/kimlik) turu asla tamamlamaz; beklemek yalnız
+        istek fırtınası üretir. Bu yüzden koşu net bir mesajla duraklatılır.
+        """
+        text = error_excerpt(detail)
+        lowered = text.lower()
+        logger.warning("agent_stream_error_event", detail=text)
+        if any(marker in lowered for marker in _STREAM_CAPTCHA_MARKERS):
+            raise RecaptchaRejected(
+                "Arena 'recaptcha validation failed' döndürdü: cURL'deki reCAPTCHA "
+                "jetonu geçersiz ya da süresi dolmuş. Arena sohbetinden taze "
+                "/agent_curl alıp /devam yazın.",
+                url=url,
+            )
+        if any(marker in lowered for marker in _STREAM_AUTH_MARKERS):
+            raise UpstreamAuthRejected(
+                "Arena akışı kimlik reddi döndürdü (oturum/jeton geçersiz): taze "
+                "/agent_curl alıp /devam yazın.",
+                url=url,
+            )
+
     # --------------------------------------------------------- 3. watch events
     async def _consume_events_once(
         self,
@@ -564,7 +643,7 @@ class AgentSessionClient:
                         saw_finish = True
                         finish_at = time.monotonic()
                     if delta.kind == "error":
-                        logger.warning("agent_stream_error_event", detail=error_excerpt(delta.text))
+                        self._raise_on_fatal_stream_error(delta.text, url)
                 if saw_finish and (time.monotonic() - finish_at) >= 2.5:
                     return True
 
@@ -577,6 +656,8 @@ class AgentSessionClient:
                     return True
                 if delta.kind == "finish":
                     saw_finish = True
+                if delta.kind == "error":
+                    self._raise_on_fatal_stream_error(delta.text, url)
         finally:
             await response.aclose()
 
@@ -635,6 +716,13 @@ class AgentSessionClient:
             else None
         )
         stream_failures = 0
+        idle_windows = 0
+        activity = {"seen": False}
+
+        def _track(delta: AgentStreamDelta) -> None:
+            activity["seen"] = True
+            if on_delta is not None:
+                on_delta(delta)
 
         while True:
             if deadline is not None:
@@ -648,9 +736,10 @@ class AgentSessionClient:
                 remaining = float(self.events_window_seconds) + 30.0
 
             try:
+                activity["seen"] = False
                 completed_signal = await self._consume_events_once(
                     remaining_seconds=remaining,
-                    on_delta=on_delta,
+                    on_delta=_track,
                 )
                 stream_failures = 0
             except (UpstreamAuthRejected, RecaptchaRejected, UpstreamQuotaExceeded):
@@ -694,27 +783,40 @@ class AgentSessionClient:
                 if reply is not None:
                     return reply
 
-            await asyncio.sleep(1.0)
+            # Hiç olay gelmeyen pencerelerde bekleme katlanır: 2 sn'lik sıkı döngü
+            # Arena'yı gereksiz yoruyordu (saha: 2 saate yakın boş `events` +
+            # `fetch_state` çağrısı). Tavan 30 sn, ilk olayda yeniden 1 sn.
+            idle_windows = 0 if activity["seen"] else min(idle_windows + 1, 5)
+            await asyncio.sleep(min(30.0, 2.0 ** idle_windows))
 
     async def send_and_wait(
         self,
         text: str,
         *,
         on_delta: DeltaCallback | None = None,
+        on_sent: SendCallback | None = None,
     ) -> AgentMessage:
-        """Mesajı gönderir, akışı sonuna kadar izler ve tam asistan yanıtını döndürür."""
+        """Mesajı gönderir, akışı sonuna kadar izler ve tam asistan yanıtını döndürür.
+
+        `on_sent`, mesaj sunucu tarafından **kabul edildikten sonra** çağrılır
+        (`message_id, seq`). Orkestratör bu sinyalle "talimat gönderildi"
+        satırının yalan söylemesini engeller.
+        """
         pre_state = await self.fetch_state(recover_run=False)
         if pre_state.has_pending_turn:
-            await self.wait_for_turn_completion(
-                baseline_assistant_id=None,
-                require_new_assistant=False,
-                on_delta=on_delta,
+            logger.info(
+                "agent_send_waiting_pending_turn",
+                chat_id=self.config.chat_id,
+                last_event_id=self._last_event_id,
             )
+            await self.wait_for_pending_turn(reason="send_and_wait")
             pre_state = await self.fetch_state(recover_run=False)
 
         baseline_asst = pre_state.last_assistant_message
         baseline_id = baseline_asst.id if baseline_asst else None
-        sent_user_id, _ = await self.send_input(text)
+        sent_user_id, seq = await self.send_input(text)
+        if on_sent is not None:
+            on_sent(sent_user_id, seq)
 
         return await self.wait_for_turn_completion(
             after_user_id=sent_user_id,

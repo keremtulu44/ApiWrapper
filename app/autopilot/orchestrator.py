@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import os
 import random
@@ -56,6 +57,8 @@ from app.services.alerting import (
 )
 from app.upstream.client import error_excerpt
 from app.upstream.exceptions import (
+    RecaptchaRejected,
+    UpstreamAuthRejected,
     UpstreamException,
     UpstreamNetworkError,
     UpstreamProtocolError,
@@ -423,6 +426,12 @@ DEADLINE_MIN_TURN_SECONDS = 300.0
 #: görünmediği için süreç anlaşılmıyordu.
 TURN_HEARTBEAT_SECONDS = 600.0
 
+#: Agent'a talimat gönderildikten sonra sunucudan **kabul** (HTTP 200 + `seq`)
+#: bu süre içinde gelmezse kullanıcıya kritik uyarı gider. Saha: sohbette
+#: `pending` işaretli eski bir tur kalınca koşu hiç mesaj göndermiyor, Telegram
+#: yalnızca "talimat gönderildi" diyordu. Sessiz yalan yasak.
+AGENT_SEND_ACK_SECONDS = 180.0
+
 #: Agent'tan bu kadar süre **tek olay** gelmezse "hâlâ bekliyorum" notu düşer.
 #: Bu bir süre **sınırı değildir**: tur kesilmez, yalnız sessizlik bildirilir
 #: (kullanıcı sözleşmesi: "tur süreyle bitmez, ama sessiz de kalmaz").
@@ -751,6 +760,17 @@ def _compact_plan(text: str) -> str:
 ProgressCallback = Callable[[AutopilotRunState, str], None]
 
 
+def _accepts_keyword(func: Callable[..., Any], name: str) -> bool:
+    """Çağrılan fonksiyon bu anahtar sözcüğü kabul ediyor mu?"""
+    try:
+        params = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 class AutopilotOrchestrator:
     """Durumsuz `max` ile Sandbox'lu `AgentSessionClient` arasındaki proje döngüsü."""
 
@@ -876,6 +896,11 @@ class AutopilotOrchestrator:
     def request_stop(self) -> None:
         """Döngüyü mevcut adım tamamlandığında güvenli biçimde durdurur."""
         self._stop_requested = True
+        # Frenler sıfırlanır: `/simdi` sonrası ilk "Tur 1 başladı" satırı, gece
+        # sırası mesajının kurduğu 10 dakikalık milestone aralığına takılıp
+        # sessizlik yaratıyordu (kullanıcı: "niye başlamıyor?").
+        self._last_milestone_at = 0.0
+        self._last_update_at = 0.0
         self._wake_event.set()
 
     def bypass_night_window(self) -> None:
@@ -1507,12 +1532,30 @@ class AutopilotOrchestrator:
                     if mins and secs
                     else (f"{mins} dk" if mins else f"{wait_sec:.0f} sn")
                 )
-                self._emit_progress(
+                line = (
                     "⏳ Agent oturumuna bağlanılamadı "
                     f"({type(exc).__name__}); koşu durdurulmuyor, {human_wait} "
                     f"sonra yeniden denenecek (deneme {attempt}, kalan sabır "
                     f"{max(0.0, patience - waited) / 60:.0f} dk)."
                 )
+                self._emit_progress(line)
+                if attempt == 1:
+                    # İlk kesintide kullanıcıya haber ver: aksi hâlde `/simdi`
+                    # sonrası ekran sessiz kalıyor ve "başlamadı" sanılıyor.
+                    await self._notify_telegram(
+                        "\n".join(
+                            [
+                                "⏳ Agent'a bağlanılamadı — koşu DURMADI",
+                                *self._project_header_lines(),
+                                f"Neden: {type(exc).__name__}",
+                                f"Plan: {human_wait} sonra yeniden denenecek "
+                                f"(kalan sabır {max(0.0, patience - waited) / 60:.0f} dk).",
+                                "Sürmek için bir şey yapmanız gerekmiyor; "
+                                "`/durum` ile izleyebilirsiniz.",
+                            ]
+                        ),
+                        kind="critical",
+                    )
                 if not await self._sleep_interruptible(wait_sec):
                     raise
 
@@ -1567,10 +1610,14 @@ class AutopilotOrchestrator:
                     with contextlib.suppress(RuntimeError):
                         asyncio.get_running_loop().create_task(self._heartbeat_tick())
 
+            _on_sent, _is_send_accepted = self._make_send_hooks(turn)
+
+            watchdog = asyncio.create_task(
+                self._warn_if_send_stalls(_is_send_accepted, turn=turn)
+            )
             try:
-                return await self.agent.send_and_wait(
-                    outgoing,
-                    on_delta=_delta,
+                return await self._call_agent_send(
+                    outgoing, on_delta=_delta, on_sent=_on_sent
                 )
             except UpstreamException as exc:
                 last_exc = exc
@@ -1613,15 +1660,26 @@ class AutopilotOrchestrator:
                 )
                 if not await self._sleep_interruptible(wait_sec):
                     return None
+            finally:
+                watchdog.cancel()
 
         if last_exc is None:
             return None
         self.state.status = "stopped"
-        self.state.stop_reason = (
-            "Agent turu tamamlanamadı (ağ/akış hatası); taze cURL ile /devam "
-            "yazınca kaldığı yerden sürer: "
-            f"{_summarize_one_line(str(last_exc), 200)}"
-        )
+        captcha_stop = isinstance(last_exc, RecaptchaRejected)
+        auth_stop = isinstance(last_exc, UpstreamAuthRejected)
+        if captcha_stop or auth_stop:
+            self.state.stop_reason = (
+                "Agent oturumu reddedildi (reCAPTCHA/kimlik); taze /agent_curl "
+                "yükleyip /devam yazınca kaldığı yerden sürer: "
+                f"{_summarize_one_line(str(last_exc), 200)}"
+            )
+        else:
+            self.state.stop_reason = (
+                "Agent turu tamamlanamadı (ağ/akış hatası); taze cURL ile /devam "
+                "yazınca kaldığı yerden sürer: "
+                f"{_summarize_one_line(str(last_exc), 200)}"
+            )
         self.state.error_detail = str(last_exc)[:1000]
         self._persist_state()
         self._emit_progress(
@@ -1632,7 +1690,9 @@ class AutopilotOrchestrator:
             kind="critical",
             text="\n".join(
                 [
-                    "⏸️ Otopilot duraklatıldı (geçici olmayan Agent hatası)",
+                    "🔐 Otopilot duraklatıldı (Agent oturumu reddedildi)"
+                    if (captcha_stop or auth_stop)
+                    else "⏸️ Otopilot duraklatıldı (geçici olmayan Agent hatası)",
                     *self._project_header_lines(),
                     f"Tur: {self.state.current_turn}",
                     f"Neden: {self.state.stop_reason}",
@@ -1641,6 +1701,94 @@ class AutopilotOrchestrator:
             )
         )
         return None
+
+    def _make_send_hooks(
+        self, turn: int | None
+    ) -> tuple[Callable[[str, int | None], None], Callable[[], bool]]:
+        """Tur başına "kabul edildi mi?" sinyali.
+
+        `send_and_wait` sunucudan 200 + `seq` aldığında `on_sent` çağırır; nöbetçi
+        bu bayrağa bakıp sessizliği kritik uyarıya çevirir.
+        """
+        flag = {"done": False}
+
+        def on_sent(message_id: str, seq: int | None) -> None:
+            flag["done"] = True
+            if not message_id:
+                # Kabul sinyali vermeyen ajan vekili: yalan söyleme, sus.
+                self._turn_activity = "talimat gönderildi"
+                return
+            self._turn_activity = (
+                f"talimat kabul edildi (seq={seq})"
+                if seq is not None
+                else "talimat kabul edildi"
+            )
+            self._last_agent_signal = time.monotonic()
+            self._emit_progress(
+                f"📨 Tur {turn if turn is not None else '-'}: talimat Agent "
+                "tarafından kabul edildi; yanıt bekleniyor."
+            )
+
+        def is_accepted() -> bool:
+            return bool(flag["done"])
+
+        return on_sent, is_accepted
+
+    async def _call_agent_send(
+        self,
+        outgoing: str,
+        *,
+        on_delta: Callable[[Any], None],
+        on_sent: Callable[[str, int | None], None],
+    ) -> Any:
+        """`send_and_wait` çağrısı; `on_sent` desteklemeyen ajanlarda güvenli düşüş."""
+        if self._agent_supports_on_sent():
+            return await self.agent.send_and_wait(
+                outgoing, on_delta=on_delta, on_sent=on_sent
+            )
+        # Vekil/test ajanları kabul sinyali vermez: nöbetçi yanlış alarm
+        # vermesin diye "kabul" varsayılır, `seq` bilinmediği için sessiz işaret.
+        on_sent("", None)
+        return await self.agent.send_and_wait(outgoing, on_delta=on_delta)
+
+    def _agent_supports_on_sent(self) -> bool:
+        cached = getattr(self, "_on_sent_supported", None)
+        if cached is None:
+            cached = _accepts_keyword(self.agent.send_and_wait, "on_sent")
+            self._on_sent_supported = cached
+        return bool(cached)
+
+    async def _warn_if_send_stalls(
+        self, is_accepted: Callable[[], bool], *, turn: int | None
+    ) -> None:
+        """Talimat kabul edilmezse sessiz kalma: kritik Telegram uyarısı."""
+        try:
+            await asyncio.sleep(AGENT_SEND_ACK_SECONDS)
+        except asyncio.CancelledError:
+            return
+        if is_accepted() or self._stop_requested:
+            return
+        logger.warning(
+            "autopilot_send_not_accepted",
+            run_id=self.state.run_id,
+            turn=turn,
+            seconds=AGENT_SEND_ACK_SECONDS,
+        )
+        await self._notify_telegram(
+            kind="critical",
+            text="\n".join(
+                [
+                    "⏳ Agent'a talimat iletilemedi — koşu hâlâ deniyor",
+                    *self._project_header_lines(),
+                    f"Tur: {turn if turn is not None else '-'} · "
+                    f"{AGENT_SEND_ACK_SECONDS / 60:.0f} dk oldu, sunucudan kabul yanıtı yok",
+                    "Muhtemel neden: sohbette bitmemiş bir tur ya da ağ beklemesi.",
+                    "Yapılacak: Arena sohbetindeki çalışan turu durdurun; "
+                    "sürmezse taze /agent_curl yükleyip /devam yazın.",
+                    f"Sürdürmek için: /devam {self.state.run_id}",
+                ]
+            ),
+        )
 
     async def _sleep_gap(self) -> None:
         if self._stop_requested:
@@ -2753,7 +2901,7 @@ class AutopilotOrchestrator:
                 self._last_heartbeat = t0
                 self._silence_notices_this_turn = 0
                 self._last_heartbeat_signature = None
-                self._turn_activity = "talimat gönderildi"
+                self._turn_activity = "talimat gönderiliyor"
                 self._emit_progress(
                     f"Tur {turn}/{self.config.max_turns} [{self.state.current_phase}]: "
                     "Talimat Agent'a gönderiliyor ve sandbox çalışması bekleniyor..."
@@ -2761,8 +2909,12 @@ class AutopilotOrchestrator:
                 remaining = self._remaining_seconds()
                 if remaining is not None and remaining <= DEADLINE_MIN_TURN_SECONDS:
                     return await self._finish_deadline()
+                # İlk turun başlangıcı **kritik**: kullanıcı `/proje` ya da
+                # `/simdi` dedikten sonra "gerçekten başladı mı?" sorusunun
+                # cevabını anında görmeli. Sonraki turlar milestone frenine tabidir.
                 await self._notify_telegram(
-                    self._turn_start_line(turn, outgoing), kind="milestone"
+                    self._turn_start_line(turn, outgoing),
+                    kind="critical" if turn == 1 and not self.state.turns else "milestone",
                 )
                 agent_reply = await self._send_turn_with_retries(
                     outgoing, turn=turn
