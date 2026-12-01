@@ -28,13 +28,19 @@ AGENT_OPERATING_GUARDRAILS = (
     "canlı sunucu doğrulamasını kendi ortamında yap: sunucuyu start_process ile "
     "0.0.0.0'a bağla, önizleme proxy hostlarına izin ver, tarayıcı kodunda "
     "localhost/127.0.0.1 sabitleme (göreli URL kullan). bash'te ön planda takılan "
-    "sunucu veya etkileşimli onay bekleyen CLI çalıştırma."
+    "sunucu veya etkileşimli onay bekleyen CLI çalıştırma. "
+    "Uzun çalışma serbesttir: tek bir istek 1-2 saat sürebilir; süre doldu diye "
+    "yarıda bırakma, iş paketini bitir."
 )
 
 #: 2..N turlarında ajanın bağlam uzadığında unutmasını önleyen kısa hatırlatma.
 AGENT_FOLLOWUP_NO_ASK_GUARDRAIL = (
     "\n\nNot: ask_user/onay penceresi açma; kararı sen ver, kendi ortamında "
-    "çalıştırıp doğrula. Dosyalar ve sunucular duruyor, sıfırdan başlama."
+    "çalıştırıp doğrula. Dosyalar ve sunucular duruyor, sıfırdan başlama. "
+    "Tek küçük adımda durma: istenen iş paketini bitene kadar sürdür, "
+    "'sırada şu var' deyip turu kapatma. İş paketi tipik olarak 20-90 dakikalık "
+    "gerçek iştir (çok dosya + çalıştırma + doğrulama); tek dosya/tek komutla "
+    "dönmek erken bitirmedir."
 )
 
 #: Proje turları bittiğinde doğrudan Agent'tan sabah teslim özeti isteyen istem.

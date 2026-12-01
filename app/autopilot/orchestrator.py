@@ -228,8 +228,139 @@ def _summarize_one_line(text: str, limit: int = 160) -> str:
 #: yolda** (`RequestQueue`, `REQUEST_GAP_*`) uygulanır. Orkestratörün kendi tur
 #: aralığı bu yüzden küçüktür; ikisi birlikte eskiden tur başına ~45 sn saf
 #: bekleme üretiyordu (ölçüm: docs/DENGE_VE_3_HESAP_ANALIZ.md §2.2).
+
+def _flat(text: str) -> str:
+    return " ".join((text or "").replace("\u0130", "i").replace("\u0131", "i").lower().split())
+
+
+def _tool_evidence_text(reply: Any) -> str:
+    """Araç kayıtlarının doğrulama izi (şablon metni değil, gerçek çıktı).
+
+    `format_sandbox_evidence()` bilinçli olarak "test çalıştırdığını iddia
+    ediyorsa..." gibi uyarı cümleleri içerir; o metni kanıt saymak ajanın hiç
+    araç çalıştırmadığı turu bile "doğrulandı" gösteriyordu. Burada yalnız araç
+    alanları (komut özeti, çıktı önizlemesi, çıkış kodu) okunur.
+    """
+    chunks: list[str] = []
+    for tool in getattr(reply, "tools", []) or []:
+        parts = [
+            str(getattr(tool, "tool_name", "") or ""),
+            str(getattr(tool, "summary", "") or ""),
+            str(getattr(tool, "status", "") or ""),
+            str(getattr(tool, "stdout_preview", "") or ""),
+            str(getattr(tool, "stderr_preview", "") or ""),
+        ]
+        exit_code = getattr(tool, "exit_code", None)
+        if exit_code is not None:
+            parts.append(f"exit_code={exit_code}")
+        chunks.append(" ".join(part for part in parts if part))
+    return "\n".join(chunks)
+
+
+def _evidence_fingerprint(reply: Any) -> tuple[int, str]:
+    """Tur içi ilerleme ölçütü: araç sayısı + araç kanıt metni."""
+    return (len(getattr(reply, "tools", []) or []), _tool_evidence_text(reply))
+
+
+def _has_verification_evidence(evidence: str) -> bool:
+    """Doğrulama izi var mı (test çıktısı, HTTP kodu, sunucu satırı)?"""
+    haystack = _flat(evidence)
+    return any(marker in haystack for marker in MICRO_TURN_VERIFICATION_MARKERS)
+
+
+def is_micro_turn(reply: Any, *, elapsed: float) -> tuple[bool, str]:
+    """Ajan turu "tek küçük adım"da mı kapandı? (tur sayılmaması için)
+
+    Ölçüt kasıtlı olarak **kanıt** temelli: kısa süren ama test/HTTP çıktısı
+    üreten bir tur gerçek iştir. Buna karşılık araç çağırmadan, doğrulama
+    üretmeden kapanan ya da tek araçla "sırada şu var" diyen tur mikro turdur.
+    """
+    text = (reply.text or "").strip() if getattr(reply, "text", "") else ""
+    tools = len(getattr(reply, "tools", []) or [])
+    # Doğrulama **araç** ister: yalnız metinde "test geçti / 200 döndü" yazması
+    # kanıt değildir (ajan hiç çalışmamış olabilir). Araç varsa metin de sayılır,
+    # çünkü ajan çıktıyı özete taşır.
+    verified = tools > 0 and _has_verification_evidence(
+        f"{text}\n{_tool_evidence_text(reply)}"
+    )
+
+    if tools == 0 and not verified:
+        return True, "hiç araç çalıştırmadı, doğrulama yok"
+    if (
+        tools < MICRO_TURN_MIN_TOOL_CALLS
+        and not verified
+        and len(text) < MICRO_TURN_MIN_REPLY_CHARS
+    ):
+        return True, "tek araç, doğrulama yok"
+    if elapsed < MICRO_TURN_MIN_SECONDS and not verified:
+        return True, f"tur {elapsed / 60:.0f} dk sürdü, doğrulama yok"
+    return False, ""
+
+
+def build_continuation_nudge(
+    *, reason: str, attempt: int, limit: int
+) -> str:
+    """Aynı tur içinde ajana gönderilen **kısa** "durma, sürdür" mesajı.
+
+    Yeni tur değildir: tur numarası artmaz, geçmiş şişmez. Talimat **tekrar
+    edilmez** — Agent aynı sohbette duruyor ve orijinal iş paketini zaten
+    görüyor. Uzun talimatı her dürtmede yinelemek tur başına ~1.900 karakter
+    boşa token demekti (ölçüm: docs/AUTOPILOT.md §1.5.5).
+    """
+    return "\n".join(
+        [
+            "⏱️ AYNI TURDA DEVAM — tur sayılmadı, görev aynı.",
+            f"Tur erken kapandı: {reason}.",
+            "Şimdi: kalan maddeleri sırayla bitir, en az bir doğrulama komutu "
+            "(test/build/sunucu isteği) çalıştır ve çıktısını göster. "
+            "Madde listesi bitmeden yanıt verme.",
+            f"(Devam {attempt}/{limit})",
+        ]
+    )
+
+
+def merge_agent_replies(first: AgentMessage, second: AgentMessage) -> AgentMessage:
+    """Aynı turda birleşen iki ajana ait yanıtı tek kayda indirger."""
+    first_text = getattr(first, "text", "") or ""
+    second_text = getattr(second, "text", "") or ""
+    text = "\n\n".join(part for part in (first_text, second_text) if part)
+    return AgentMessage(
+        id=getattr(second, "id", "") or getattr(first, "id", ""),
+        role=getattr(second, "role", "") or getattr(first, "role", "") or "assistant",
+        text=text,
+        pending=bool(getattr(second, "pending", False)),
+        requires_review=bool(getattr(second, "requires_review", False)),
+        manifest_node_id=getattr(second, "manifest_node_id", None)
+        or getattr(first, "manifest_node_id", None),
+        started_at=getattr(first, "started_at", None),
+        completed_at=getattr(second, "completed_at", None)
+        or getattr(first, "completed_at", None),
+        tools=[
+            *(getattr(first, "tools", []) or []),
+            *(getattr(second, "tools", []) or []),
+        ],
+    )
+
 TURN_GAP_MIN_SECONDS = 0.0
 TURN_GAP_MAX_SECONDS = 3.0
+#: Mikro tur eşiği. Kullanıcı şikâyeti (2026-12): "sistem 3-5 dakikalık işi 20
+#: mesaja bölüyor, her tur tek küçük adım". Ajan turu bu eşiklerin altında
+#: kapanırsa **tur sayılmaz**: talimat aynı tur içinde sürdürülür.
+MICRO_TURN_MIN_TOOL_CALLS = 2
+#: Bir tur "iş paketi" sayılır: 10 dakikanın altında kapanan ve hiç doğrulama
+#: üretmeyen tur mikro turdur. Kullanıcı beklentisi: 1-2 saatlik tek çalışma
+#: normaldir; bu yüzden eşik dakikalar değil **on dakika** ölçeğindedir.
+MICRO_TURN_MIN_SECONDS = 600.0
+MICRO_TURN_MIN_REPLY_CHARS = 600
+#: Bir turda en fazla kaç kez "aynı turda devam" gönderilir (sonsuz döngü freni).
+MICRO_TURN_MAX_CONTINUATIONS = 4
+#: Doğrulama kanıtı sayılan işaretler. Varsa tur **gerçek iş** yapmış demektir;
+#: kısa sürmüş olsa bile mikro tur sayılmaz.
+MICRO_TURN_VERIFICATION_MARKERS: tuple[str, ...] = (
+    "exit_code", "exit code", "passed", "geçti", "gecdi", "failed", "hata",
+    "200", "201", "204", "404", "500", "test", "pytest", "npm run", "npm test",
+    "uvicorn", "curl", "http://", "https://", "localhost", "0.0.0.0", "sunucu",
+)
 #: Otomatik projeler artık 7–10 kısa turu teslim hedefi saymaz. 24 başlangıç
 #: zarfı ve dinamik uzatma, uzun Agent çalışmalarının yarım kesilmesini önler.
 DEFAULT_AUTOPILOT_MAX_TURNS = 24
@@ -476,6 +607,8 @@ class AutopilotTurnRecord:
     error_tool_count: int
     duration_seconds: float
     completed_at: str
+    #: Bu turda "aynı turda devam" kaç kez gönderildi (mikro tur birleştirme).
+    continuations: int = 0
 
 
 @dataclass(slots=True)
@@ -2636,6 +2769,46 @@ class AutopilotOrchestrator:
                 )
                 if agent_reply is None:
                     return self.state
+
+                # --- Mikro tur birleştirme -------------------------------------
+                # Ajan tek küçük adımda dönüp turu kapatırsa tur numarası
+                # ARTMAZ: aynı tur içinde "devam" talimatı gönderilir. Böylece
+                # 3-5 dakikalık iş 20 ayrı tura bölünmez (kullanıcı şikâyeti,
+                # 2026-12) ve tur bütçesi gerçek iş paketlerine harcanır.
+                continuations = 0
+                while continuations < MICRO_TURN_MAX_CONTINUATIONS:
+                    if self._stop_requested:
+                        break
+                    micro, micro_reason = is_micro_turn(
+                        agent_reply, elapsed=time.monotonic() - t0
+                    )
+                    if not micro:
+                        break
+                    before_fingerprint = _evidence_fingerprint(agent_reply)
+                    continuations += 1
+                    self._emit_progress(
+                        f"Tur {turn}: ajan erken durdu ({micro_reason}); "
+                        "tur sayılmadı, aynı turda sürdürülüyor "
+                        f"({continuations}/{MICRO_TURN_MAX_CONTINUATIONS})."
+                    )
+                    nudge = build_continuation_nudge(
+                        reason=micro_reason,
+                        attempt=continuations,
+                        limit=MICRO_TURN_MAX_CONTINUATIONS,
+                    )
+                    extra = await self._send_turn_with_retries(
+                        nudge, turn=turn
+                    )
+                    if extra is None:
+                        return self.state
+                    agent_reply = merge_agent_replies(agent_reply, extra)
+                    if _evidence_fingerprint(agent_reply) == before_fingerprint:
+                        # İlerleme yok: dürtmek sadece API ve ajan süresi yakar.
+                        self._emit_progress(
+                            f"Tur {turn}: dürtme ilerleme üretmedi, tur kapatılıyor."
+                        )
+                        break
+
                 elapsed = round(time.monotonic() - t0, 2)
                 evidence = format_sandbox_evidence(agent_reply)
 
@@ -2656,6 +2829,7 @@ class AutopilotOrchestrator:
                     error_tool_count=err_count,
                     duration_seconds=elapsed,
                     completed_at=_utc_iso(),
+                    continuations=continuations,
                 )
                 self.state.turns.append(record)
                 self.state.pending_turn = 0

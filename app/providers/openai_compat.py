@@ -38,6 +38,11 @@ class OpenAICompatProvider(BaseProvider):
         self._client = client
 
     @property
+    def output_cap(self) -> int:
+        """Bu yuvaya yazılabilecek en yüksek `max_tokens` (sağlayıcı tavanı dahil)."""
+        return self._max_output_tokens
+
+    @property
     def configured(self) -> bool:
         return bool(self.base_url and self.api_key and self.model)
 
