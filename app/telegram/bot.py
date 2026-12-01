@@ -18,6 +18,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 import httpx
@@ -55,8 +56,10 @@ _HELP = (
     "• /agent_test — Bellekteki Agent cURL oturumunun canlı sağlığını tekrar test et\n"
     "• /agent_test canlı — Sohbete gerçek yoklama gönder, cevabı kanıtla (kota harcar)\n"
     "• /bitir — Yapıştırılan (Telegram'ın böldüğü) tüm cURL parçalarını birleştir ve doğrula\n"
-    "• /tur oto | /tur <1-25> — Otomatik tur (Max projeye göre seçer) veya sabit tavan\n"
-    "• /gece — Yalnız 22:00–07:00 (TR) arasında çalıştır (artık isteğe bağlı)\n"
+    "• /tur oto | /tur <1-60> — Otomatik tur veya sabit emniyet zarfı\n"
+    "• /sure <1-168> — Uzun görev penceresi, saat (varsayılan 24)\n"
+    "• /baslangic simdi | YYYY-AA-GG SS:DD — Başlangıç (Türkiye saati)\n"
+    "• /gece — Yalnız 22:00–07:00 (TR) arasında çalıştır (isteğe bağlı)\n"
     "• /simdi [run_id] — 22:00'yi beklemeden hemen çalıştır / sıradaki projeyi uyandır\n"
     "• /devam [run_id] [simdi] — Taze cURL sonrası yarıda kalan projeyi kaldığı yerden sürdür\n"
     "• /projeler (veya /durum) — Çalışan, sırada bekleyen ve biten projeleri listele\n"
@@ -190,9 +193,11 @@ _CURL_TARGET_LABELS: dict[str, str] = {
 
 _STATUS_LABELS: dict[str, str] = {
     "starting": "⏳ Başlatılıyor",
+    "scheduled": "🗓️ Planlı Başlangıç Bekliyor",
     "waiting_window": "🌙 Gece Sırasında (22:00–07:00)",
     "running": "🔄 Çalışıyor",
-    "completed": "✅ Tamamlandı",
+    "completed": "✅ Kabul Edildi",
+    "deadline_reached": "⏰ Süre Doldu (Kanıtlı Teslim)",
     "max_turns_reached": "⏹️ Tur Sınırına Ulaştı",
     "stopped": "🛑 Durduruldu",
     "failed": "🔴 Hata / Takıldı",
@@ -223,6 +228,8 @@ class _ChatAutopilotSession:
     validated_domain: str = ""
     max_turns: int = DEFAULT_AUTOPILOT_MAX_TURNS
     auto_turns: bool = True
+    duration_hours: float = 24.0
+    scheduled_start_at: str = ""
     respect_night_window: bool = True
     updated_at: float = field(default_factory=time.monotonic)
 
@@ -236,6 +243,8 @@ class _ChatAutopilotSession:
         # Bir sonraki proje için güvenli varsayılanlara (otomatik tur + gece penceresi) dön:
         self.max_turns = DEFAULT_AUTOPILOT_MAX_TURNS
         self.auto_turns = True
+        self.duration_hours = 24.0
+        self.scheduled_start_at = ""
         self.respect_night_window = True
         self.updated_at = time.monotonic()
 
@@ -563,6 +572,12 @@ class TelegramBot:
                 return
             if command == "/tur":
                 await self._handle_turn_limit(chat_id, sess, arg)
+                return
+            if command == "/sure":
+                await self._handle_duration(chat_id, sess, arg)
+                return
+            if command == "/baslangic":
+                await self._handle_scheduled_start(chat_id, sess, arg)
                 return
             if command == "/gece":
                 await self._handle_night_mode(chat_id, sess, arg)
@@ -1327,6 +1342,54 @@ class TelegramBot:
             f"⚙️ Otopilot azami tur sayısı {turns} olarak ayarlandı.{extra}",
         )
 
+    async def _handle_duration(
+        self, chat_id: int, sess: _ChatAutopilotSession, arg: str
+    ) -> None:
+        cleaned = arg.strip().lower().removesuffix("saat").strip()
+        try:
+            hours = float(cleaned)
+        except ValueError:
+            await self.send_text(chat_id, "Kullanım: /sure <1 ile 168 saat arası>")
+            return
+        if not 1 <= hours <= 168:
+            await self.send_text(chat_id, "Çalışma süresi 1 ile 168 saat arasında olmalıdır.")
+            return
+        sess.duration_hours = hours
+        sess.updated_at = time.monotonic()
+        await self.send_text(
+            chat_id,
+            f"⏳ Çalışma penceresi {hours:g} saat oldu. Süre takvim saatidir; hedefler "
+            "kabul edilince sistem yeni tutarlı hedef seçip devam eder.",
+        )
+
+    async def _handle_scheduled_start(
+        self, chat_id: int, sess: _ChatAutopilotSession, arg: str
+    ) -> None:
+        cleaned = arg.strip()
+        if cleaned.lower() in {"", "simdi", "şimdi", "hemen"}:
+            sess.scheduled_start_at = ""
+            sess.updated_at = time.monotonic()
+            await self.send_text(chat_id, "⚡ Başlangıç zamanı: şimdi.")
+            return
+        try:
+            local = datetime.strptime(cleaned, "%Y-%m-%d %H:%M").replace(
+                tzinfo=timezone(timedelta(hours=3))
+            )
+        except ValueError:
+            await self.send_text(
+                chat_id, "Kullanım: /baslangic simdi veya /baslangic 2026-12-02 09:00"
+            )
+            return
+        if local <= datetime.now(local.tzinfo):
+            await self.send_text(chat_id, "Başlangıç zamanı gelecekte olmalıdır.")
+            return
+        sess.scheduled_start_at = local.isoformat()
+        sess.updated_at = time.monotonic()
+        await self.send_text(
+            chat_id,
+            "🗓️ Başlangıç planlandı: " + local.strftime("%Y-%m-%d %H:%M TR"),
+        )
+
     async def _handle_night_mode(
         self,
         chat_id: int,
@@ -1668,6 +1731,8 @@ class TelegramBot:
         agent_curl = sess.validated_curl
         max_turns = sess.max_turns
         auto_turns = sess.auto_turns
+        duration_hours = sess.duration_hours
+        scheduled_start_at = sess.scheduled_start_at
         respect_night = sess.respect_night_window
         try:
             response = await self.wrapper.post(
@@ -1677,6 +1742,9 @@ class TelegramBot:
                     "agent_curl": agent_curl,
                     "max_turns": max_turns,
                     "auto_turns": auto_turns,
+                    "duration_hours": duration_hours,
+                    "scheduled_start_at": scheduled_start_at or None,
+                    "evolution_mode": "coherent",
                     "respect_night_window": respect_night,
                 },
             )
@@ -1708,12 +1776,15 @@ class TelegramBot:
             if auto_turns
             else str(data.get("max_turns", max_turns))
         )
-        sched_desc = (
-            "🌙 Gece Penceresi (22:00–07:00 TR · hemen başlatmak için: /simdi "
-            f"{run_id})"
-            if respect_night
-            else "⚡ Anında Yürütme"
-        )
+        if scheduled_start_at:
+            sched_desc = "🗓️ Planlı başlangıç: " + scheduled_start_at
+        elif respect_night:
+            sched_desc = (
+                "🌙 Gece Penceresi (22:00–07:00 TR · hemen başlatmak için: /simdi "
+                f"{run_id})"
+            )
+        else:
+            sched_desc = "⚡ Anında yürütme"
         headline = (
             "🌙 Otopilot projesi gece sırasına alındı!"
             if respect_night and run_status == "waiting_window"
@@ -1778,7 +1849,7 @@ class TelegramBot:
                 block.append(f"  Proje: {idea}")
             if link:
                 block.append(f"  Agent: {link}")
-            if note and st in {"running", "starting", "waiting_window"}:
+            if note and st in {"running", "starting", "scheduled", "waiting_window"}:
                 block.append(f"  Son adım: {note}")
             elif item.get("morning_report_pending"):
                 block.append(f"  Sabah Raporu: 🌅 Hazır (07:00'de iletilecek · /rapor {rid})")
@@ -1816,6 +1887,13 @@ class TelegramBot:
             f"• Agent: {link}",
             f"• Fikir: {idea}",
         ]
+        if data.get("duration_hours"):
+            window = f"• Çalışma Penceresi: {data['duration_hours']:g} saat"
+            if data.get("deadline_at"):
+                window += f" · Bitiş: {str(data['deadline_at'])[:16].replace('T', ' ')} UTC"
+            lines.append(window)
+        if data.get("active_goal"):
+            lines.append(f"• Aktif Hedef #{data.get('goal_cycle', 0)}: {data['active_goal']}")
         if data.get("last_note"):
             lines.append(f"• Son Not: {data['last_note']}")
         if data.get("stop_reason"):

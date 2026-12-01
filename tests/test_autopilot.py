@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -2738,6 +2739,57 @@ def test_start_run_rejects_same_account_by_default() -> None:
         assert runs["active_count"] == 0
 
 
+def test_start_run_api_exposes_duration_schedule_and_goal_state() -> None:
+    """API 24 saatlik varsayılan bütçeyi, planlı başlangıcı ve hedef alanlarını taşımalı."""
+    max_cookie = _make_fake_supabase_cookie("slot1-keeper")
+    max_curl_1 = (
+        "curl 'https://target.example/nextjs-api/stream/create-evaluation' "
+        f"-H 'cookie: {max_cookie}' "
+        "-H 'referer: https://target.example/c/1' "
+        "--data-raw '{\"id\":\"1\",\"mode\":\"direct\",\"modelAId\":\"m1\","
+        "\"userMessage\":\"hi\",\"recaptchaV3Token\":\"rc-slot1\"}'"
+    )
+    settings = Settings(
+        api_keys=["sk-test-key"],
+        upstream_curl=max_curl_1,
+        allow_same_account_agent_max=True,
+    )
+    app = create_app(settings)
+    headers = {"Authorization": "Bearer sk-test-key"}
+    agent_curl = _build_windows_cmd_input_curl(sub="slot1-keeper")
+    start_at = datetime.now(timezone.utc) + timedelta(hours=3)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/autopilot/runs",
+            headers=headers,
+            json={
+                "project_idea": "Süreli ve planlı proje",
+                "agent_curl": agent_curl,
+                "duration_hours": 24,
+                "scheduled_start_at": start_at.isoformat(),
+                "evolution_mode": "coherent",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        run_id = resp.json()["run_id"]
+        detail = client.get(f"/v1/autopilot/runs/{run_id}", headers=headers).json()
+        assert detail["duration_hours"] == 24
+        assert detail["scheduled_start_at"]
+        assert detail["evolution_mode"] == "coherent"
+        assert detail["status"] in {"starting", "scheduled"}
+        # Süre doğrulaması: 0 veya 169 saat kabul edilmez.
+        bad = client.post(
+            "/v1/autopilot/runs",
+            headers=headers,
+            json={
+                "project_idea": "Geçersiz süre",
+                "agent_curl": agent_curl,
+                "duration_hours": 200,
+            },
+        )
+        assert bad.status_code == 422
+
+
 @pytest.mark.asyncio
 async def test_start_run_allows_same_account_when_guard_disabled() -> None:
     """Anahtar açıkken aynı hesapla koşu açılır (gece sırasında bekler, ağa çıkmaz)."""
@@ -2834,3 +2886,304 @@ def test_update_slot_same_account_guard_default_and_disabled() -> None:
         )
         assert allowed.status_code == 200
         assert allowed.json()["updated_slot"] == 2
+
+
+# ---------------------------------------------------------------------------
+# 12. Duvar saati bütçesi + tutarlı evrim: hedef kabulü, yeni hedef, süre sonu
+# ---------------------------------------------------------------------------
+
+
+def test_parse_max_decision_separates_goal_acceptance_from_project_completion() -> None:
+    """Hedef kabulü (<HEDEF_TAMAM>) proje kapanışı sayılmamalı."""
+    raw = (
+        "<DURUM>HEDEF_TAMAM</DURUM>\n"
+        "<ASAMA>2_YARATICI_DERINLIK</ASAMA>\n"
+        "<AKTIF_HEDEF>Harcama grafiği uçtan uca çalışsın.</AKTIF_HEDEF>\n"
+        "<OGRENILENLER>Kullanıcı kategori düzeltmek istiyor.</OGRENILENLER>\n"
+        "<FIKIR_DEFTERI>- Kategori düzeltme akışı\n- Aylık özet e-postası</FIKIR_DEFTERI>\n"
+        "<SONRAKI_HEDEF>Kategori düzeltme akışını kalıcı hale getir.</SONRAKI_HEDEF>\n"
+        "<DEGERLENDIRME>Grafik testleri exit_code=0.</DEGERLENDIRME>\n"
+        "<GUNCEL_HAFIZA>- [x] grafik</GUNCEL_HAFIZA>\n"
+        "<AJANA_MESAJ>Kategori düzeltmesini API'ye bağla.</AJANA_MESAJ>"
+    )
+    decision = parse_max_decision(raw)
+    assert decision.status == "HEDEF_TAMAM"
+    assert "Harcama grafiği" in decision.active_goal
+    assert "kategori düzeltmek" in decision.learnings
+    assert "Aylık özet" in decision.idea_ledger
+    assert decision.next_goal.startswith("Kategori düzeltme")
+    assert "Kategori düzeltmesini API" in decision.message_to_agent
+    # İç etiketler ajana sızmamalı
+    assert "SONRAKI_HEDEF" not in decision.message_to_agent
+
+    # Yeni hedef boşsa kabul geçersizdir (sessiz kapsam kaybı olmaz).
+    broken = parse_max_decision(
+        "<DURUM>HEDEF_TAMAM</DURUM><AJANA_MESAJ>Devam et.</AJANA_MESAJ>"
+    )
+    assert broken.status == "TAKILDI"
+
+
+def test_timed_turn_prompt_demands_goal_cycle_not_project_close() -> None:
+    prompt = build_turn_user_prompt(
+        project_idea="Kişisel finans",
+        turn=5,
+        max_turns=24,
+        current_phase="2_YARATICI_DERINLIK",
+        memory_summary=_roadmap_memory(),
+        turn_digests=[],
+        last_sent_to_agent="x",
+        agent_reply_text="y",
+        sandbox_evidence="z",
+        completed_turns=4,
+        auto_turns=True,
+        active_goal="Bütçe grafiği gerçek veriyle çalışsın.",
+        learnings="Kullanıcı kategori düzeltmek istiyor.",
+        idea_ledger="- Kategori düzeltme akışı",
+        timed_mission=True,
+    )
+    assert "[AKTİF HEDEF" in prompt
+    assert "Bütçe grafiği" in prompt
+    assert "Kategori düzeltme akışı" in prompt
+    assert "HEDEF_TAMAM" in prompt
+    assert "UZUN SÜRELİ HEDEF DÖNGÜSÜ" in prompt
+    assert "TAMAMLANDI yalnız" in prompt
+
+
+def test_autopilot_config_validates_duration_and_schedule() -> None:
+    AutopilotConfig(project_idea="x", max_turns=2, work_duration_seconds=24 * 3600).validate()
+    with pytest.raises(ValueError):
+        AutopilotConfig(project_idea="x", max_turns=2, work_duration_seconds=60).validate()
+    with pytest.raises(ValueError):
+        AutopilotConfig(
+            project_idea="x",
+            max_turns=2,
+            scheduled_start_at=datetime(2026, 12, 2, 9, 0),
+        ).validate()
+
+
+@pytest.mark.anyio
+async def test_timed_run_accepts_goal_then_continues_to_next_coherent_goal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hedef kabulü koşuyu bitirmemeli; yeni hedef bildirilmeli ve aynı koşu sürmeli."""
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    monkeypatch.setattr(AutopilotOrchestrator, "_sleep_interruptible", _no_wait)
+
+    alerts: list[str] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, label: str = "") -> None:
+            alerts.append(text)
+
+    bridge = _FakeMaxBridge(
+        [
+            # 1. tur talimatı
+            "<DURUM>DEVAM</DURUM>"
+            "<AKTIF_HEDEF>Bütçe grafiğini gerçek veriyle çalıştır.</AKTIF_HEDEF>"
+            "<OGRENILENLER>Kullanıcı kategori düzeltmek istiyor.</OGRENILENLER>"
+            "<FIKIR_DEFTERI>- Kategori düzeltme akışı</FIKIR_DEFTERI>"
+            "<AJANA_MESAJ>Grafiği gerçek veriyle bağla ve test et.</AJANA_MESAJ>",
+            # hedef kabul edildi -> yeni hedef
+            "<DURUM>HEDEF_TAMAM</DURUM>"
+            "<AKTIF_HEDEF>Bütçe grafiği gerçek veriyle çalıştı.</AKTIF_HEDEF>"
+            "<OGRENILENLER>Düzeltme akışı gerçek bir ihtiyaç.</OGRENILENLER>"
+            "<FIKIR_DEFTERI>- Kategori düzeltme akışı</FIKIR_DEFTERI>"
+            "<SONRAKI_HEDEF>Kategori düzeltme akışını kalıcı hale getir.</SONRAKI_HEDEF>"
+            "<DEGERLENDIRME>Grafik testleri exit_code=0.</DEGERLENDIRME>"
+            "<AJANA_MESAJ>Kategori düzeltme akışını API ve arayüze bağla.</AJANA_MESAJ>",
+            # süre sürerken proje kapanışı reddedilir; yeni hedef istenir
+            "<DURUM>TAMAMLANDI</DURUM>"
+            "<DEGERLENDIRME>Tümü bitti.</DEGERLENDIRME>",
+            "<DURUM>HEDEF_TAMAM</DURUM>"
+            "<AKTIF_HEDEF>Kategori düzeltme akışı çalışıyor.</AKTIF_HEDEF>"
+            "<OGRENILENLER>Düzeltme akışı kabul gördü.</OGRENILENLER>"
+            "<FIKIR_DEFTERI>- Aylık özet e-postası</FIKIR_DEFTERI>"
+            "<SONRAKI_HEDEF>Aylık özet e-postasını taslakla.</SONRAKI_HEDEF>"
+            "<DEGERLENDIRME>Düzeltme testleri exit_code=0.</DEGERLENDIRME>"
+            "<AJANA_MESAJ>Aylık özet taslağını oluştur.</AJANA_MESAJ>",
+        ],
+        sub="max-timed-sub",
+    )
+
+    base = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    clock = {"now": base}
+
+    class _AdvancingAgent(_FlakyAgent):
+        async def send_and_wait(self, text: str, *, on_delta: Any = None) -> Any:
+            # Her Agent turu 2 saat sürer: 6 saatlik bütçe 3 turda dolar.
+            clock["now"] = clock["now"] + timedelta(hours=2)
+            return await super().send_and_wait(text, on_delta=on_delta)
+
+    cfg = AutopilotConfig(
+        project_idea="Kişisel finans panosu",
+        max_turns=6,
+        auto_turns=True,
+        min_turns_before_complete=1,
+        work_duration_seconds=6 * 3600,
+        enable_handoff_report=False,
+        gap_min_seconds=0.0,
+        gap_max_seconds=0.0,
+        state_file=tmp_path / "timed.json",
+    )
+    orch = AutopilotOrchestrator(
+        config=cfg,
+        agent=_AdvancingAgent(failures=0),  # type: ignore[arg-type]
+        max_bridge=bridge,
+        alerter=_Alerter(),  # type: ignore[arg-type]
+        now_fn=lambda: clock["now"],
+    )
+    state = await orch.run()
+
+    assert state.goal_cycle == 3
+    assert len(state.goal_history) == 2
+    assert "Bütçe grafiği" in state.goal_history[0]["goal"]
+    assert "Aylık özet" in state.active_goal
+    assert "Kategori düzeltme" in state.goal_history[1]["goal"]
+    assert any("Yeni hedef" in note for note in alerts)
+    assert state.work_started_at and state.deadline_at
+    # Koşu durumu hedef kabulüyle kapanmadı; süre sonunda kanıtlı teslimle kapandı.
+    assert state.status == "deadline_reached"
+    assert state.turns and len(state.turns) >= 2
+
+
+@pytest.mark.anyio
+async def test_timed_run_does_not_open_new_goal_in_final_reserve(tmp_path: Path) -> None:
+    """Son dilimde yeni kapsam açılmaz; doğrulama/sağlamlaştırma istenir."""
+    cfg = AutopilotConfig(
+        project_idea="Sigorta dilimi",
+        max_turns=4,
+        work_duration_seconds=24 * 3600,
+        gap_min_seconds=0.0,
+        gap_max_seconds=0.0,
+        state_file=tmp_path / "reserve.json",
+    )
+    start = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    orch = AutopilotOrchestrator(
+        config=cfg,
+        agent=SimpleNamespace(config=SimpleNamespace(target_domain="t.test", chat_id="c1")),
+        max_bridge=SimpleNamespace(),
+        now_fn=lambda: start,
+    )
+    orch.state.work_duration_seconds = 24 * 3600
+    orch.state.work_started_at = start.isoformat()
+    orch.state.deadline_at = (start + timedelta(hours=24)).isoformat()
+    orch.state.active_goal = "Mevcut hedef"
+    orch.state.turns = []
+    orch._now_fn = lambda: start + timedelta(hours=23, minutes=30)
+
+    decision = parse_max_decision(
+        "<DURUM>HEDEF_TAMAM</DURUM>"
+        "<SONRAKI_HEDEF>Yepyeni büyük bir modül.</SONRAKI_HEDEF>"
+        "<DEGERLENDIRME>Bitti.</DEGERLENDIRME>"
+        "<AJANA_MESAJ>Yeni modülü kur.</AJANA_MESAJ>"
+    )
+    guarded = await orch._guard_premature_completion(
+        decision,
+        completed_turns=3,
+        last_sent="x",
+        agent_reply=SimpleNamespace(text="y", tools=[]),  # type: ignore[arg-type]
+        sandbox_evidence="z",
+    )
+    assert guarded.status == "DEVAM"
+    assert "doğrulaması" in guarded.active_goal
+    # Mevcut hedef kanıtla kabul edildi ama son dilimde yeni kapsam AÇILMADI.
+    assert [h["goal"] for h in orch.state.goal_history] == ["Mevcut hedef"]
+    assert "Yepyeni büyük bir modül" not in orch.state.active_goal
+
+
+@pytest.mark.anyio
+async def test_scheduled_start_waits_then_sets_wall_clock_deadline(tmp_path: Path) -> None:
+    """Planlı başlangıç beklenmeli; süre planlanan andan itibaren işlemeli."""
+    start = datetime(2026, 12, 2, 6, 0, tzinfo=timezone.utc)  # 09:00 TR
+    cfg = AutopilotConfig(
+        project_idea="Planlı iş",
+        max_turns=2,
+        work_duration_seconds=24 * 3600,
+        scheduled_start_at=start,
+        gap_min_seconds=0.0,
+        gap_max_seconds=0.0,
+        state_file=tmp_path / "scheduled.json",
+    )
+    clock = {"now": datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)}
+
+    async def _sleep(seconds: float) -> None:
+        clock["now"] = clock["now"] + timedelta(seconds=seconds)
+
+    orch = AutopilotOrchestrator(
+        config=cfg,
+        agent=SimpleNamespace(config=SimpleNamespace(target_domain="t.test", chat_id="c1")),
+        max_bridge=SimpleNamespace(),
+        now_fn=lambda: clock["now"],
+        sleep_fn=_sleep,
+    )
+    assert await orch._wait_for_scheduled_start_if_needed() is True
+    assert clock["now"] == start
+    assert datetime.fromisoformat(orch.state.deadline_at) == start + timedelta(hours=24)
+    assert orch.state.work_started_at
+
+
+@pytest.mark.anyio
+async def test_deadline_reached_returns_partial_delivery_not_completion(tmp_path: Path) -> None:
+    cfg = AutopilotConfig(
+        project_idea="Süre sonu",
+        max_turns=2,
+        work_duration_seconds=24 * 3600,
+        enable_handoff_report=False,
+        state_file=tmp_path / "deadline.json",
+    )
+    start = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    orch = AutopilotOrchestrator(
+        config=cfg,
+        agent=SimpleNamespace(config=SimpleNamespace(target_domain="t.test", chat_id="c1")),
+        max_bridge=SimpleNamespace(),
+        now_fn=lambda: start + timedelta(hours=25),
+    )
+    orch.state.work_started_at = start.isoformat()
+    orch.state.deadline_at = (start + timedelta(hours=24)).isoformat()
+    assert await orch._wait_for_scheduled_start_if_needed() is True
+    state = await orch._finish_deadline()
+    assert state.status == "deadline_reached"
+    assert state.status != "completed"
+    assert "Çalışma penceresi doldu" in state.stop_reason
+
+
+def test_run_state_roundtrips_goal_ledger_and_deadline() -> None:
+    start = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    state = AutopilotRunState(
+        run_id="run-evolution",
+        chat_id="chat-evolution",
+        project_idea="Evrim",
+        max_turns=10,
+        work_duration_seconds=24 * 3600,
+        scheduled_start_at=start.isoformat(),
+        evolution_mode="coherent",
+    )
+    state.work_started_at = start.isoformat()
+    state.deadline_at = (start + timedelta(hours=24)).isoformat()
+    state.active_goal = "Kategori düzeltme akışı"
+    state.learnings = "Kullanıcı elle düzeltme istiyor."
+    state.idea_ledger = "- Aylık özet"
+    state.goal_cycle = 2
+    state.goal_history = [
+        {
+            "cycle": "1",
+            "goal": "Bütçe grafiği",
+            "evidence": "exit_code=0",
+            "learnings": "Düzeltme ihtiyacı",
+            "idea_ledger": "- Aylık özet",
+            "next_goal_rationale": "Gerçek kullanım",
+            "completed_at": start.isoformat(),
+        }
+    ]
+    restored = AutopilotRunState.from_dict(state.to_dict())
+    assert restored.work_duration_seconds == 24 * 3600
+    assert restored.deadline_at == state.deadline_at
+    assert restored.active_goal == "Kategori düzeltme akışı"
+    assert restored.goal_cycle == 2
+    assert restored.goal_history[0]["goal"] == "Bütçe grafiği"
+    assert restored.evolution_mode == "coherent"

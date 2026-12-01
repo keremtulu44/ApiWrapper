@@ -184,6 +184,9 @@ MAX_TRANSIENT_TURN_RETRIES = 2
 MAX_TURN_EXTENSIONS = MAX_AUTOPILOT_TURNS - 1
 #: Tur tavanı dolunca otomatik modda eklenecek tur sayısı.
 TURN_LIMIT_AUTO_EXTEND = 3
+#: Süre bütçesinin sonunda yeni bir Agent turu başlatmak için gereken asgari süre.
+#: Bundan az süre kaldıysa tur yarıda kesilmez; kanıtlı teslim raporu üretilir.
+DEADLINE_MIN_TURN_SECONDS = 300.0
 #: Tur sürerken "ne olduğu / ne kadar kaldı" bilgisini Telegram'a kaç saniyede
 #: bir yazacağız. 0 = kapalı. Kullanıcı geri bildirimi: uzun turda hiçbir şey
 #: görünmediği için süreç anlaşılmıyordu.
@@ -212,6 +215,10 @@ class AutopilotConfig:
     # varsayılanı otomatik moddur. Böylece açıkça sabit tavan veren çağrılar uzamaz.
     auto_turns: bool = False
     min_turns_before_complete: int | None = None
+    # None eski/tek-hedef davranışıdır; kullanıcıya dönük API varsayılanı 24 saattir.
+    work_duration_seconds: float | None = None
+    scheduled_start_at: datetime | None = None
+    evolution_mode: str = "coherent"
     respect_night_window: bool = False
     night_start_hour: int = 22
     night_end_hour: int = 7
@@ -251,6 +258,14 @@ class AutopilotConfig:
             or self.min_turns_before_complete > self.max_turns
         ):
             raise ValueError("min_turns_before_complete 1 ile max_turns arasında olmalıdır.")
+        if self.work_duration_seconds is not None and not (
+            3600 <= self.work_duration_seconds <= 7 * 24 * 3600
+        ):
+            raise ValueError("Çalışma süresi 1 saat ile 7 gün arasında olmalıdır.")
+        if self.scheduled_start_at is not None and self.scheduled_start_at.tzinfo is None:
+            raise ValueError("scheduled_start_at saat dilimi içermelidir.")
+        if self.evolution_mode not in {"coherent", "conservative"}:
+            raise ValueError("evolution_mode coherent veya conservative olmalıdır.")
         if not (0 <= self.night_start_hour <= 23 and 0 <= self.night_end_hour <= 23):
             raise ValueError("night_start_hour / night_end_hour 0..23 aralığında olmalıdır.")
         if self.gap_min_seconds < 0 or self.gap_max_seconds < self.gap_min_seconds:
@@ -327,6 +342,16 @@ class AutopilotRunState:
     planned_turns: int = 0
     auto_turns: bool = False
     respect_night_window: bool = False
+    work_duration_seconds: float | None = None
+    scheduled_start_at: str = ""
+    work_started_at: str = ""
+    deadline_at: str = ""
+    evolution_mode: str = "coherent"
+    active_goal: str = ""
+    learnings: str = ""
+    idea_ledger: str = ""
+    goal_cycle: int = 0
+    goal_history: list[dict[str, str]] = field(default_factory=list)
     current_phase: str = "1_VIZYON_VE_CEKIRDEK"
     memory_summary: str = ""
     evening_plan: str = ""
@@ -374,6 +399,24 @@ class AutopilotRunState:
             planned_turns=int(data.get("planned_turns") or 0),
             auto_turns=bool(data.get("auto_turns", False)),
             respect_night_window=bool(data.get("respect_night_window", False)),
+            work_duration_seconds=(
+                float(data["work_duration_seconds"])
+                if data.get("work_duration_seconds") is not None
+                else None
+            ),
+            scheduled_start_at=str(data.get("scheduled_start_at") or ""),
+            work_started_at=str(data.get("work_started_at") or ""),
+            deadline_at=str(data.get("deadline_at") or ""),
+            evolution_mode=str(data.get("evolution_mode") or "coherent"),
+            active_goal=str(data.get("active_goal") or ""),
+            learnings=str(data.get("learnings") or ""),
+            idea_ledger=str(data.get("idea_ledger") or ""),
+            goal_cycle=int(data.get("goal_cycle") or 0),
+            goal_history=[
+                {str(k): str(v) for k, v in item.items()}
+                for item in (data.get("goal_history") or [])
+                if isinstance(item, dict)
+            ],
             current_phase=str(data.get("current_phase") or "1_VIZYON_VE_CEKIRDEK"),
             memory_summary=str(data.get("memory_summary") or ""),
             evening_plan=str(data.get("evening_plan") or ""),
@@ -469,6 +512,11 @@ class AutopilotOrchestrator:
             self.state.max_turns = config.max_turns
             self.state.auto_turns = config.auto_turns
             self.state.respect_night_window = config.respect_night_window
+            if config.work_duration_seconds is not None:
+                self.state.work_duration_seconds = config.work_duration_seconds
+            self.state.evolution_mode = config.evolution_mode
+            if config.scheduled_start_at is not None and not self.state.scheduled_start_at:
+                self.state.scheduled_start_at = config.scheduled_start_at.isoformat()
             if not self.state.target_domain:
                 self.state.target_domain = agent.config.target_domain
         else:
@@ -480,6 +528,13 @@ class AutopilotOrchestrator:
                 max_turns=config.max_turns,
                 auto_turns=config.auto_turns,
                 respect_night_window=config.respect_night_window,
+                work_duration_seconds=config.work_duration_seconds,
+                scheduled_start_at=(
+                    config.scheduled_start_at.isoformat()
+                    if config.scheduled_start_at is not None
+                    else ""
+                ),
+                evolution_mode=config.evolution_mode,
             )
 
     def request_stop(self) -> None:
@@ -491,6 +546,9 @@ class AutopilotOrchestrator:
         """Gece penceresini bekleyen koşuyu derhal uyandırıp gündüz de çalıştırır."""
         self.config.respect_night_window = False
         self.state.respect_night_window = False
+        if self.state.scheduled_start_at and not self.state.work_started_at:
+            # Kullanıcı "şimdi başlat" dedi: planlı başlangıç öne çekilir.
+            self.state.scheduled_start_at = self._now_fn().isoformat()
         self._wake_event.set()
 
     def _current_min_turns(self) -> int:
@@ -502,6 +560,156 @@ class AutopilotOrchestrator:
             floor = min(self.config.max_turns, max(min(4, self.config.max_turns), base))
             return max(1, floor)
         return self.config.effective_min_turns
+
+    @property
+    def _timed_mission(self) -> bool:
+        return self.config.work_duration_seconds is not None
+
+    def _deadline_reached(self) -> bool:
+        if not self.state.deadline_at:
+            return False
+        return self._now_fn() >= datetime.fromisoformat(self.state.deadline_at)
+
+    def _remaining_seconds(self) -> float | None:
+        if not self.state.deadline_at:
+            return None
+        return max(
+            0.0,
+            (datetime.fromisoformat(self.state.deadline_at) - self._now_fn()).total_seconds(),
+        )
+
+    def _in_final_reserve(self) -> bool:
+        """Teslim öncesi sigorta dilimi: yeni büyük hedef açmak yerine doğrulama yapılır."""
+        remaining = self._remaining_seconds()
+        if remaining is None:
+            return False
+        duration = self.state.work_duration_seconds or self.config.work_duration_seconds or 0
+        reserve = max(1800.0, min(3 * 3600.0, duration * 0.1))
+        return remaining <= reserve
+
+    async def _wait_for_scheduled_start_if_needed(self) -> bool:
+        if self.state.work_started_at:
+            if self.config.work_duration_seconds is not None and not self.state.deadline_at:
+                # Eski checkpoint: başlangıç yazılmış ama bitiş hesaplanmamış.
+                self.state.deadline_at = (
+                    datetime.fromisoformat(self.state.work_started_at)
+                    + timedelta(seconds=self.config.work_duration_seconds)
+                ).isoformat()
+                self._persist_state()
+            return not self._stop_requested
+        planned = (
+            datetime.fromisoformat(self.state.scheduled_start_at)
+            if self.state.scheduled_start_at
+            else self._now_fn()
+        )
+        if self._now_fn() < planned:
+            self.state.status = "scheduled"
+            self._emit_progress(
+                "🗓️ Planlanan başlangıç bekleniyor: "
+                + planned.astimezone(TR_TZ).strftime("%Y-%m-%d %H:%M TR")
+            )
+        while not self._stop_requested and self._now_fn() < planned:
+            step = min(30.0, max(1.0, (planned - self._now_fn()).total_seconds()))
+            if self._sleep_fn is not None:
+                await self._sleep_fn(step)
+            else:
+                self._wake_event.clear()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self._wake_event.wait(), timeout=step)
+        if self._stop_requested:
+            return False
+        now = self._now_fn()
+        self.state.work_started_at = max(now, planned).isoformat()
+        if self.config.work_duration_seconds is not None and not self.state.deadline_at:
+            self.state.deadline_at = (
+                planned + timedelta(seconds=self.config.work_duration_seconds)
+            ).isoformat()
+        self.state.status = "running"
+        self._persist_state()
+        return True
+
+    def _apply_product_state(self, decision: MaxDecision) -> None:
+        if decision.active_goal.strip():
+            self.state.active_goal = decision.active_goal.strip()
+        if decision.learnings.strip():
+            self.state.learnings = decision.learnings.strip()
+        if decision.idea_ledger.strip():
+            self.state.idea_ledger = decision.idea_ledger.strip()
+
+    def _remaining_seconds_note(self) -> str:
+        remaining = self._remaining_seconds()
+        if remaining is None:
+            return "Süre sınırı yok; hedefler kabul edildikçe döngü sürer."
+        return f"Kalan süre: {remaining / 3600:.1f} saat"
+
+    async def _advance_completed_goal(self, decision: MaxDecision) -> MaxDecision:
+        old_goal = self.state.active_goal or decision.active_goal or "Önceki ürün hedefi"
+        self.state.goal_history.append(
+            {
+                "cycle": str(self.state.goal_cycle or 1),
+                "goal": old_goal,
+                "evidence": decision.evaluation,
+                "learnings": decision.learnings or self.state.learnings,
+                "idea_ledger": decision.idea_ledger or self.state.idea_ledger,
+                "next_goal_rationale": decision.raw_response[-400:],
+                "completed_at": _utc_iso(),
+            }
+        )
+        self.state.goal_cycle = max(1, self.state.goal_cycle) + 1
+        next_goal = decision.next_goal.strip()
+        self._apply_product_state(decision)
+        self.state.active_goal = next_goal
+        self._persist_state()
+        await self._notify_telegram(
+            "\n".join(
+                [
+                    f"✅ Hedef {self.state.goal_cycle - 1} kabul edildi",
+                    f"Tamamlanan: {_summarize_one_line(old_goal, 180)}",
+                    f"➡️ Yeni hedef: {_summarize_one_line(self.state.active_goal, 180)}",
+                    self._remaining_seconds_note(),
+                "Ürün sahibi onayı beklenmeden tutarlı evrim döngüsü devam ediyor.",
+                ]
+            )
+        )
+        decision.status = "DEVAM"
+        decision.active_goal = self.state.active_goal
+        return decision
+
+    async def _finish_deadline(self) -> AutopilotRunState:
+        accepted = len(self.state.goal_history)
+        self.state.status = "deadline_reached"
+        self.state.stop_reason = (
+            f"Çalışma penceresi doldu; {accepted} hedef kanıtla kabul edildi ve mevcut "
+            "kararlı durum teslim edildi. Sürenin dolması tek başına tamamlanma sayılmaz."
+        )
+        self._emit_progress("⏰ Çalışma süresi doldu; kanıtlı teslim hazırlanıyor.")
+        ledger = [
+            "• Hedef "
+            f"{item.get('cycle', '?')} kabul: "
+            f"{_summarize_one_line(item.get('goal', ''), 120)}"
+            for item in self.state.goal_history[-8:]
+        ]
+        await self._notify_telegram(
+            "\n".join(
+                [
+                    "⏰ Çalışma penceresi doldu — kısmi ama kanıtlı teslim",
+                    *self._project_header_lines(),
+                    f"Kabul edilen hedef sayısı: {accepted}",
+                    *ledger,
+                    (
+                        "Aktif (yarıda kalan) hedef: "
+                        f"{_summarize_one_line(self.state.active_goal, 160)}"
+                        if self.state.active_goal
+                        else ""
+                    ),
+                    "Süre dolması tamamlanma değildir; kalan fikirler defterde korunuyor.",
+                ]
+            ).strip()
+        )
+        await self._collect_and_dispatch_morning_report(
+            headline="⏰ Süre Sonu Teslim Raporu"
+        )
+        return self.state
 
     async def _wait_for_night_window_if_needed(self, *, stage_note: str) -> bool:
         """Gece penceresi (`22:00–07:00` TR) kapalıysa açılana dek `max`'a dokunmadan bekler.
@@ -610,7 +818,10 @@ class AutopilotOrchestrator:
             self.config.enable_handoff_report
             and len(self.state.turns) >= 1
             and not self._stop_requested
-            and (self.state.status == "completed" or self.config.respect_night_window)
+            and (
+                self.state.status in {"completed", "deadline_reached"}
+                or self.config.respect_night_window
+            )
         )
         if should_ask_agent and not self.state.handoff_report.strip():
             try:
@@ -1057,12 +1268,20 @@ class AutopilotOrchestrator:
             user_prompt=user_prompt,
         )
         decision = parse_max_decision(raw, fallback_memory=self.state.memory_summary)
+        self._apply_product_state(decision)
+        if not self.state.active_goal:
+            self.state.active_goal = "Çekirdek ürün akışını çalışır ve kanıtlanmış hale getir."
+        if self.state.goal_cycle == 0:
+            self.state.goal_cycle = 1
         if self.config.auto_turns and decision.planned_turns is not None:
             low_floor = min(AUTO_PLAN_MIN_TURNS, self.config.max_turns)
             self.state.planned_turns = max(
                 low_floor, min(self.config.max_turns, decision.planned_turns)
             )
-        if decision.status == "TAMAMLANDI" or not decision.message_to_agent.strip():
+        if (
+            decision.status in {"TAMAMLANDI", "HEDEF_TAMAM"}
+            or not decision.message_to_agent.strip()
+        ):
             # Başlangıçta henüz hiçbir tur çalışmadan TAMAMLANDI dönülemez
             decision = MaxDecision(
                 status="DEVAM",
@@ -1122,6 +1341,10 @@ class AutopilotOrchestrator:
             min_turns=self._current_min_turns(),
             planned_turns=self.state.planned_turns or None,
             auto_turns=self.config.auto_turns,
+            active_goal=self.state.active_goal,
+            learnings=self.state.learnings,
+            idea_ledger=self.state.idea_ledger,
+            timed_mission=self._timed_mission,
             has_interactive_blocker=has_blocker,
             early_exit_rejection_note=early_exit_rejection_note,
         )
@@ -1149,6 +1372,10 @@ class AutopilotOrchestrator:
                 min_turns=self._current_min_turns(),
                 planned_turns=self.state.planned_turns or None,
                 auto_turns=self.config.auto_turns,
+                active_goal=self.state.active_goal,
+                learnings=self.state.learnings,
+                idea_ledger=self.state.idea_ledger,
+                timed_mission=self._timed_mission,
                 has_interactive_blocker=has_blocker,
                 early_exit_rejection_note=early_exit_rejection_note,
             )
@@ -1156,7 +1383,9 @@ class AutopilotOrchestrator:
                 system_prompt=MAX_SYSTEM_PROMPT,
                 user_prompt=fallback_prompt,
             )
-        return parse_max_decision(raw, fallback_memory=self.state.memory_summary)
+        decision = parse_max_decision(raw, fallback_memory=self.state.memory_summary)
+        self._apply_product_state(decision)
+        return decision
 
     async def _guard_premature_completion(
         self,
@@ -1168,12 +1397,36 @@ class AutopilotOrchestrator:
         sandbox_evidence: str,
         anti_loop_warning: str = "",
     ) -> MaxDecision:
-        """Olgunluk kapısından önce gelen erken `TAMAMLANDI` kararlarını durdurur."""
+        """Erken proje kapanışını engeller ve kabul edilen hedefi yeni hedefe bağlar."""
+        in_reserve = self._timed_mission and self._in_final_reserve()
+        if decision.status == "HEDEF_TAMAM":
+            if in_reserve:
+                return self._final_hardening_decision(decision)
+            return await self._advance_completed_goal(decision)
+
         min_turns = self._current_min_turns()
         if (
+            decision.status == "TAMAMLANDI"
+            and self._timed_mission
+            and (in_reserve or self._deadline_reached())
+        ):
+            # Sigorta diliminde/bitişte bağımsız kabul tamamlanabilir.
+            return decision
+        timed_early_close = (
+            self._timed_mission
+            and decision.status == "TAMAMLANDI"
+            and not self._deadline_reached()
+            and not in_reserve
+        )
+        if (
             decision.status != "TAMAMLANDI"
-            or completed_turns >= min_turns
-            or completed_turns >= self.config.max_turns
+            or (
+                not timed_early_close
+                and (
+                    completed_turns >= min_turns
+                    or completed_turns >= self.config.max_turns
+                )
+            )
         ):
             return decision
 
@@ -1190,16 +1443,20 @@ class AutopilotOrchestrator:
             f"Tur {completed_turns}: Erken bitirme engellendi "
             f"({completed_turns}/{min_turns} olgunluk kapısı); derinleştirme adımı alınıyor..."
         )
-        rejection_note = (
-            f"Az önce {completed_turns}. tur sonunda erken <DURUM>TAMAMLANDI</DURUM> verdin, "
-            f"ancak bu koşuda asgari ürün olgunluk kapısı {min_turns} turdur! "
-            "İlk çalışır iskelette projeyi bitirip kaçmak kesinlikle yasaktır. "
-            "Mevcut uygulamayı incele ve tekrara düşmeden ürünü sıradanlıktan çıkaracak "
-            "YARATICI İMZA ÖZELLİK (2_YARATICI_DERINLIK), UX/uç durum/etkileşim cilası "
-            "(3_DENEYIM_VE_CILA) veya gerçek uçtan uca test + 0.0.0.0 canlı sunucu "
-            "doğrulaması (4_DOGRULAMA_VE_SUNUCU) adımlarından sıradakini "
-            "<DURUM>DEVAM</DURUM> ve dolu bir <AJANA_MESAJ> ile üret."
-        )
+        if timed_early_close:
+            rejection_note = (
+                "Aktif hedef bitmiş olabilir ama uzun süreli çalışma penceresi sürüyor. "
+                "Bütün projeye TAMAMLANDI deme. Bu hedefi HEDEF_TAMAM olarak kabul et; "
+                "çalışırken öğrenilenlerden ürünün çekirdek vaadiyle tutarlı en değerli "
+                "yeni hedefi SONRAKI_HEDEF içine seç ve onu başlatan AJANA_MESAJ üret."
+            )
+        else:
+            rejection_note = (
+                f"Az önce {completed_turns}. tur sonunda erken TAMAMLANDI verdin; "
+                f"asgari ürün olgunluk kapısı {min_turns} turdur. İlk iskelette kaçma; "
+                "imza özellik, UX/uç durum veya gerçek test + canlı sunucu kanıtından "
+                "sıradakini DEVAM ve dolu AJANA_MESAJ ile üret."
+            )
         retried = await self._ask_max_for_next_step(
             completed_turns=completed_turns,
             last_sent=last_sent,
@@ -1208,6 +1465,8 @@ class AutopilotOrchestrator:
             anti_loop_warning=anti_loop_warning,
             early_exit_rejection_note=rejection_note,
         )
+        if retried.status == "HEDEF_TAMAM":
+            return await self._advance_completed_goal(retried)
         if retried.status == "DEVAM" and retried.message_to_agent.strip():
             return retried
 
@@ -1227,6 +1486,38 @@ class AutopilotOrchestrator:
             ),
             raw_response=retried.raw_response,
         )
+
+    def _final_hardening_decision(self, decision: MaxDecision) -> MaxDecision:
+        """Son dilimde yeni kapsam açtırmaz; doğrulama ve stabil teslim istetir."""
+        self._emit_progress(
+            "🛡️ Teslim öncesi sigorta dilimi: yeni hedef yerine doğrulama ve sağlamlaştırma."
+        )
+        if decision.status == "HEDEF_TAMAM" and self.state.active_goal:
+            self.state.goal_history.append(
+                {
+                    "cycle": str(self.state.goal_cycle or 1),
+                    "goal": self.state.active_goal,
+                    "evidence": decision.evaluation,
+                    "learnings": decision.learnings or self.state.learnings,
+                    "idea_ledger": decision.idea_ledger or self.state.idea_ledger,
+                    "next_goal_rationale": decision.raw_response[-400:],
+                    "completed_at": _utc_iso(),
+                }
+            )
+            self.state.goal_cycle = max(1, self.state.goal_cycle) + 1
+        self._apply_product_state(decision)
+        self.state.active_goal = (
+            "Teslim öncesi regresyon, güvenlik, performans ve çalıştırma doğrulaması"
+        )
+        decision.status = "DEVAM"
+        decision.active_goal = self.state.active_goal
+        decision.message_to_agent = build_early_exit_fallback_instruction(
+            project_idea=self.state.project_idea,
+            completed_turns=len(self.state.turns),
+            max_turns=self.config.max_turns,
+        )
+        self._persist_state()
+        return decision
 
     def _auto_extend_on_turn_limit(self) -> bool:
         """Tur tavanı dolduğunda ürün bitmediyse otomatik olarak tur ekler.
@@ -1394,6 +1685,11 @@ class AutopilotOrchestrator:
         """Otopilot döngüsünü baştan (veya `resume_state`'ten) sonuna dek yürütür."""
         self._verify_separate_accounts()
 
+        if not await self._wait_for_scheduled_start_if_needed():
+            return await self._finish_stopped("Planlanan başlangıcı beklerken durduruldu.")
+        if self._deadline_reached():
+            return await self._finish_deadline()
+
         # Gece penceresi aktifse ve saat henüz 22:00 olmadıysa hiçbir ağ bağlantısı
         # ve Max çağrısı yapmadan pencere açılışını bekle.
         if not await self._wait_for_night_window_if_needed(stage_note="başlangıç öncesi"):
@@ -1408,7 +1704,12 @@ class AutopilotOrchestrator:
         try:
             return await self._run_inside_slot()
         except asyncio.CancelledError:
-            if self.state.status not in {"completed", "max_turns_reached", "failed"}:
+            if self.state.status not in {
+                "completed",
+                "deadline_reached",
+                "max_turns_reached",
+                "failed",
+            }:
                 self.state.status = "stopped"
                 if not self.state.stop_reason:
                     self.state.stop_reason = "Kullanıcı tarafından zorla durduruldu."
@@ -1562,6 +1863,8 @@ class AutopilotOrchestrator:
                     agent_reply=resume_msg,
                     sandbox_evidence=resume_evidence,
                 )
+                if self._deadline_reached():
+                    return await self._finish_deadline()
                 if next_decision.status == "TAMAMLANDI":
                     self.state.status = "completed"
                     self.state.stop_reason = next_decision.evaluation or "Proje kabul edildi."
@@ -1586,6 +1889,8 @@ class AutopilotOrchestrator:
             while turn <= self.config.max_turns:
                 if self._stop_requested:
                     return await self._finish_stopped("Kullanıcı tarafından durduruldu.")
+                if self._deadline_reached():
+                    return await self._finish_deadline()
 
                 # Sabah 07:00 olduysa yeni tura girmeden durakla ve 22:00'yi bekle
                 if not await self._wait_for_night_window_if_needed(
@@ -1667,6 +1972,9 @@ class AutopilotOrchestrator:
                     f"Tur {turn}/{self.config.max_turns} [{self.state.current_phase}]: "
                     "Talimat Agent'a gönderiliyor ve sandbox çalışması bekleniyor..."
                 )
+                remaining = self._remaining_seconds()
+                if remaining is not None and remaining <= DEADLINE_MIN_TURN_SECONDS:
+                    return await self._finish_deadline()
                 await self._notify_telegram(
                     self._turn_start_line(turn, outgoing)
                 )
@@ -1710,6 +2018,8 @@ class AutopilotOrchestrator:
                     return await self._finish_stopped(
                         "Kullanıcı tarafından tur sonunda durduruldu."
                     )
+                if self._deadline_reached():
+                    return await self._finish_deadline()
 
                 # Son tura ulaştıysak son kez Max'tan kabul/değerlendirme kararı alalım:
                 await self._sleep_gap()
@@ -1743,6 +2053,8 @@ class AutopilotOrchestrator:
                     sandbox_evidence=evidence,
                     anti_loop_warning=anti_loop_note,
                 )
+                if self._deadline_reached():
+                    return await self._finish_deadline()
                 if next_decision.updated_memory.strip():
                     self.state.memory_summary = next_decision.updated_memory.strip()
                 self.state.current_phase = next_decision.phase
@@ -1803,7 +2115,12 @@ class AutopilotOrchestrator:
             return self.state
 
         except asyncio.CancelledError:
-            if self.state.status not in {"completed", "max_turns_reached", "failed"}:
+            if self.state.status not in {
+                "completed",
+                "deadline_reached",
+                "max_turns_reached",
+                "failed",
+            }:
                 self.state.status = "stopped"
                 if not self.state.stop_reason:
                     self.state.stop_reason = "Kullanıcı tarafından zorla durduruldu."

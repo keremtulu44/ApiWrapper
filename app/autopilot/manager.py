@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -100,7 +101,7 @@ class AutopilotManager:
             except (OSError, ValueError, TypeError):
                 logger.warning("autopilot_state_file_unreadable", path=path.name)
                 continue
-            if state.status in {"starting", "running", "waiting_window"}:
+            if state.status in {"starting", "scheduled", "running", "waiting_window"}:
                 # Süreç yeniden başladı: ajan tarafındaki tur bitmiş olabilir.
                 state.status = "stopped"
                 state.stop_reason = (
@@ -128,7 +129,7 @@ class AutopilotManager:
             if item.task.done():
                 continue
             st = item.orchestrator.state.status
-            if st not in {"starting", "waiting_window", "running"}:
+            if st not in {"starting", "scheduled", "waiting_window", "running"}:
                 continue
             sub = item.orchestrator.agent.config.account_identity()
             if sub:
@@ -185,6 +186,15 @@ class AutopilotManager:
                     "planned_turns": st.planned_turns,
                     "auto_turns": st.auto_turns,
                     "respect_night_window": st.respect_night_window,
+                    "duration_hours": (
+                        st.work_duration_seconds / 3600
+                        if st.work_duration_seconds is not None
+                        else None
+                    ),
+                    "scheduled_start_at": st.scheduled_start_at,
+                    "deadline_at": st.deadline_at,
+                    "active_goal": st.active_goal,
+                    "goal_cycle": st.goal_cycle,
                     "has_handoff_report": bool(st.handoff_report.strip()),
                     "morning_report_pending": rid in self._morning_tasks,
                     "current_phase": st.current_phase,
@@ -212,6 +222,9 @@ class AutopilotManager:
         chat_id_override: str | None = None,
         max_turns: int = DEFAULT_AUTOPILOT_MAX_TURNS,
         auto_turns: bool = True,
+        work_duration_seconds: float | None = 24 * 3600,
+        scheduled_start_at: datetime | None = None,
+        evolution_mode: str = "coherent",
         respect_night_window: bool = False,
         night_start_hour: int = 22,
         night_end_hour: int = 7,
@@ -258,6 +271,9 @@ class AutopilotManager:
             project_idea=project_idea,
             max_turns=max_turns,
             auto_turns=auto_turns,
+            work_duration_seconds=work_duration_seconds,
+            scheduled_start_at=scheduled_start_at,
+            evolution_mode=evolution_mode,
             respect_night_window=respect_night_window,
             night_start_hour=night_start_hour,
             night_end_hour=night_end_hour,
@@ -400,6 +416,13 @@ class AutopilotManager:
             project_idea=prev_state.project_idea,
             max_turns=prev_state.max_turns,
             auto_turns=prev_state.auto_turns,
+            work_duration_seconds=prev_state.work_duration_seconds,
+            scheduled_start_at=(
+                datetime.fromisoformat(prev_state.scheduled_start_at)
+                if prev_state.scheduled_start_at
+                else None
+            ),
+            evolution_mode=prev_state.evolution_mode,
             respect_night_window=prev_state.respect_night_window,
         )
         eff_max_turns = max_turns if max_turns is not None else prev_cfg.max_turns
@@ -413,6 +436,9 @@ class AutopilotManager:
             max_turns=eff_max_turns,
             auto_turns=prev_cfg.auto_turns,
             min_turns_before_complete=prev_cfg.min_turns_before_complete,
+            work_duration_seconds=prev_cfg.work_duration_seconds,
+            scheduled_start_at=prev_cfg.scheduled_start_at,
+            evolution_mode=prev_cfg.evolution_mode,
             respect_night_window=eff_night,
             night_start_hour=prev_cfg.night_start_hour,
             night_end_hour=prev_cfg.night_end_hour,

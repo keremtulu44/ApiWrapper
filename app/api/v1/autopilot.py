@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -136,6 +137,9 @@ class StartAutopilotRequest(BaseModel):
         le=MAX_CONFIGURED_AUTOPILOT_TURNS,
     )
     auto_turns: bool = True
+    duration_hours: float = Field(default=24.0, ge=1.0, le=168.0)
+    scheduled_start_at: datetime | None = None
+    evolution_mode: Literal["coherent", "conservative"] = "coherent"
     #: Gece penceresi artık **opt-in**: varsayılan "hemen ilerle". 22:00-07:00
     #: arasında beklemek sürekliliğin en büyük düşmanıydı (gündüz başlatılan iş
     #: akşama kadar hiç ilerlemiyordu).
@@ -425,6 +429,9 @@ async def start_autopilot_run(
             chat_id_override=body.chat_id,
             max_turns=body.max_turns,
             auto_turns=body.auto_turns,
+            work_duration_seconds=body.duration_hours * 3600,
+            scheduled_start_at=body.scheduled_start_at,
+            evolution_mode=body.evolution_mode,
             respect_night_window=body.respect_night_window,
             night_start_hour=body.night_start_hour,
             night_end_hour=body.night_end_hour,
@@ -456,8 +463,29 @@ async def start_autopilot_run(
         "max_turns": state.max_turns,
         "auto_turns": state.auto_turns,
         "respect_night_window": state.respect_night_window,
+        "duration_hours": (
+            state.work_duration_seconds / 3600
+            if state.work_duration_seconds is not None
+            else None
+        ),
+        "scheduled_start_at": state.scheduled_start_at,
+        "deadline_at": state.deadline_at,
+        "evolution_mode": state.evolution_mode,
+        "active_goal": state.active_goal,
+        "goal_cycle": state.goal_cycle,
         "started_at": state.started_at,
     }
+
+
+def _present_run_state(state: Any) -> dict[str, Any]:
+    """Durum dosyasına türetilmiş süre alanlarını (gizli değer eklemeden) katar."""
+    data = state.to_dict()
+    data["duration_hours"] = (
+        state.work_duration_seconds / 3600
+        if state.work_duration_seconds is not None
+        else None
+    )
+    return data
 
 
 @router.get("/autopilot/runs")
@@ -502,14 +530,14 @@ async def get_autopilot_run(run_id: str, request: Request) -> dict[str, Any]:
     manager = _get_manager(request)
     managed = manager.get(run_id)
     if managed is not None:
-        data = managed.orchestrator.state.to_dict()
+        data = _present_run_state(managed.orchestrator.state)
         data["last_note"] = managed.last_note
         data["restored_from_disk"] = False
         return data
     archived = manager.get_state(run_id)
     if archived is None:
         raise ModelNotFoundError(f"Autopilot run '{run_id}' bulunamadı.", param="run_id")
-    data = archived.to_dict()
+    data = _present_run_state(archived)
     data["last_note"] = "Diskten geri yüklendi (süreç yeniden başladı); /devam ile sürdürün."
     data["restored_from_disk"] = True
     return data

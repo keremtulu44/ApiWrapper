@@ -42,6 +42,20 @@ Koşu artık **tek bir kötü turda ölmez**:
 | Gece penceresi | varsayılan açık (22:00'e kadar bekleme) | varsayılan kapalı; `/gece` ile opt-in |
 | Tur aralığı | 15–30 sn × 2 | 0–3 sn (nazik aralık tel üstünde `REQUEST_GAP_*`) |
 
+### 1.6 Uzun süreli hedef döngüsü (duvar saati + tutarlı evrim)
+
+- Kullanıcı 1–168 saatlik bir pencere verir; süre **takvim saatiyle** işler, bekleme ve
+  kesintiler de bütçeden düşer.
+- İç sözleşme hedef kabulüdür: `max` `<DURUM>HEDEF_TAMAM</DURUM>` verdiğinde yalnız o hedef
+  kabul edilir; koşu kapanmaz. Sistem öğrendiklerinden ürün pusulasıyla uyumlu en değerli
+  yeni hedefi (`<SONRAKI_HEDEF>`) seçer, sahibine bildirir ve onay beklemeden sürdürür.
+- Aktif hedef, öğrenilenler, fikir defteri, kabul edilen hedefler/kanıtları ve seçim
+  gerekçesi checkpoint'e yazılır; süreç yeniden başlarsa aynı hedeften devam edilir.
+- Pencerenin son diliminde yeni büyük hedef açılmaz; regresyon, güvenlik, performans ve
+  çalıştırma doğrulaması istetilir.
+- Bitiş durumu `deadline_reached` olur (tamamlanma değildir): kabul edilen hedefler,
+  yarıda kalan aktif hedef ve fikir defteri raporlanır.
+
 > **Sohbet sözleşmesi korunur:** `max` her turda **yeni** (durumsuz) sohbet açar; Agent aynı
 > sohbet üzerinde ilerler. Bu davranış `prompts.py` ve testlerle kilitlidir.
 
@@ -62,7 +76,10 @@ Koşu artık **tek bir kötü turda ölmez**:
 ### Otopilot (Agent Mode) Komutları
 - `/agent_curl` (veya `/curl`) + cURL yapıştır + `/bitir` — Parçalı Agent `/input` cURL'ünü birleştir, çerez bütünlüğünü ve canlı oturum sağlığını doğrula
 - `/agent_test` — Bellekteki doğrulanmış Agent cURL oturumunun canlı (`200 OK` / `401`) durumunu tekrar yokla
-- `/tur oto` | `/tur <1-25>` — Otomatik tur (varsayılan) veya sabit tur tavanı
+- `/tur oto` | `/tur <1-60>` — Otomatik tur (varsayılan) veya sabit emniyet zarfı
+- `/sure <1-168>` — Duvar saati çalışma bütçesi (saat; varsayılan 24). Süre dış zarf,
+  bitiş değildir: her hedef kanıtla kabul edilir, bütçe dolunca kısmi teslim raporlanır.
+- `/baslangic simdi | YYYY-AA-GG SS:DD` — Planlı başlangıç (Türkiye saati)
 - `/gece` | `/gece kapat` | `/simdi [run_id]` — Gece penceresi artık **opt-in** (varsayılan:
   gönderildiği an başla). `/gece` 22:00–07:00 penceresini açar; `/gece kapat` geri alır.
 - `/devam [run_id] [simdi]` — `stopped` / `failed` / `max_turns_reached` koşuyu aynı Agent
