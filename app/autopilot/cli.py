@@ -22,6 +22,7 @@ from typing import Literal
 from app.autopilot.agent_client import AgentSessionClient
 from app.autopilot.curl_parse import parse_agent_curl
 from app.autopilot.events_parser import AgentStreamDelta
+from app.autopilot.local_engine import LocalMaxBridge
 from app.autopilot.max_bridge import ExternalHttpMaxBridge, MaxBridge
 from app.autopilot.orchestrator import (
     DEFAULT_AUTOPILOT_MAX_TURNS,
@@ -66,6 +67,15 @@ def _read_idea(idea: str | None, idea_file: str | None) -> str:
 
 
 def _build_max_bridge_from_args(args: argparse.Namespace) -> MaxBridge:
+    """Karar köprüsünü kurar. **Varsayılan `local`**: Max olayı kaldırıldı.
+
+    `--max-mode local` (varsayılan) iken hiçbir dış çağrı yapılmaz; kararlar
+    `app/autopilot/local_engine.py` içindeki sistematik aşama motorundan gelir.
+    `external_http` yalnız elle istenirse (`--max-mode external_http`) kurulur.
+    """
+    mode = str(getattr(args, "max_mode", None) or "local")
+    if mode == "local":
+        return LocalMaxBridge()
     max_url = (
         getattr(args, "max_url", None)
         or os.environ.get("MAX_BASE_URL")
@@ -191,6 +201,8 @@ async def _run_or_resume_async(args: argparse.Namespace, *, resume: bool) -> int
         gap_max_seconds=args.gap_max,
         state_file=state_path,
         run_id=resume_state.run_id if resume_state else f"auto_{agent.config.chat_id[:8]}",
+        local_decisions=str(getattr(args, "max_mode", "local") or "local") != "external_http",
+        local_fallback_on_outage=True,
     )
 
     def _on_progress(_st: AutopilotRunState, note: str) -> None:
@@ -269,18 +281,36 @@ def build_parser() -> argparse.ArgumentParser:
         )
         target.add_argument("--chat-id", help="cURL'de yoksa Agent sohbet UUID'si")
         target.add_argument(
-            "--max-url",
-            help="Canlı/yerel ApiWrapper kök URL'si (ör. https://...onrender.com)",
+            "--max-mode",
+            choices=("local", "external_http"),
+            default="local",
+            help=(
+                "Karar motoru. 'local' (varsayılan): Max yok, yerel aşama motoru "
+                "karar verir; dış servis/429/boş yanıt koşuyu durdurmaz. "
+                "'external_http': yalnız elle istendiğinde uzak Max köprüsü."
+            ),
         )
-        target.add_argument("--max-api-key", help="ApiWrapper API_KEYS anahtarı")
+        target.add_argument(
+            "--max-url",
+            help=(
+                "Yalnız --max-mode external_http için: ApiWrapper kök URL'si "
+                "(ör. https://...onrender.com). Yerel modda yok sayılır."
+            ),
+        )
+        target.add_argument(
+            "--max-api-key",
+            help="Yalnız --max-mode external_http için: API_KEYS anahtarı",
+        )
         target.add_argument(
             "--max-endpoint",
             choices=("chat", "ask"),
             default="chat",
-            help="Dış Max sunucusunda kullanılacak uç ('ask' 30sn nabızla proxy kesmesini önler)",
+            help="Dış Max ucunun tipi ('ask' 30sn nabızla proxy kesmesini önler)",
         )
         target.add_argument(
-            "--max-model", default="max", help="Max model adı (varsayılan: max)"
+            "--max-model",
+            default="max",
+            help="Dış köprüde kullanılacak model adı (yerel modda yok sayılır)",
         )
         target.add_argument(
             "--max-turns",

@@ -32,6 +32,7 @@ from typing import Any, Literal
 
 from app.autopilot.agent_client import AgentSessionClient, DeltaCallback
 from app.autopilot.events_parser import AgentMessage, format_sandbox_evidence
+from app.autopilot.local_engine import LocalDecisionEngine
 from app.autopilot.max_bridge import MaxBridge, MaxBridgeError
 from app.autopilot.prompts import (
     AGENT_FOLLOWUP_NO_ASK_GUARDRAIL,
@@ -292,6 +293,12 @@ class AutopilotConfig:
     max_transient_turn_retries: int = MAX_TRANSIENT_TURN_RETRIES
     #: Kota (429) dolduğunda turu öldürmeden beklenecek süreler (sn).
     quota_wait_schedule: tuple[float, ...] = MAX_QUOTA_WAIT_SCHEDULE
+    #: True ise koşu **hiçbir LLM'e sormadan** yerel aşama motoruyla yürür
+    #: (`max` olayı kaldırıldığında varsayılan). Kararlar `local_engine.py`.
+    local_decisions: bool = False
+    #: True ise Max cevap veremediğinde koşu duraklamaz: yerel motora geçip sürer.
+    #: Kullanıcı sözleşmesi: "basit bir sorundan durmasın".
+    local_fallback_on_outage: bool = True
     #: Telegram gürültü freni: ilerleme güncellemeleri arasındaki en kısa süre
     #: (sn). 0 = eski davranış (tur başında ve her kalp atışında mesaj).
     telegram_update_gap_seconds: float = TELEGRAM_UPDATE_GAP_SECONDS
@@ -432,6 +439,9 @@ class AutopilotRunState:
     goal_cycle: int = 0
     goal_history: list[dict[str, str]] = field(default_factory=list)
     current_phase: str = "1_VIZYON_VE_CEKIRDEK"
+    #: Karar motoru: "max" (dış/süreç içi) ya da "local" (Max'sız yerel motor).
+    #: Durum dosyasına yazılır; restart sonrası `/devam` aynı motorla sürer.
+    decision_mode: str = "max"
     memory_summary: str = ""
     evening_plan: str = ""
     handoff_report: str = ""
@@ -497,6 +507,7 @@ class AutopilotRunState:
                 if isinstance(item, dict)
             ],
             current_phase=str(data.get("current_phase") or "1_VIZYON_VE_CEKIRDEK"),
+            decision_mode=str(data.get("decision_mode") or "max"),
             memory_summary=str(data.get("memory_summary") or ""),
             evening_plan=str(data.get("evening_plan") or ""),
             handoff_report=str(data.get("handoff_report") or ""),
@@ -596,6 +607,8 @@ class AutopilotOrchestrator:
         self._telegram_recent: list[float] = []
         #: Max cevapsızlığının başladığı an; sabır bütçesi buradan ölçülür.
         self._max_outage_started_at = 0.0
+        #: Max'sız yerel karar motoru (yapılandırılmışsa ya da Max çöktüğünde).
+        self._local_engine: LocalDecisionEngine | None = None
 
         if resume_state is not None:
             self.state = resume_state
@@ -626,6 +639,41 @@ class AutopilotOrchestrator:
                 ),
                 evolution_mode=config.evolution_mode,
             )
+
+        # Yerel (Max'sız) motor: yapılandırılmışsa ya da sürdürülen koşu daha
+        # önce yerel moda düşmüşse devralınır. `_ask_max_*` çağrıları bu motor
+        # varsa ağa hiç çıkmaz.
+        if config.local_decisions or self.state.decision_mode == "local":
+            self._local_engine = LocalDecisionEngine(project_idea=self.state.project_idea)
+            self._local_engine.sync(current_phase=self.state.current_phase)
+            self.state.decision_mode = "local"
+
+    def _switch_to_local_engine(self, reason: str) -> None:
+        """Max cevap veremediğinde kararı yerel motora devreder; koşu sürer.
+
+        Kullanıcı sözleşmesi: "basit bir sorundan durmasın". Dış karar motoru
+        (429, boş yanıt, model yok, base URL hatası...) çöktüğünde tur geçmişi
+        ve Agent sohbeti korunur; yalnız karar üreteci değişir.
+        """
+        if self._local_engine is not None:
+            return
+        self._local_engine = LocalDecisionEngine(project_idea=self.state.project_idea)
+        self._local_engine.sync(current_phase=self.state.current_phase)
+        self.state.decision_mode = "local"
+        self._persist_state()
+        detail = _summarize_one_line(reason, 200)
+        logger.warning(
+            "autopilot_switch_to_local_engine",
+            run_id=self.state.run_id,
+            reason=detail,
+        )
+        self._emit_progress(
+            "🧭 Max karar motoru yanıt veremedi; yerel sistematik motora geçildi "
+            f"(koşu durmadı). Neden: {detail}"
+        )
+
+    def _local_decision_ready(self) -> bool:
+        return self._local_engine is not None
 
     def request_stop(self) -> None:
         """Döngüyü mevcut adım tamamlandığında güvenli biçimde durdurur."""
@@ -1446,6 +1494,11 @@ class AutopilotOrchestrator:
                     raise
                 # Takvim tükendiyse son basamağı döngüye al: hata geçiciyse
                 # (dış servis 5xx/429/boş yanıt) koşu ayakta kalır.
+                if patience <= 0 and attempt >= len(schedule):
+                    # Sabır bütçesi yok: takvim bir kez denenir, sonra hata
+                    # yukarı çıkar (çağıran yerel motora geçer ya da duraklatır).
+                    # Aksi hâlde 0 sn beklemeli sonsuz döngü oluşuyordu.
+                    raise
                 wait_sec = max(0.0, float(schedule[min(attempt, len(schedule) - 1)]))
                 attempt += 1
                 mins, secs = divmod(int(round(wait_sec)), 60)
@@ -1519,6 +1572,36 @@ class AutopilotOrchestrator:
         *,
         existing_reply: AgentMessage | None = None,
     ) -> MaxDecision:
+        if self._local_engine is not None:
+            decision = self._local_engine.kickoff(
+                max_turns=self.config.max_turns,
+                planned_turns=self.state.planned_turns,
+                deadline_note=self._remaining_seconds_note(),
+            )
+            self._apply_product_state(decision)
+            if not self.state.active_goal:
+                self.state.active_goal = decision.active_goal
+            if self.state.goal_cycle == 0:
+                self.state.goal_cycle = 1
+            if self.config.auto_turns and decision.planned_turns is not None:
+                low_floor = min(AUTO_PLAN_MIN_TURNS, self.config.max_turns)
+                self.state.planned_turns = max(
+                    low_floor, min(self.config.max_turns, decision.planned_turns)
+                )
+            return decision
+        try:
+            return await self._ask_max_for_kickoff_max(existing_reply=existing_reply)
+        except MaxBridgeError as exc:
+            if not self.config.local_fallback_on_outage or self._stop_requested:
+                raise
+            self._switch_to_local_engine(str(exc))
+            return await self._ask_max_for_kickoff(existing_reply=existing_reply)
+
+    async def _ask_max_for_kickoff_max(
+        self,
+        *,
+        existing_reply: AgentMessage | None = None,
+    ) -> MaxDecision:
         existing_ev = (
             format_sandbox_evidence(existing_reply)
             if existing_reply is not None and existing_reply.tools
@@ -1586,6 +1669,54 @@ class AutopilotOrchestrator:
         )
 
     async def _ask_max_for_next_step(
+        self,
+        *,
+        completed_turns: int,
+        last_sent: str,
+        agent_reply: AgentMessage,
+        sandbox_evidence: str,
+        anti_loop_warning: str = "",
+        early_exit_rejection_note: str = "",
+    ) -> MaxDecision:
+        has_blocker = any(t.is_interactive_blocker for t in agent_reply.tools) or (
+            "ETKİLEŞİM ENGELİ" in sandbox_evidence
+        )
+        if self._local_engine is not None:
+            decision = self._local_engine.next_step(
+                completed_turns=completed_turns,
+                max_turns=self.config.max_turns,
+                planned_turns=self.state.planned_turns or self.config.max_turns,
+                current_phase=self.state.current_phase,
+                agent_reply_text=agent_reply.text,
+                sandbox_evidence=sandbox_evidence,
+                has_blocker=has_blocker,
+                anti_loop_warning=anti_loop_warning,
+            )
+            self._apply_product_state(decision)
+            return decision
+        try:
+            return await self._ask_max_for_next_step_max(
+                completed_turns=completed_turns,
+                last_sent=last_sent,
+                agent_reply=agent_reply,
+                sandbox_evidence=sandbox_evidence,
+                anti_loop_warning=anti_loop_warning,
+                early_exit_rejection_note=early_exit_rejection_note,
+            )
+        except MaxBridgeError as exc:
+            if not self.config.local_fallback_on_outage or self._stop_requested:
+                raise
+            self._switch_to_local_engine(str(exc))
+            return await self._ask_max_for_next_step(
+                completed_turns=completed_turns,
+                last_sent=last_sent,
+                agent_reply=agent_reply,
+                sandbox_evidence=sandbox_evidence,
+                anti_loop_warning=anti_loop_warning,
+                early_exit_rejection_note=early_exit_rejection_note,
+            )
+
+    async def _ask_max_for_next_step_max(
         self,
         *,
         completed_turns: int,
@@ -2001,7 +2132,9 @@ class AutopilotOrchestrator:
 
         try:
             await self.agent.startup()
-            await self.max_bridge.startup()
+            # Yerel modda Max köprüsü hiç kurulmaz/açılmaz: dış çağrı yok.
+            if self._local_engine is None:
+                await self.max_bridge.startup()
             self.state.status = "running"
             self._emit_progress("Agent oturumuna bağlanılıyor...")
             connected_state = await self.agent.connect(wait_if_busy=True)
@@ -2442,5 +2575,6 @@ class AutopilotOrchestrator:
             await self._notify_telegram("\n".join(alert_lines), kind="critical")
             raise
         finally:
-            await self.max_bridge.shutdown()
+            if self._local_engine is None:
+                await self.max_bridge.shutdown()
             await self.agent.shutdown()

@@ -2747,6 +2747,77 @@ def test_start_run_rejects_same_account_by_default() -> None:
         assert len(runs["runs"]) == 1
 
 
+def test_start_run_defaults_to_local_decision_mode_without_max_service() -> None:
+    """Varsayılan karar modu `local`: süreç içi `max` servisi olmadan da koşu açılır.
+
+    Max olayı kaldırıldı; istemci hiçbir şey göndermezse bile koşu yerel motorla
+    yürür. Önceden `in_process` varsayılan olduğu için servis yoksa koşu
+    "Süreç içi CompletionService hazır değil" hatasıyla açılamıyordu.
+    """
+    settings = Settings(
+        api_keys=["sk-test-key"],
+        upstream_curl=(
+            "curl 'https://target.example/nextjs-api/stream/create-evaluation' "
+            f"-H 'cookie: {_make_fake_supabase_cookie('slot1-keeper')}' "
+            "-H 'referer: https://target.example/c/1' "
+            "--data-raw '{\"id\":\"1\",\"mode\":\"direct\",\"modelAId\":\"m1\","
+            "\"userMessage\":\"hi\",\"recaptchaV3Token\":\"rc-slot1\"}'"
+        ),
+        allow_same_account_agent_max=True,
+    )
+    assert settings.autopilot_decision_mode == "local"
+    app = create_app(settings)
+    headers = {"Authorization": "Bearer sk-test-key"}
+    agent_curl = _build_windows_cmd_input_curl(sub="slot1-keeper")
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/autopilot/runs",
+            headers=headers,
+            json={"project_idea": "Yerel mod varsayılanı", "agent_curl": agent_curl},
+        )
+        assert resp.status_code == 200
+        run_id = resp.json()["run_id"]
+        detail = client.get(f"/v1/autopilot/runs/{run_id}", headers=headers).json()
+        # Koşu yerel motorla açıldı ve maks. servis hatası yok.
+        assert detail.get("error_detail", "") == ""
+        manager = getattr(app.state, "autopilot_manager", None)
+        assert manager is not None
+        client.post(f"/v1/autopilot/runs/{run_id}/stop", headers=headers)
+
+
+def test_start_run_wires_local_engine_and_respects_explicit_mode() -> None:
+    """Varsayılan koşu yerel motora bağlanır; açıkça istenirse eski mod korunur."""
+    settings = Settings(
+        api_keys=["sk-test-key"],
+        upstream_curl=(
+            "curl 'https://target.example/nextjs-api/stream/create-evaluation' "
+            f"-H 'cookie: {_make_fake_supabase_cookie('slot1-keeper')}' "
+            "-H 'referer: https://target.example/c/1' "
+            "--data-raw '{\"id\":\"1\",\"mode\":\"direct\",\"modelAId\":\"m1\","
+            "\"userMessage\":\"hi\",\"recaptchaV3Token\":\"rc-slot1\"}'"
+        ),
+        allow_same_account_agent_max=True,
+    )
+    app = create_app(settings)
+    headers = {"Authorization": "Bearer sk-test-key"}
+    agent_curl = _build_windows_cmd_input_curl(sub="slot1-keeper")
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/autopilot/runs",
+            headers=headers,
+            json={"project_idea": "Yerel mod bağlantısı", "agent_curl": agent_curl},
+        )
+        assert resp.status_code == 200
+        run_id = resp.json()["run_id"]
+        manager = app.state.autopilot_manager
+        try:
+            orch = manager._runs[run_id].orchestrator
+            assert orch.config.local_decisions is True
+            assert orch._local_engine is not None
+        finally:
+            client.post(f"/v1/autopilot/runs/{run_id}/stop", headers=headers)
+
+
 def test_start_run_api_exposes_duration_schedule_and_goal_state() -> None:
     """API 24 saatlik varsayılan bütçeyi, planlı başlangıcı ve hedef alanlarını taşımalı."""
     max_cookie = _make_fake_supabase_cookie("slot1-keeper")
@@ -3355,6 +3426,80 @@ async def test_telegram_hourly_cap_bounds_short_turns() -> None:
 
 
 @pytest.mark.anyio
+async def test_max_outage_switches_to_local_engine_and_keeps_running(
+    tmp_path: Path,
+) -> None:
+    """Max tamamen çökse bile koşu DURMAZ: yerel motora geçer ve yürümeye devam eder.
+
+    Kullanıcı sözleşmesi: "bedava API ajan yürürken basit bir sorundan durması
+    kabul edilemez" ve "Max karar motoru kökten iptal edildi". 503/429/boş
+    yanıt gibi basit hatalarda karar üretimi dış köprüye bağımlı kalmamalı.
+    """
+    from app.autopilot.max_bridge import MaxBridgeError
+
+    messages: list[str] = []
+
+    class _BrokenBridge:
+        async def startup(self) -> None:
+            return None
+
+        async def shutdown(self) -> None:
+            return None
+
+        def account_identity(self) -> str:
+            return "max-broken"
+
+        def account_identities(self) -> frozenset[str]:
+            return frozenset({"max-broken"})
+
+        async def connect(self, **kwargs: Any) -> Any:
+            return SimpleNamespace(last_assistant_message=None, has_pending_turn=False)
+
+        async def complete(self, *, system_prompt: str, user_prompt: str) -> str:
+            raise MaxBridgeError("Dış max /v1/ask HTTP 503: upstream unavailable")
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, label: str = "") -> None:
+            messages.append(text)
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _no_wait  # type: ignore[method-assign]
+    try:
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Max kesintisi",
+                max_turns=2,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                max_cooldown_schedule=(0.01,),
+                max_bridge_patience_seconds=0.05,
+                state_file=tmp_path / "max-outage-local.json",
+            ),
+            agent=_FlakyAgent(failures=0),
+            max_bridge=_BrokenBridge(),  # type: ignore[arg-type]
+            alerter=_Alerter(),  # type: ignore[arg-type]
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    # Koşu ölmedi: tur üretti ve yerel moda geçti.
+    assert state.decision_mode == "local"
+    assert state.status not in {"failed", "stopped"}
+    assert state.turns, "Max çöktüğünde bile turlar üretilmeye devam etmeli"
+    assert orch._local_engine is not None
+    assert "hata ile durdu" not in "\n".join(messages)
+    # Karar metni yerel motordan geldi (aşama başlığı taşır).
+    assert any("AŞAMA" in t.sent_to_agent for t in state.turns)
+    assert any(t.max_status in {"DEVAM", "HEDEF_TAMAM"} for t in state.turns)
+
+
+@pytest.mark.asyncio
 async def test_max_outage_pauses_instead_of_failing_run(tmp_path: Path) -> None:
     """Dış Max sürekli hata verse bile koşu `failed` olmaz: `stopped` + `/devam`.
 
@@ -3407,6 +3552,8 @@ async def test_max_outage_pauses_instead_of_failing_run(tmp_path: Path) -> None:
                 max_cooldown_schedule=(0.01, 0.01),
                 max_bridge_patience_seconds=0.05,
                 state_file=tmp_path / "max-outage.json",
+                # Yerel yedek BİLİNÇLİ olarak kapatıldı: eski duraklatma yolu.
+                local_fallback_on_outage=False,
             ),
             agent=_FlakyAgent(failures=0),
             max_bridge=_BrokenBridge(),  # type: ignore[arg-type]

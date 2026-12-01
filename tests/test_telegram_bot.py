@@ -1559,6 +1559,7 @@ def _run_summary(**overrides: Any) -> dict[str, Any]:
         "last_note": "Tur 4: arayüz cilalanıyor",
         "agent_url": "https://proje.test/agent/chat-1",
         "duration_hours": 24,
+        "decision_mode": "local",
     }
     base.update(overrides)
     return base
@@ -1598,6 +1599,8 @@ async def test_menu_shows_premium_cards_with_inline_buttons() -> None:
     card = sent[1]
     assert "▰" in card["text"] and "%" in card["text"]
     assert "🧩 Aşama: ✨ Deneyim & Cila" in card["text"]
+    # Karar motoru kartta görünür: Max'sız yerel motor varsayılan.
+    assert "yerel motor (Max'sız)" in card["text"]
     assert "Hedef #2" in card["text"]
     assert "agent/chat-1" in card["text"]
     buttons = [b for row in card["reply_markup"]["inline_keyboard"] for b in row]

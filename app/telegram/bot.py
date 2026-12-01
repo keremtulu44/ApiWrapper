@@ -223,7 +223,7 @@ _STATUS_LABELS: dict[str, str] = {
 }
 
 
-#: Otopilot aşamalarının Telegram'daki okunur etiketleri (Max `<ASAMA>` değerleri).
+#: Otopilot aşamalarının Telegram'daki okunur etiketleri (`current_phase` değerleri).
 _PHASE_LABELS: dict[str, str] = {
     "1_VIZYON_VE_CEKIRDEK": "🧭 Vizyon & Çekirdek",
     "2_YARATICI_DERINLIK": "🎨 Yaratıcı Derinlik",
@@ -350,7 +350,11 @@ def _run_card(item: dict[str, Any], *, title: str = "") -> list[str]:
         f"{_progress_bar(done, planned)} · Tur {current}/~{planned}"
         f" (emniyet zarfı {max_turns})"
     )
-    lines.append(f"🧩 Aşama: {_phase_label(item.get('current_phase'))} · 🚦 {badge}")
+    engine = "🧭 yerel motor (Max'sız)" if str(item.get("decision_mode")) == "local" else ""
+    lines.append(
+        f"🧩 Aşama: {_phase_label(item.get('current_phase'))} · 🚦 {badge}"
+        + (f" · {engine}" if engine else "")
+    )
     elapsed_bits: list[str] = []
     if done:
         elapsed_bits.append(f"son tur {_human_seconds(metrics['avg_turn_seconds'])}")

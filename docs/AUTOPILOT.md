@@ -52,12 +52,50 @@ Koşu artık **tek bir kötü turda ölmez**:
 | Otopilotun kendi `/v1/ask` çağrıları | `x-apiwrapper-source: autopilot` taşıyan isteklerde wrapper ayrıca Telegram alarmı yazmaz (aynı arıza koşunun kendi özetinde var). Arıza kaydı, bekleme ve metrikler işlemeye devam eder. |
 | Telegram mesaj sıklığı | Tur başlangıcı satırları `AUTOPILOT_TELEGRAM_UPDATE_GAP_SECONDS` (vars. 30 dk), faz/hedef dönüm noktaları `AUTOPILOT_TELEGRAM_MILESTONE_GAP_SECONDS` (vars. 10 dk) aralıkla yazılır; kritik mesajlar (plan, kabul, duraklatma, hata, teslim raporu) freni beklemez. Ayrıca saatlik sert tavan vardır (24 kritik olmayan mesaj). Kalp atışı ve sessizlik nöbetçisi kendi frenlerini korur. |
 
+### 1.5.2 Max karar motoru kaldırıldı — yerel sistematik motor (varsayılan)
+
+> **"O yok artık."** Otopilotun kararları artık **hiçbir dış LLM'e/köprüye** bağlı
+> değil. 2026-12 itibarıyla varsayılan karar motoru `local`
+> (`AUTOPILOT_DECISION_MODE=local`, `app/autopilot/local_engine.py`).
+
+Neden: bedava API ile yürüyen ajan, **basit** sorunlar yüzünden duruyordu — 429
+kota, boş yanıt, model adı bulunamaması, WAF/HTML bloğu, yanlış base URL, dış
+servisin 5xx'i. Her biri "karar üretilemedi" demek olduğu için tur döngüsü
+kilitleniyor, koşu `stopped`/`failed` oluyordu. Karar üretimi artık Agent'ın
+kendi ürettiği kanıttan **deterministik** olarak yapılır.
+
+| Konu | Davranış |
+|---|---|
+| Karar kaynağı | `LocalDecisionEngine`: 5 aşama (🧭 vizyon/çekirdek → 🎨 yaratıcı derinlik → ✨ deneyim/cila → 🧪 doğrulama/sunucu → 🏁 kabul), her aşamada hedef + yapılacaklar + **kanıt anahtarları** |
+| Dış çağrı | **Yok.** Yerel modda `max_bridge` hiç kurulmaz/açılmaz; `LocalMaxBridge` yalnız arayüzü doldurur ve çağrılırsa açık hata verir |
+| Aşama ilerlemesi | Ajanın metni/araç kanıtı aşamanın anahtarını içeriyorsa aşama kapanır (`HEDEF_TAMAM` → "✅ Hedef N kabul edildi", onay beklenmez). Kanıt yoksa aşama **sert tur bütçesiyle** kısmi geçilir: koşu asla tek aşamada kilitlenmez |
+| Basit hata | 429, boş yanıt, model yok, WAF bloğu, 5xx → karar üretimini **etkilemez** (yerel motor ağa çıkmaz) |
+| Bitiş | Son aşama tamam + tur bütçesi dolduysa `TAMAMLANDI`; aksi hâlde sağlamlaştırma turu. `TAKILDI` **hiç üretilmez** |
+| Etkileşim engeli | `ask_user`/onay penceresi görülürse talimata "ask_user yasak, kendi kararınla yürü" satırı eklenir; koşu durmaz |
+| `/devam` | Karar modu ve aşama durum dosyasında saklanır (`decision_mode`, `current_phase`); restart sonrası aynı motordan sürer, **ek servis gerekmez** |
+| Hafıza | Her kararda işaretli kontrol listesi (`- [x]`/`- [ ]`) `memory_summary` olarak saklanır; `/durum` kartında görünür |
+
+Eski davranış isteyenler (deney amaçlı):
+
+```bash
+# Süreç içi CompletionService ile (eski "Model A")
+AUTOPILOT_DECISION_MODE=in_process ...
+# Uzaktaki Max köprüsüyle (eski dış mod)
+AUTOPILOT_DECISION_MODE=external_http ...
+# ya da tek koşu için: POST /v1/autopilot/runs {"max_mode": "external_http", ...}
+```
+
+Bu iki modda dış servis cevap veremezse bile koşu ölmez: `local_fallback_on_outage`
+(varsayılan açık) kararı **yerel motora devreder**, koşu aynı yerden sürer.
+`local_fallback_on_outage=false` ise eski duraklatma yolu işler (`stopped` +
+`/devam`, kırmızı alarm yok).
+
 ### 1.6 Uzun süreli hedef döngüsü (duvar saati + tutarlı evrim)
 
 - Kullanıcı 1–168 saatlik bir pencere verir; süre **takvim saatiyle** işler, bekleme ve
   kesintiler de bütçeden düşer.
-- İç sözleşme hedef kabulüdür: `max` `<DURUM>HEDEF_TAMAM</DURUM>` verdiğinde yalnız o hedef
-  kabul edilir; koşu kapanmaz. Sistem öğrendiklerinden ürün pusulasıyla uyumlu en değerli
+- İç sözleşme hedef kabulüdür: karar motoru `HEDEF_TAMAM` verdiğinde (yerel motorda
+  aşama kanıtı tamamlandığında) yalnız o hedef kabul edilir; koşu kapanmaz. Sistem öğrendiklerinden ürün pusulasıyla uyumlu en değerli
   yeni hedefi (`<SONRAKI_HEDEF>`) seçer, sahibine bildirir ve onay beklemeden sürdürür.
 - Aktif hedef, öğrenilenler, fikir defteri, kabul edilen hedefler/kanıtları ve seçim
   gerekçesi checkpoint'e yazılır; süreç yeniden başlarsa aynı hedeften devam edilir.
@@ -69,8 +107,9 @@ Koşu artık **tek bir kötü turda ölmez**:
 - Bitiş durumu `deadline_reached` olur (tamamlanma değildir): kabul edilen hedefler,
   yarıda kalan aktif hedef ve fikir defteri raporlanır.
 
-> **Sohbet sözleşmesi korunur:** `max` her turda **yeni** (durumsuz) sohbet açar; Agent aynı
-> sohbet üzerinde ilerler. Bu davranış `prompts.py` ve testlerle kilitlidir.
+> **Sohbet sözleşmesi korunur:** dış modda `max` her turda **yeni** (durumsuz) sohbet açar;
+> Agent aynı sohbet üzerinde ilerler. Varsayılan yerel modda bu kural gereksizdir (dış sohbet
+> yok); Agent yine tek sohbet üzerinde yürür.
 
 ---
 
@@ -148,13 +187,20 @@ Bunlar bilinçli olarak **henüz uygulanmadı**; her biri ayrı bir sözleşme/t
 ```bash
 python -m app.autopilot inspect --agent-curl-file agent_curl.txt
 python -m app.autopilot check-agent --agent-curl-file agent_curl.txt
+# Varsayılan: Max'sız yerel karar motoru (dış çağrı yok)
 python -m app.autopilot run \
   --agent-curl-file agent_curl.txt \
+  --auto-turns \
+  --state-file autopilot_state.json \
+  --idea "..."
+
+# İsteğe bağlı (deney): uzak Max köprüsü
+python -m app.autopilot run \
+  --agent-curl-file agent_curl.txt \
+  --max-mode external_http \
   --max-url https://SIZIN-SERVISINIZ.onrender.com \
   --max-api-key sk-SIZIN_ANAHTARINIZ \
   --max-endpoint ask \
-  --auto-turns \
-  --state-file autopilot_state.json \
   --idea "..."
 ```
 
@@ -169,7 +215,9 @@ python -m app.autopilot run \
 - `POST /v1/autopilot/upstream-slots/swap` — `{"slot_a": 1, "slot_b": 3}` iki yuvanın hesabını
   **atomik** takas eder (aynı hesap iki yuvaya düşerse reddedilir)
 - `POST /v1/autopilot/inspect-curl` — Agent cURL doğrulaması, çerez parça sağlığı, `verify_live` canlı oturum testi ve yuva bazlı çakışma kontrolü (`conflict_slots`)
-- `POST /v1/autopilot/runs` — Yeni otopilot koşusu başlatma (`auto_turns`, `respect_night_window` destekli)
+- `POST /v1/autopilot/runs` — Yeni otopilot koşusu başlatma (`auto_turns`, `respect_night_window` destekli).
+  `max_mode` alanı `local` (varsayılan, Max'sız yerel motor) / `in_process` / `external_http`
+  değerlerini alır; boş bırakılırsa `AUTOPILOT_DECISION_MODE` kullanılır
 - `GET  /v1/autopilot/runs` — Koşuları listeleme
 - `GET  /v1/autopilot/runs/{run_id}` — Detay, hafıza defteri, akşam planı ve sabah teslim raporu
   (süreç yeniden başladıysa kayıt diskten yüklenir; `restored_from_disk: true`)
