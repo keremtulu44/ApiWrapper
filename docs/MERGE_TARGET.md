@@ -68,6 +68,8 @@ benden izin al" dedi. Bu yüzden:
 | — | `arena/b297a0bb-apiwrapper` | **`arena/1kasim-test`** | *(2026-11-15, yeni hedefe ilk merge; modlar: sohbet/web/görsel)* |
 
 | #69 | `arena/4e666008-apiwrapper` | **`arena/1kasim-test`** | *(bu PR)* — Max karar motoru kaldırıldı, yerel motor varsayılan |
+| #70 | `arena/4fa29abc-apiwrapper` | **`arena/1kasim-test`** | `33553b6` — tur politikası (kanıt tabanlı mikro tur, nudge kısaltma) |
+| #71 | `arena/3ef60502-apiwrapper` | **`arena/1kasim-test`** | `d569f00` — `/simdi` sonrası sessizlik: ilk tur satırı kritik, sınırlı pending-tur beklemesi, kabul (on_sent) doğrulaması, `recaptcha validation failed` artık koşuyu durdurur |
 
 Yeni bir merge yapıldığında bu tabloya bir satır ekleyin.
 
