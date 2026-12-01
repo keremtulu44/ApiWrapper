@@ -65,6 +65,7 @@ from app.utils.ids import new_uuid4, new_uuid7
 logger = get_logger(__name__)
 
 DeltaCallback = Callable[[AgentStreamDelta], None]
+SendCallback = Callable[[str, "int | None"], None]
 
 
 class AgentSessionClient:
@@ -78,6 +79,7 @@ class AgentSessionClient:
         read_timeout: float = 150.0,
         turn_timeout: float | None = None,
         events_window_seconds: int = 120,
+        pending_wait_seconds: float = 900.0,
         http2: bool = True,
         verify_tls: bool = True,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -87,6 +89,11 @@ class AgentSessionClient:
         self.read_timeout = read_timeout
         self.turn_timeout = turn_timeout
         self.events_window_seconds = max(30, min(300, int(events_window_seconds)))
+        # Sohbette bizden önce başlamış (ya da `pending` işaretli kalmış) bir tur
+        # varsa en fazla bu kadar beklenir. Sınırsız bekleme sahada kilitlenme
+        # üretti: `/simdi` sonrası koşu hiç mesaj göndermeden saatlerce
+        # "talimat gönderildi" diyebiliyordu.
+        self.pending_wait_seconds = max(0.0, float(pending_wait_seconds))
         self.http2 = http2
         self.verify_tls = verify_tls
         self._transport = transport
@@ -117,10 +124,16 @@ class AgentSessionClient:
         *,
         chat_id_override: str | None = None,
         turn_timeout: float | None = None,
+        pending_wait_seconds: float = 900.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> AgentSessionClient:
         config = parse_agent_curl(raw_curl, chat_id_override=chat_id_override)
-        return cls(config, turn_timeout=turn_timeout, transport=transport)
+        return cls(
+            config,
+            turn_timeout=turn_timeout,
+            pending_wait_seconds=pending_wait_seconds,
+            transport=transport,
+        )
 
     # --------------------------------------------------------------- lifecycle
     async def startup(self) -> None:
@@ -378,6 +391,38 @@ class AgentSessionClient:
             self._last_event_id = state.last_event_id
         return state
 
+    async def wait_for_pending_turn(self, *, reason: str) -> None:
+        """Sohbetteki bitmemiş turu **sınırlı** süre bekler.
+
+        `pending_wait_seconds` dolunca `UpstreamTimeout` yükseltir: koşu sonsuza
+        kadar sessizce beklemez, orkestratör yeniden dener ya da net bir mesajla
+        durur.
+        """
+        limit = self.pending_wait_seconds
+        if limit <= 0:
+            return
+        try:
+            await asyncio.wait_for(
+                self.wait_for_turn_completion(
+                    baseline_assistant_id=None,
+                    require_new_assistant=False,
+                ),
+                timeout=limit,
+            )
+        except asyncio.TimeoutError as exc:  # noqa: UP041 - 3.10 uyumu
+            logger.warning(
+                "agent_pending_turn_wait_timeout",
+                chat_id=self.config.chat_id,
+                seconds=limit,
+                reason=reason,
+            )
+            raise UpstreamTimeout(
+                "Sohbette bitmeyen bir Agent turu var: "
+                f"{limit / 60:.0f} dk beklendi, yeni talimat gönderilemedi "
+                "(sohbetteki çalışan turu durdurup yeniden deneyin).",
+                url=self.config.events_url,
+            ) from exc
+
     async def connect(self, *, wait_if_busy: bool = True) -> AgentChatState:
         """Sohbete bağlanır, zincir kimliklerini senkronize eder ve hazırsa döner."""
         await self.startup()
@@ -388,10 +433,7 @@ class AgentSessionClient:
                 chat_id=self.config.chat_id,
                 last_event_id=self._last_event_id,
             )
-            await self.wait_for_turn_completion(
-                baseline_assistant_id=None,
-                require_new_assistant=False,
-            )
+            await self.wait_for_pending_turn(reason="connect")
             state = await self.fetch_state(recover_run=False)
         logger.info(
             "agent_session_connected",
@@ -701,20 +743,29 @@ class AgentSessionClient:
         text: str,
         *,
         on_delta: DeltaCallback | None = None,
+        on_sent: SendCallback | None = None,
     ) -> AgentMessage:
-        """Mesajı gönderir, akışı sonuna kadar izler ve tam asistan yanıtını döndürür."""
+        """Mesajı gönderir, akışı sonuna kadar izler ve tam asistan yanıtını döndürür.
+
+        `on_sent`, mesaj sunucu tarafından **kabul edildikten sonra** çağrılır
+        (`message_id, seq`). Orkestratör bu sinyalle "talimat gönderildi"
+        satırının yalan söylemesini engeller.
+        """
         pre_state = await self.fetch_state(recover_run=False)
         if pre_state.has_pending_turn:
-            await self.wait_for_turn_completion(
-                baseline_assistant_id=None,
-                require_new_assistant=False,
-                on_delta=on_delta,
+            logger.info(
+                "agent_send_waiting_pending_turn",
+                chat_id=self.config.chat_id,
+                last_event_id=self._last_event_id,
             )
+            await self.wait_for_pending_turn(reason="send_and_wait")
             pre_state = await self.fetch_state(recover_run=False)
 
         baseline_asst = pre_state.last_assistant_message
         baseline_id = baseline_asst.id if baseline_asst else None
-        sent_user_id, _ = await self.send_input(text)
+        sent_user_id, seq = await self.send_input(text)
+        if on_sent is not None:
+            on_sent(sent_user_id, seq)
 
         return await self.wait_for_turn_completion(
             after_user_id=sent_user_id,

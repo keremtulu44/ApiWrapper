@@ -251,6 +251,12 @@ Bunlar bilinçli olarak **henüz uygulanmadı**; her biri ayrı bir sözleşme/t
    kapanınca kanıt cümlesi + yeni hedef; bugün kritik "Hedef N kabul edildi" mesajı var).
    Agent'a bağlanma kesintisinde koşu durmaz ve ilk başarısız denemede kritik
    "⏳ Agent'a bağlanılamadı — koşu DURMADI" satırı gönderilir; sessiz bekleme yoktur.
+   Sohbette bizden önce başlamış (ya da `pending` işaretli kalmış) bir tur varsa
+   en fazla `pending_wait_seconds` (vars. **900 sn**) beklenir; süre dolunca
+   `UpstreamTimeout` yükselir ve koşu yeniden dener — sonsuz sessiz bekleme yok.
+   Talimat gönderildikten sonra sunucudan kabul (`200` + `seq`) **180 sn** içinde
+   gelmezse kritik "⏳ Agent'a talimat iletilemedi — koşu hâlâ deniyor" mesajı
+   gider; "talimat gönderildi" satırı artık kabul sinyaliyle doğrulanır.
 6. **Tur bazlı mikro özet**: her tur sonunda tek satır (süre, araç, hata) — bildirim profilinden
    bağımsız, `/sessiz` iken bile isteğe bağlı.
 7. **Hedef onayı isteğe bağlı**: `HEDEF_TAMAM` sonrası "yeni hedefi onayla / değiştir" butonu
