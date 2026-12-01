@@ -811,11 +811,17 @@ class _MicroAgent:
                     )
                 ],
             )
+        from app.autopilot.events_parser import ToolExecutionEvidence
+
         return self._message_cls(
             id=f"m{self.calls}",
             role="assistant",
             text="Sayfa yazıldı; curl http://localhost:8000/ 200 döndü, pytest 12 passed.",
-            tools=[],
+            tools=[
+                ToolExecutionEvidence(
+                    tool_name="bash", summary="pytest -q", exit_code=0
+                )
+            ],
         )
 
 
@@ -831,11 +837,20 @@ def test_micro_turn_detection_is_evidence_based() -> None:
     micro, reason = is_micro_turn(empty, elapsed=5.0)
     assert micro and "araç" in reason
 
+    claim_only = AgentMessage(
+        id="b0",
+        role="assistant",
+        text="GET / 200 döndü; pytest 12 passed.",
+        tools=[],
+    )
+    # Yalnız metinle "test geçti" demek kanıt değildir: araç yoksa mikro turdur.
+    assert is_micro_turn(claim_only, elapsed=5.0)[0] is True
+
     verified = AgentMessage(
         id="b",
         role="assistant",
         text="GET / 200 döndü; pytest 12 passed.",
-        tools=[],
+        tools=[ToolExecutionEvidence(tool_name="bash", summary="pytest", exit_code=0)],
     )
     assert is_micro_turn(verified, elapsed=5.0)[0] is False
 
@@ -904,7 +919,9 @@ async def test_micro_steps_are_merged_not_counted_as_turns(tmp_path: Path) -> No
     assert state.turns[0].continuations == 3
     assert state.status == "completed"
     assert "AYNI TURDA DEVAM" in agent.prompts[1]
-    assert "Sayfayı yaz ve çalıştır." in agent.prompts[1]
+    # Dürtme kısa olmalı: uzun talimat her seferinde tekrarlanmaz (token israfı).
+    assert len(agent.prompts[1]) < 600
+    assert "Sayfayı yaz ve çalıştır." not in agent.prompts[1]
     assert any("aynı turda sürdürülüyor" in note for note in notes)
     # Birleşen turun metni tek kayıtta toplanır.
     assert "pytest 12 passed" in state.turns[0].agent_reply_text
@@ -2173,11 +2190,19 @@ class _FlakyAgent:
         if self.remaining > 0:
             self.remaining -= 1
             raise self._timeout_cls("olay akışı koptu", url="https://agent.test/stream")
+        from app.autopilot.events_parser import ToolExecutionEvidence
+
         return self._message_cls(
             id=f"m{self.calls}",
             role="assistant",
             text="Sunucu 0.0.0.0:8000 üzerinde çalışıyor; GET / 200 döndü.",
-            tools=[],
+            tools=[
+                ToolExecutionEvidence(
+                    tool_name="bash",
+                    summary="curl -s http://localhost:8000/",
+                    exit_code=0,
+                )
+            ],
         )
 
 
@@ -4146,10 +4171,16 @@ async def test_quota_waits_instead_of_pausing_run(tmp_path: Path) -> None:
             type(self).calls += 1
             if type(self).calls <= 2:
                 raise UpstreamQuotaExceeded("429 kota doldu", status_code=429)
+            from app.autopilot.events_parser import ToolExecutionEvidence
+
             return SimpleNamespace(
                 id="msg-1",
                 text="Sunucu kuruldu ve doğrulandı.",
-                tools=(),
+                tools=(
+                    ToolExecutionEvidence(
+                        tool_name="bash", summary="curl localhost:8000", exit_code=0
+                    ),
+                ),
                 raw_events=(),
             )
 

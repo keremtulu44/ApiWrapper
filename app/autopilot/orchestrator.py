@@ -277,7 +277,12 @@ def is_micro_turn(reply: Any, *, elapsed: float) -> tuple[bool, str]:
     """
     text = (reply.text or "").strip() if getattr(reply, "text", "") else ""
     tools = len(getattr(reply, "tools", []) or [])
-    verified = _has_verification_evidence(f"{text}\n{_tool_evidence_text(reply)}")
+    # Doğrulama **araç** ister: yalnız metinde "test geçti / 200 döndü" yazması
+    # kanıt değildir (ajan hiç çalışmamış olabilir). Araç varsa metin de sayılır,
+    # çünkü ajan çıktıyı özete taşır.
+    verified = tools > 0 and _has_verification_evidence(
+        f"{text}\n{_tool_evidence_text(reply)}"
+    )
 
     if tools == 0 and not verified:
         return True, "hiç araç çalıştırmadı, doğrulama yok"
@@ -293,44 +298,47 @@ def is_micro_turn(reply: Any, *, elapsed: float) -> tuple[bool, str]:
 
 
 def build_continuation_nudge(
-    *, instruction: str, reason: str, attempt: int, limit: int
+    *, reason: str, attempt: int, limit: int
 ) -> str:
-    """Aynı tur içinde ajana gönderilen "durma, sürdür" mesajı.
+    """Aynı tur içinde ajana gönderilen **kısa** "durma, sürdür" mesajı.
 
-    Yeni tur değildir: tur numarası artmaz, geçmiş şişmez. Mesaj, kapanan
-    turun talimatını hatırlatıp kalan maddeleri bitirmesini ister.
+    Yeni tur değildir: tur numarası artmaz, geçmiş şişmez. Talimat **tekrar
+    edilmez** — Agent aynı sohbette duruyor ve orijinal iş paketini zaten
+    görüyor. Uzun talimatı her dürtmede yinelemek tur başına ~1.900 karakter
+    boşa token demekti (ölçüm: docs/AUTOPILOT.md §1.5.5).
     """
     return "\n".join(
         [
-            "⏱️ AYNI TURDA DEVAM — bu yeni bir görev değil, tur sayılmadı.",
+            "⏱️ AYNI TURDA DEVAM — tur sayılmadı, görev aynı.",
             f"Tur erken kapandı: {reason}.",
-            "",
-            "Kaldığın yerden devam et:",
-            "1. Aşağıdaki talimatın maddelerinden henüz yapılmamış olanları sırayla uygula.",
-            "2. En az bir doğrulama komutu çalıştır (test/build/sunucu isteği) "
-            "ve çıktısını göster.",
-            "3. 'Sırada şu var' yazıp durma; madde listesi bitene kadar devam et.",
-            f"(Devam {attempt}/{limit} — erken bitirirsen aynı tur sürer.)",
-            "",
-            "[TALİMAT — hatırlatma]",
-            instruction.strip(),
+            "Şimdi: kalan maddeleri sırayla bitir, en az bir doğrulama komutu "
+            "(test/build/sunucu isteği) çalıştır ve çıktısını göster. "
+            "Madde listesi bitmeden yanıt verme.",
+            f"(Devam {attempt}/{limit})",
         ]
     )
 
 
 def merge_agent_replies(first: AgentMessage, second: AgentMessage) -> AgentMessage:
     """Aynı turda birleşen iki ajana ait yanıtı tek kayda indirger."""
-    text = "\n\n".join(part for part in (first.text, second.text) if part)
+    first_text = getattr(first, "text", "") or ""
+    second_text = getattr(second, "text", "") or ""
+    text = "\n\n".join(part for part in (first_text, second_text) if part)
     return AgentMessage(
-        id=second.id or first.id,
-        role=second.role or first.role,
+        id=getattr(second, "id", "") or getattr(first, "id", ""),
+        role=getattr(second, "role", "") or getattr(first, "role", "") or "assistant",
         text=text,
-        pending=second.pending,
-        requires_review=second.requires_review,
-        manifest_node_id=second.manifest_node_id or first.manifest_node_id,
-        started_at=first.started_at,
-        completed_at=second.completed_at or first.completed_at,
-        tools=[*first.tools, *second.tools],
+        pending=bool(getattr(second, "pending", False)),
+        requires_review=bool(getattr(second, "requires_review", False)),
+        manifest_node_id=getattr(second, "manifest_node_id", None)
+        or getattr(first, "manifest_node_id", None),
+        started_at=getattr(first, "started_at", None),
+        completed_at=getattr(second, "completed_at", None)
+        or getattr(first, "completed_at", None),
+        tools=[
+            *(getattr(first, "tools", []) or []),
+            *(getattr(second, "tools", []) or []),
+        ],
     )
 
 TURN_GAP_MIN_SECONDS = 0.0
@@ -2784,7 +2792,6 @@ class AutopilotOrchestrator:
                         f"({continuations}/{MICRO_TURN_MAX_CONTINUATIONS})."
                     )
                     nudge = build_continuation_nudge(
-                        instruction=next_decision.message_to_agent.strip(),
                         reason=micro_reason,
                         attempt=continuations,
                         limit=MICRO_TURN_MAX_CONTINUATIONS,

@@ -369,8 +369,11 @@ def format_sandbox_evidence(message: AgentMessage) -> str:
         f"komut/test={len(bash_ok)} başarılı / {len(bash_err)} hatalı, "
         f"sunucu={len(procs)}, web/doküman={len(web_ops)}, toplam hata={len(errors)})"
     ]
-    if message.duration_seconds is not None:
-        lines.append(f"Tur süresi: {message.duration_seconds:.0f} sn")
+    # `getattr`: bu fonksiyon AgentMessage benzeri hafif nesnelerle de çağrılır
+    # (testler, yeniden yükleme); eksik özellik özeti düşürmemeli.
+    duration = getattr(message, "duration_seconds", None)
+    if duration is not None:
+        lines.append(f"Tur süresi: {duration:.0f} sn")
 
     if blockers:
         details = "; ".join(
