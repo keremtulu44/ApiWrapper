@@ -51,6 +51,9 @@ Koşu artık **tek bir kötü turda ölmez**:
   yeni hedefi (`<SONRAKI_HEDEF>`) seçer, sahibine bildirir ve onay beklemeden sürdürür.
 - Aktif hedef, öğrenilenler, fikir defteri, kabul edilen hedefler/kanıtları ve seçim
   gerekçesi checkpoint'e yazılır; süreç yeniden başlarsa aynı hedeften devam edilir.
+- Tur sayısı hâlâ **teslim hedefi değildir**, ama bütçeyle birlikte büyür: tur freni
+  `240 + 2 × saat` (24 saat → 288, 168 saat → 576, sert üst sınır 1000). Aksi halde
+  168 saatlik bir işte 240 tur dolup koşu süre bitmeden "tur sınırı" ile duruyordu.
 - Pencerenin son diliminde yeni büyük hedef açılmaz; regresyon, güvenlik, performans ve
   çalıştırma doğrulaması istetilir.
 - Bitiş durumu `deadline_reached` olur (tamamlanma değildir): kabul edilen hedefler,

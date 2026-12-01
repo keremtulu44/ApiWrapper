@@ -3187,3 +3187,83 @@ def test_run_state_roundtrips_goal_ledger_and_deadline() -> None:
     assert restored.goal_cycle == 2
     assert restored.goal_history[0]["goal"] == "Bütçe grafiği"
     assert restored.evolution_mode == "coherent"
+
+
+# ---------------------------------------------------------------------------
+# 13. Bütçe ↔ tur freni tutarlılığı (168 saatlik iş 240 turda kesilmemeli)
+# ---------------------------------------------------------------------------
+
+
+def test_turn_ceiling_grows_with_work_duration() -> None:
+    """Tur freni bütçeyle büyümeli; bütçesiz koşuda eski 240 freni korunmalı."""
+    from app.autopilot.orchestrator import (
+        MAX_AUTOPILOT_TURNS,
+        MAX_AUTOPILOT_TURNS_HARD_CAP,
+        turn_ceiling_for_duration,
+    )
+
+    assert turn_ceiling_for_duration(None) == MAX_AUTOPILOT_TURNS
+    assert turn_ceiling_for_duration(24 * 3600) > MAX_AUTOPILOT_TURNS
+    assert turn_ceiling_for_duration(168 * 3600) >= 500
+    # Saatlik pay gerçekten artmalı: 168 saatlik bütçe, 24 saatlikten çok daha
+    # fazla tur hakkı tanımalı (aksi halde süre dolmadan "tur sınırı" gelir).
+    assert turn_ceiling_for_duration(168 * 3600) > turn_ceiling_for_duration(
+        24 * 3600
+    ) * 1.5
+    # Kaçak döngüye karşı sert tavan yine var.
+    assert (
+        turn_ceiling_for_duration(7 * 24 * 3600) <= MAX_AUTOPILOT_TURNS_HARD_CAP
+    )
+
+
+def test_long_budget_allows_turns_above_default_brake() -> None:
+    """168 saatlik bütçede max_turns=400 reddedilmemeli (eski 240 freni bunu kesiyordu)."""
+    long_run = AutopilotConfig(
+        project_idea="Uzun ürün",
+        max_turns=400,
+        work_duration_seconds=168 * 3600,
+    )
+    long_run.validate()
+    assert long_run.effective_turn_ceiling >= 400
+    grown = long_run.extend_turns(10_000)
+    assert grown == long_run.effective_turn_ceiling
+    assert long_run.can_extend_turns() is False
+
+    # Aynı tavan 24 saatlik bütçede geçerli değil: bütçe dışı zarf reddedilir.
+    short_run = AutopilotConfig(
+        project_idea="Kısa ürün",
+        max_turns=400,
+        work_duration_seconds=24 * 3600,
+    )
+    with pytest.raises(ValueError):
+        short_run.validate()
+
+
+def test_explicit_turn_ceiling_overrides_duration_math() -> None:
+    cfg = AutopilotConfig(
+        project_idea="Sabit fren",
+        max_turns=300,
+        work_duration_seconds=168 * 3600,
+        turn_ceiling=320,
+    )
+    cfg.validate()
+    assert cfg.effective_turn_ceiling == 320
+    assert cfg.extend_turns(5) == 305
+
+
+def test_long_budget_run_does_not_stop_on_default_turn_brake(tmp_path: Path) -> None:
+    """168 saatlik bütçede koşu 240 turda 'tur sınırı'na takılmamalı."""
+    cfg = AutopilotConfig(
+        project_idea="Uzun bütçe",
+        max_turns=260,
+        auto_turns=True,
+        work_duration_seconds=168 * 3600,
+        enable_handoff_report=False,
+        gap_min_seconds=0.0,
+        gap_max_seconds=0.0,
+        state_file=tmp_path / "long.json",
+    )
+    cfg.validate()
+    assert cfg.effective_turn_ceiling > 260
+    # Uzatma hakkı başlangıç zarfının ötesinde de var.
+    assert cfg.can_extend_turns() is True

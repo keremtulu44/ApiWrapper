@@ -25,7 +25,7 @@ from app.autopilot.curl_parse import (
 from app.autopilot.manager import AutopilotManager
 from app.autopilot.orchestrator import (
     DEFAULT_AUTOPILOT_MAX_TURNS,
-    MAX_AUTOPILOT_TURNS,
+    MAX_AUTOPILOT_TURNS_HARD_CAP,
     MAX_CONFIGURED_AUTOPILOT_TURNS,
     TURN_GAP_MAX_SECONDS,
     TURN_GAP_MIN_SECONDS,
@@ -123,7 +123,11 @@ class ExtendAutopilotRequest(BaseModel):
 class ResumeAutopilotRequest(BaseModel):
     agent_curl: str = Field(..., min_length=20)
     respect_night_window: bool | None = None
-    max_turns: int | None = Field(default=None, ge=1, le=MAX_AUTOPILOT_TURNS)
+    #: Üst sınır bütçeye göre hesaplanır (24 saat → 240, 168 saat → 576);
+    #: burada yalnız kaçak döngü freninin sert üst sınırı uygulanır.
+    max_turns: int | None = Field(
+        default=None, ge=1, le=MAX_AUTOPILOT_TURNS_HARD_CAP
+    )
     agent_turn_timeout: float | None = Field(default=None, ge=0.0)
 
 

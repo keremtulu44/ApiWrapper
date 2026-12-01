@@ -64,6 +64,26 @@ logger = get_logger(__name__)
 TR_TZ = timezone(timedelta(hours=3), name="TRT")
 
 
+def turn_ceiling_for_duration(
+    work_duration_seconds: float | None,
+    *,
+    base: int | None = None,
+) -> int:
+    """Duvar saati bütçesine yetecek tur frenini hesaplar.
+
+    Tur sayısı hiçbir zaman teslim hedefi değildir; ama bütçe 24 saatten uzunsa
+    frenin 240'ta kalması, süre dolmadan koşuyu "tur sınırı" ile durdurur ve
+    kullanıcının istediği derinliği sessizce keser. Fren bütçeyle birlikte
+    büyür, yine de kaçak döngüye karşı sert bir üst sınırda kalır.
+    """
+    base_turns = MAX_AUTOPILOT_TURNS if base is None else base
+    if work_duration_seconds is None:
+        return base_turns
+    hours = max(0.0, float(work_duration_seconds)) / 3600.0
+    scaled = int(hours * TURNS_PER_HOUR_CEILING) + base_turns
+    return max(base_turns, min(MAX_AUTOPILOT_TURNS_HARD_CAP, scaled))
+
+
 def is_in_night_window(
     now: datetime,
     *,
@@ -166,9 +186,18 @@ DEFAULT_AUTOPILOT_MAX_TURNS = 24
 #: Kullanıcının tek seferde seçebileceği başlangıç zarfı. Otomatik uzatma bu
 #: değerin ötesine geçebilir; bu sayı teslim/çalışma tavanı değildir.
 MAX_CONFIGURED_AUTOPILOT_TURNS = 60
-#: Kaçak bir döngüye karşı son acil fren. Normal bitiş bu sayıya değil kabul
-#: kanıtına bağlıdır; tavana gelirse durum kalıcı ve /devam ile sürdürülebilirdir.
+#: Kaçak bir döngüye karşı son acil fren (varsayılan / 24 saatlik bütçe için).
+#: Normal bitiş bu sayıya değil kabul kanıtına bağlıdır; tavana gelirse durum
+#: kalıcı ve /devam ile sürdürülebilirdir. Daha uzun bütçelerde fren büyür:
+#: `turn_ceiling_for_duration()`.
 MAX_AUTOPILOT_TURNS = 240
+#: Uzun bütçede **her saat** için ayrılan emniyet turu. Ölçüm: bir Agent turu
+#: (talimat + sandbox çalışması + Max değerlendirmesi) ~40–60 dk sürebiliyor;
+#: saatte 2 tur ayırmak 168 saatlik bütçede %50 pay bırakır ve tur freninin
+#: süreden önce dolmasını engeller.
+TURNS_PER_HOUR_CEILING = 2
+#: Bütçeden bağımsız üst sınır: 7 günlük bütçede bile fren bu sayıyı aşmaz.
+MAX_AUTOPILOT_TURNS_HARD_CAP = 1000
 AUTO_PLAN_MIN_TURNS = 12
 #: `max` 429 / geçici yoğunluk verdiğinde kademeli dinlenme (sn). İlk basamaklar
 #: kısa tutulur: 5 dakika beklemek yerine 1 dakikada yoklamak daha çok tur kazandırır;
@@ -180,7 +209,8 @@ MAX_STUCK_RECOVERIES = 1
 #: Bir turda oluşan geçici hatada (ağ/olay akışı) koşuyu öldürmeden önce
 #: yapılacak yeniden deneme sayısı.
 MAX_TRANSIENT_TURN_RETRIES = 2
-#: En düşük başlangıçtan acil frene kadar verilebilecek toplam ek tur sayısı.
+#: En düşük başlangıçtan acil frene kadar verilebilecek toplam ek tur sayısı
+#: (varsayılan 24 saatlik bütçe için; gerçek sınır `effective_turn_ceiling`).
 MAX_TURN_EXTENSIONS = MAX_AUTOPILOT_TURNS - 1
 #: Tur tavanı dolunca otomatik modda eklenecek tur sayısı.
 TURN_LIMIT_AUTO_EXTEND = 3
@@ -217,6 +247,9 @@ class AutopilotConfig:
     min_turns_before_complete: int | None = None
     # None eski/tek-hedef davranışıdır; kullanıcıya dönük API varsayılanı 24 saattir.
     work_duration_seconds: float | None = None
+    #: Kaçak döngü freni. Varsayılan bütçeye göre `turn_ceiling_for_duration()`
+    #: ile hesaplanır (24 saat → 240; 168 saat → 576; sert üst sınır 1000).
+    turn_ceiling: int = 0
     scheduled_start_at: datetime | None = None
     evolution_mode: str = "coherent"
     respect_night_window: bool = False
@@ -249,10 +282,11 @@ class AutopilotConfig:
     def validate(self) -> None:
         if not self.project_idea or not self.project_idea.strip():
             raise ValueError("Proje fikri (project_idea) boş olamaz.")
-        if self.max_turns < 1 or self.max_turns > MAX_AUTOPILOT_TURNS:
-            raise ValueError(
-                f"max_turns 1 ile {MAX_AUTOPILOT_TURNS} arasında olmalıdır."
-            )
+        ceiling = self.effective_turn_ceiling
+        if self.max_turns < 1 or self.max_turns > ceiling:
+            raise ValueError(f"max_turns 1 ile {ceiling} arasında olmalıdır.")
+        if self.turn_ceiling < 0:
+            raise ValueError("turn_ceiling negatif olamaz.")
         if self.min_turns_before_complete is not None and (
             self.min_turns_before_complete < 1
             or self.min_turns_before_complete > self.max_turns
@@ -273,11 +307,19 @@ class AutopilotConfig:
 
 
     # ---------------------------------------------------------------- tur uzatma
+    @property
+    def effective_turn_ceiling(self) -> int:
+        """Bu bütçe için kaçak döngü freni (açık değer > bütçeye göre hesap)."""
+        if self.turn_ceiling > 0:
+            return self.turn_ceiling
+        return turn_ceiling_for_duration(self.work_duration_seconds)
+
     def can_extend_turns(self) -> bool:
         """Koşu, son acil frene ulaşmadan uzatılabilir mi?"""
+        ceiling = self.effective_turn_ceiling
         return (
-            self.max_turns < MAX_AUTOPILOT_TURNS
-            and self.turn_extensions < MAX_TURN_EXTENSIONS
+            self.max_turns < ceiling
+            and self.turn_extensions < ceiling - 1
         )
 
     def extend_turns(self, extra_turns: int) -> int:
@@ -286,12 +328,13 @@ class AutopilotConfig:
         `max_turns_reached` artık **koşunun ölümü değildir**: istenirse aynı
         Agent sohbetinde (aynı dosyalar, aynı sunucular) yeni turlar eklenebilir.
         """
+        ceiling = self.effective_turn_ceiling
         allowed = max(
             0,
             min(
                 int(extra_turns),
-                MAX_TURN_EXTENSIONS - self.turn_extensions,
-                MAX_AUTOPILOT_TURNS - self.max_turns,
+                ceiling - 1 - self.turn_extensions,
+                ceiling - self.max_turns,
             ),
         )
         if allowed <= 0:
