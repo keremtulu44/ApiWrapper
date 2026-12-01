@@ -502,6 +502,10 @@ class Settings(BaseSettings):
     #: `failed` değil `stopped` olur ve `/devam` ile aynı yerden sürer.
     #: 0 = sabırsız (takvim bir kez tükenince duraklat).
     autopilot_max_bridge_patience_seconds: float = 10800.0
+    #: Agent turu geçici hatayla düştüğünde (ağ kopması, 502/503, akış kesintisi)
+    #: koşunun bekleme bütçesi (sn). Dolunca koşu `failed` değil `stopped` olur,
+    #: `/devam` ile sürer. 0 = eski davranış (2 hızlı deneme sonra dur).
+    autopilot_agent_patience_seconds: float = 1800.0
     #: Otopilotun karar üreteci. **Varsayılan `local`**: Max (dış LLM/köprü)
     #: olmadan, `app/autopilot/local_engine.py` içindeki sistematik aşama
     #: motoru karar verir. Böylece 429, boş yanıt, model bulunamaması, WAF

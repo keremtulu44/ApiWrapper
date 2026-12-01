@@ -24,6 +24,7 @@ from app.autopilot.max_bridge import (
     MaxBridge,
 )
 from app.autopilot.orchestrator import (
+    AGENT_PATIENCE_SECONDS,
     DEFAULT_AUTOPILOT_MAX_TURNS,
     MAX_BRIDGE_PATIENCE_SECONDS,
     TELEGRAM_MILESTONE_GAP_SECONDS,
@@ -244,6 +245,7 @@ class AutopilotManager:
         telegram_update_gap_seconds: float | None = None,
         telegram_milestone_gap_seconds: float | None = None,
         max_bridge_patience_seconds: float | None = None,
+        agent_patience_seconds: float | None = None,
     ) -> AutopilotRunState:
         if self.active_count() >= self.max_concurrent_runs:
             raise ValueError(
@@ -305,6 +307,11 @@ class AutopilotManager:
                 max_bridge_patience_seconds
                 if max_bridge_patience_seconds is not None
                 else MAX_BRIDGE_PATIENCE_SECONDS
+            ),
+            agent_patience_seconds=(
+                agent_patience_seconds
+                if agent_patience_seconds is not None
+                else AGENT_PATIENCE_SECONDS
             ),
         )
 
@@ -394,6 +401,7 @@ class AutopilotManager:
         telegram_update_gap_seconds: float | None = None,
         telegram_milestone_gap_seconds: float | None = None,
         max_bridge_patience_seconds: float | None = None,
+        agent_patience_seconds: float | None = None,
         max_mode: Literal["local", "in_process", "external_http"] = "local",
     ) -> AutopilotRunState | None:
         """Yarıda kalmış (`failed` / `stopped` / `max_turns_reached`) bir koşuyu
@@ -512,6 +520,11 @@ class AutopilotManager:
                 max_bridge_patience_seconds
                 if max_bridge_patience_seconds is not None
                 else prev_cfg.max_bridge_patience_seconds
+            ),
+            agent_patience_seconds=(
+                agent_patience_seconds
+                if agent_patience_seconds is not None
+                else prev_cfg.agent_patience_seconds
             ),
             local_decisions=resumed_local,
             local_fallback_on_outage=not resumed_local,

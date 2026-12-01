@@ -435,6 +435,7 @@ def _autopilot_tuning(settings: Any) -> dict[str, float]:
         "autopilot_telegram_update_gap_seconds",
         "autopilot_telegram_milestone_gap_seconds",
         "autopilot_max_bridge_patience_seconds",
+        "autopilot_agent_patience_seconds",
     ):
         value = getattr(settings, key, None)
         if value is not None:

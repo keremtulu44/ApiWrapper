@@ -2003,6 +2003,140 @@ async def test_auto_extension_continues_in_same_run(tmp_path: Path) -> None:
     assert "Kalan tur: 0" not in boundary_prompt
 
 
+def _LocalBridgeForTests() -> Any:
+    """Yerel modda `max_bridge` alanını dolduran pasif köprü."""
+    from app.autopilot.local_engine import LocalMaxBridge
+
+    return LocalMaxBridge()
+
+
+class _OutageAgent:
+    """Belirli sayıda turda geçici hata (ağ/502) fırlatan, sonra normal yanıt veren ajan."""
+
+    def __init__(self, failures: int) -> None:
+        from app.autopilot.events_parser import AgentMessage
+        from app.upstream.exceptions import UpstreamTimeout
+
+        self._message_cls = AgentMessage
+        self._timeout_cls = UpstreamTimeout
+        self.remaining = failures
+        self.calls = 0
+        self.config = SimpleNamespace(chat_id="chat-outage", target_domain="proje.test")
+
+    def account_identity(self) -> str:
+        return "agent-outage-sub"
+
+    async def startup(self) -> None:
+        return None
+
+    async def shutdown(self) -> None:
+        return None
+
+    async def connect(self, **kwargs: Any) -> Any:
+        return SimpleNamespace(last_assistant_message=None, has_pending_turn=False)
+
+    async def send_and_wait(self, text: str, *, on_delta: Any = None) -> Any:
+        self.calls += 1
+        if self.remaining > 0:
+            self.remaining -= 1
+            raise self._timeout_cls("olay akışı koptu", url="https://agent.test/stream")
+        return self._message_cls(
+            id=f"m{self.calls}",
+            role="assistant",
+            text="Sunucu 0.0.0.0:8000 üzerinde çalışıyor; GET / 200 döndü.",
+            tools=[],
+        )
+
+
+@pytest.mark.asyncio
+async def test_agent_outage_is_survived_within_patience_budget(
+    tmp_path: Path,
+) -> None:
+    """Ağ/akış kesintisi 30 dk sabır bütçesi içinde kalırsa koşu DURMAZ.
+
+    Kullanıcı sözleşmesi: "bedava API ajan yürürken basit bir sorundan
+    durmasın". Önceden 2 hızlı denemeden sonra koşu `stopped` oluyor ve
+    kullanıcının taze cURL ile `/devam` yazması gerekiyordu.
+    """
+    notes: list[str] = []
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _no_wait  # type: ignore[method-assign]
+    try:
+        agent = _OutageAgent(failures=5)  # 2 eski denemeden çok daha fazla
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Ajan kesintisi",
+                max_turns=3,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                local_decisions=True,
+                state_file=tmp_path / "agent-outage.json",
+            ),
+            agent=agent,  # type: ignore[arg-type]
+            max_bridge=_LocalBridgeForTests(),
+            on_progress=lambda _state_note, note: notes.append(note),
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    assert state.status not in {"failed", "stopped"}
+    assert state.turns, "Kesinti sonrası tur üretilmeye devam etmeli"
+    assert agent.calls > 5
+    joined = "\n".join(notes)
+    assert "koşu durdurulmuyor" in joined
+    assert "Otopilot duraklatıldı" not in joined
+
+
+@pytest.mark.asyncio
+async def test_agent_outage_stops_gracefully_after_patience_budget(
+    tmp_path: Path,
+) -> None:
+    """Sabır bütçesi tükenirse koşu `failed` değil `stopped` olur (/devam açık)."""
+    ges: list[str] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, label: str = "") -> None:
+            ges.append(text)
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _no_wait  # type: ignore[method-assign]
+    try:
+        agent = _OutageAgent(failures=999)
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Kalıcı kesinti",
+                max_turns=2,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                local_decisions=True,
+                agent_patience_seconds=180.0,  # 30+60+120 = 210 > 180 → bütçe dolar
+                state_file=tmp_path / "agent-dead.json",
+            ),
+            agent=agent,  # type: ignore[arg-type]
+            max_bridge=_LocalBridgeForTests(),
+            alerter=_Alerter(),  # type: ignore[arg-type]
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    assert state.status == "stopped"
+    assert "/devam" in state.stop_reason
+    # Sonsuz değil: bütçe dolunca durur.
+    assert agent.calls <= 8
+    assert "hata ile durdu" not in "\n".join(ges)
+
+
 @pytest.mark.anyio
 async def test_non_transient_error_pauses_instead_of_failing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

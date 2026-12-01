@@ -215,6 +215,14 @@ MAX_STUCK_RECOVERIES = 1
 #: Bir turda oluşan geçici hatada (ağ/olay akışı) koşuyu öldürmeden önce
 #: yapılacak yeniden deneme sayısı.
 MAX_TRANSIENT_TURN_RETRIES = 2
+#: Agent turu **geçici** hatayla düştüğünde (ağ kopması, 502/503, akış kesintisi)
+#: koşu hemen durmaz: bu takvimle kademeli beklenir. Kullanıcı sözleşmesi:
+#: "bedava API ajan yürürken basit bir sorundan durmasın".
+AGENT_RETRY_SCHEDULE: tuple[float, ...] = (30.0, 60.0, 120.0, 300.0, 600.0)
+#: Geçici hatalarda toplam beklenecek süre (sn). Dolunca koşu `failed` değil
+#: `stopped` olur; tur geçmişi/Agent sohbeti korunur ve `/devam` ile sürer.
+#: 0 = eski davranış (yalnız `MAX_TRANSIENT_TURN_RETRIES` deneme).
+AGENT_PATIENCE_SECONDS = 1800.0
 #: Upstream kotası (429) dolduğunda tur **ölmeden** beklenecek süreler. Dış
 #: trafik (başka bir istemci/otopilot olmayan çağrı) hesabı doldurduğunda koşu
 #: kalıcı olarak durmak yerine pencerenin açılmasını bekler; `/durdur` her an
@@ -291,6 +299,9 @@ class AutopilotConfig:
     enable_handoff_report: bool = True
     max_stuck_recoveries: int = MAX_STUCK_RECOVERIES
     max_transient_turn_retries: int = MAX_TRANSIENT_TURN_RETRIES
+    #: Geçici Agent hatalarında kademeli bekleme takvimi ve toplam sabır bütçesi.
+    agent_retry_schedule: tuple[float, ...] = AGENT_RETRY_SCHEDULE
+    agent_patience_seconds: float = AGENT_PATIENCE_SECONDS
     #: Kota (429) dolduğunda turu öldürmeden beklenecek süreler (sn).
     quota_wait_schedule: tuple[float, ...] = MAX_QUOTA_WAIT_SCHEDULE
     #: True ise koşu **hiçbir LLM'e sormadan** yerel aşama motoruyla yürür
@@ -1277,8 +1288,12 @@ class AutopilotOrchestrator:
 
         İki ayrı bekleme politikası vardır:
 
-        * **Ağ/akış hatası** (`UpstreamTimeout`/`Network`/`Protocol`): kısa
-          artan aralıklarla `max_transient_turn_retries` kez yeniden denenir.
+        * **Ağ/akış hatası** (`UpstreamTimeout`/`Network`/`Protocol`): koşu
+          durdurulmaz; `agent_retry_schedule` (30/60/120/300/600 sn) ile kademeli
+          beklenir ve aynı tur tekrar denenir. Toplam bekleme
+          `agent_patience_seconds` (vars. 30 dk) bütçesini aşarsa koşu `stopped`
+          olur (tur geçmişi korunur, `/devam` ile sürer). Bütçe 0 ise yalnız
+          `max_transient_turn_retries` hızlı deneme yapılır (eski davranış).
         * **Kota (429)**: dış trafik hesabı doldurmuş olabilir; koşuyu hemen
           öldürmek "ajan modu gereksiz yere durduruldu" demekti. Kota penceresi
           (`quota_wait_schedule`, vars. 5/15/30 dk) beklenir ve tur yeniden
@@ -1291,6 +1306,7 @@ class AutopilotOrchestrator:
         quota_schedule = tuple(self.config.quota_wait_schedule)
         quota_attempt = 0
         attempt = 0
+        waited = 0.0
         last_exc: BaseException | None = None
         while True:
             def _delta(delta: Any) -> None:
@@ -1334,16 +1350,30 @@ class AutopilotOrchestrator:
                     if not await self._sleep_interruptible(wait_sec):
                         return None
                     continue
-                if not self._is_transient_turn_error(exc) or attempt >= attempts:
+                if not self._is_transient_turn_error(exc):
+                    break
+                schedule = tuple(self.config.agent_retry_schedule) or (30.0,)
+                patience = max(0.0, float(self.config.agent_patience_seconds))
+                if patience <= 0.0 and attempt >= attempts:
+                    # Sabır bütçesi kapalı: eski davranış (hızlı denemeler sonra dur).
+                    break
+                wait_sec = max(0.0, schedule[min(attempt, len(schedule) - 1)])
+                if patience > 0.0 and waited + wait_sec > patience:
                     break
                 attempt += 1
-                backoff = 30.0 * (2 ** (attempt - 1))
-                self._emit_progress(
-                    f"⏳ Geçici Agent hatası ({type(exc).__name__}); "
-                    f"{backoff:.0f} sn sonra yeniden denenecek "
-                    f"({attempt}/{attempts})."
+                waited += wait_sec
+                mins, secs = divmod(int(round(wait_sec)), 60)
+                human_wait = (
+                    f"{mins} dk {secs} sn"
+                    if mins and secs
+                    else (f"{mins} dk" if mins else f"{wait_sec:.0f} sn")
                 )
-                if not await self._sleep_interruptible(backoff):
+                self._emit_progress(
+                    f"⏳ Geçici Agent hatası ({type(exc).__name__}); koşu durdurulmuyor, "
+                    f"{human_wait} sonra aynı tur yeniden denenecek "
+                    f"(deneme {attempt}, kalan sabır {max(0.0, patience - waited) / 60:.0f} dk)."
+                )
+                if not await self._sleep_interruptible(wait_sec):
                     return None
 
         if last_exc is None:
