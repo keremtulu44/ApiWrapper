@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -446,3 +447,59 @@ async def test_resume_from_disk_needs_no_max_service_in_local_mode(
     # Koşu gerçekten çalışmaya başladı; temiz kapat.
     manager.stop_run(resumed.run_id, force=True)
     await asyncio.gather(managed.task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_local_mode_skips_same_account_guard(tmp_path: Path) -> None:
+    """Yerel modda Max oturumu yok: aynı-hesap çakışma koruması engellemez.
+
+    Aksi hâlde kullanıcı tek Google hesabıyla çalışırken koşu hiç başlamıyordu
+    ("Agent cURL'ü ile Max cURL'ü AYNI Google hesabına ait"). Yerel motorda Max
+    köprüsü hiç kurulmadığı için bu çakışma fiziksel olarak imkânsızdır.
+    """
+    from app.autopilot.orchestrator import AutopilotConfig, AutopilotOrchestrator
+    from tests.test_autopilot import _FlakyAgent
+
+    class _SameAccountBridge:
+        async def startup(self) -> None:
+            return None
+
+        async def shutdown(self) -> None:
+            return None
+
+        def account_identity(self) -> str:
+            return "agent-flaky-sub"  # ajanla AYNI hesap
+
+        def account_identities(self) -> frozenset[str]:
+            return frozenset({"agent-flaky-sub"})
+
+        async def connect(self, **kwargs: Any) -> Any:
+            return SimpleNamespace(last_assistant_message=None, has_pending_turn=False)
+
+        async def complete(self, *, system_prompt: str, user_prompt: str) -> str:
+            raise MaxBridgeError("yerel modda çağrılmamalı")
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _no_wait  # type: ignore[method-assign]
+    try:
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Aynı hesap",
+                max_turns=1,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                local_decisions=True,
+                state_file=tmp_path / "same-account.json",
+            ),
+            agent=_FlakyAgent(failures=0),
+            max_bridge=_SameAccountBridge(),  # type: ignore[arg-type]
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    assert state.status not in {"failed", "stopped"}
+    assert state.turns

@@ -923,6 +923,9 @@ class AutopilotOrchestrator:
         return True
 
     def _verify_separate_accounts(self) -> None:
+        if self._local_engine is not None:
+            # Yerel modda Max oturumu hiç kullanılmaz: çakışma riski yok.
+            return
         agent_sub = self.agent.account_identity()
         max_subs = self.max_bridge.account_identities()
         if agent_sub and max_subs and agent_sub in max_subs:
@@ -1715,7 +1718,12 @@ class AutopilotOrchestrator:
             decision = self._local_engine.next_step(
                 completed_turns=completed_turns,
                 max_turns=self.config.max_turns,
-                planned_turns=self.state.planned_turns or self.config.max_turns,
+                # Olgunluk kapısı: yerel motor `TAMAMLANDI`yı asgari tur
+                # sayısından önce üretmesin (yoksa orkestratör onu reddedip
+                # Max-formatlı yedek talimata düşüyordu).
+                planned_turns=max(
+                    self.state.planned_turns, self._current_min_turns()
+                ) or self.config.max_turns,
                 current_phase=self.state.current_phase,
                 agent_reply_text=agent_reply.text,
                 sandbox_evidence=sandbox_evidence,
