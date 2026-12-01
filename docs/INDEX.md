@@ -1,6 +1,6 @@
 # ApiWrapper — Doküman Rehberi
 
-**Buradan başla.** 21 doküman var; burada hangisini ne zaman okuyacağın yazıyor.
+**Buradan başla.** 22 doküman var; burada hangisini ne zaman okuyacağın yazıyor.
 
 > ## 🔙 Bu ağaç bir **geri dönüş** sürümüdür (16/17 Kasım 2026)
 >
@@ -24,6 +24,7 @@
 > | `CAPTURE_TIMELINE.md` | ✅ Ölçüm kaydı (bir satırı `LESSONS §13`'te düzeltildi) |
 > | `HANDOFF.md`, `START_HERE.md`, `AUDIT_2026_11.md`, `MERGE_TARGET.md`, `DELIVERY_REPORT.md` | 🗄️ **Arşiv.** Yazıldıkları ağacın dosya/satır haritaları; satır numaraları ve bir kısım dosya artık yok |
 | `FREE_FLEET_ARASTIRMA_2026_11_30.md` | ✅ **Güncel yol haritası.** Bedava provider filosu: 21 taramayla doğrulanmış envanter, kota matematiği, 2. hesap stratejisi, faz planı |
+> | `FLEET.md` | ✅ **Faz 1 işletim belgesi.** Çekirdek-3 ayarları, failover kuralları ve canlıya alma sırası |
 >
 > *(19 Kasım: bu tablo eskiden dört satırdı ve geri kalanı için "Diğerleri ✅
 > Geçerli" diyordu; yanlıştı. Denetimin kaydı: `LESSONS_2026_11_14.md §19`.)*

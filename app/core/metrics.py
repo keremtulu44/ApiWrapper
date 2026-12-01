@@ -124,6 +124,10 @@ metrics.describe("apiwrapper_requests_total", "counter", "Toplam HTTP istek say�
 metrics.describe("apiwrapper_request_duration_seconds", "histogram", "HTTP istek süresi.")
 metrics.describe("apiwrapper_upstream_requests_total", "counter", "Upstream istek sayısı.")
 metrics.describe("apiwrapper_upstream_errors_total", "counter", "Upstream hata sayısı.")
+metrics.describe("apiwrapper_fleet_attempts_total", "counter", "Filo sağlayıcı deneme sayısı.")
+metrics.describe("apiwrapper_fleet_successes_total", "counter", "Başarılı filo istek sayısı.")
+metrics.describe("apiwrapper_fleet_failures_total", "counter", "Başarısız filo deneme sayısı.")
+metrics.describe("apiwrapper_fleet_cooldown", "gauge", "Sağlayıcı dinlenmede mi (0/1).")
 metrics.describe(
     "apiwrapper_upstream_quota_errors_total",
     "counter",

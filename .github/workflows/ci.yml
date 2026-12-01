@@ -34,14 +34,14 @@ jobs:
           pip install -e ".[dev,tokens]"
 
       # 3.12 = üretim imajının Python'u. Paketler requirements.lock'taki TAM
-      # sürümlerle kurulur (imajla aynı küme: tokens + browser) ve kurulanın
+      # sürümlerle kurulur (imajla aynı küme: tokens; browser kaldırıldı) ve kurulanın
       # kilitle aynı olduğu doğrulanır.
       - name: Install dependencies (requirements.lock)
         if: matrix.python-version == '3.12'
         run: |
           python -m pip install --upgrade pip
-          pip install -c requirements.lock -e ".[dev,tokens,browser]"
-          python scripts/verify_lock.py requirements.lock --allow-extra
+          pip install -c requirements.lock -e ".[dev,tokens]"
+          python scripts/verify_lock.py requirements.lock --subset --allow-extra
 
       - name: Lint
         run: ruff check app tests scripts
@@ -71,7 +71,7 @@ jobs:
 
       - name: Record what is inside the image
         run: |
-          docker run --rm apiwrapper:ci python scripts/verify_lock.py requirements.lock \
+          docker run --rm apiwrapper:ci python scripts/verify_lock.py requirements.lock --subset \
             | tee "$RUNNER_TEMP/image-2-contents.log"
           stack="$(grep -m1 '^GÖNDERME YIĞINI' "$RUNNER_TEMP/image-2-contents.log")"
           debs="$(docker run --rm apiwrapper:ci dpkg-query -W -f='${Package}=${Version} ' libssl3t64 openssl ca-certificates curl)"

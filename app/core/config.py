@@ -54,6 +54,65 @@ class Settings(BaseSettings):
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["*"])
     cors_allow_credentials: bool = False
 
+    # ---------------------------------------------------------- provider fleet
+    #: Sohbet, `/v1/ask`, Telegram ve otopilot Max trafiğini ücretsiz
+    #: OpenAI-uyumlu sağlayıcılara yönlendir. Üretim varsayılanı açıktır;
+    #: sağlayıcı yapılandırılmadıysa hedefe kaçmak yerine açık hata verir.
+    fleet_enabled: bool = True
+    #: True: hedef web sitesi normal API, `/v1/ask`, Telegram, otopilot Max ve
+    #: keepalive için hiçbir koşulda kullanılmaz. Yalnız açık `agent` trafiğine
+    #: izin verilir. Filo boş/arızalıysa hedefe düşmek yerine açık hata döner.
+    target_agent_only: bool = True
+    provider_order: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: [
+            "groq-1",
+            "nvidia-1",
+            "cloudflare-1",
+            "gemini-1",
+            "groq-2",
+            "nvidia-2",
+            "cloudflare-2",
+            "gemini-2",
+        ]
+    )
+    fleet_timeout_seconds: float = 300.0
+    #: Resmî limitler modele/hesaba göre değişir; canlı panel doğrulanana kadar
+    #: hesap yuvası başına muhafazakâr yerel tavan.
+    fleet_rpm_per_slot: int = 20
+    #: Sağlayıcıların ücretsiz katmanları aynı değildir. Bu yerel tavanlar,
+    #: panelde hesaba özel limit daha düşükse ayrıca düşürülmelidir.
+    groq_rpm_per_slot: int = 10
+    nvidia_rpm_per_slot: int = 5
+    cloudflare_rpm_per_slot: int = 10
+    gemini_rpm_per_slot: int = 5
+    #: Dört seçili modelin ortak, güvenli çıktı zarfı. İstemcinin daha yüksek
+    #: isteği sağlayıcıya gitmeden kırpılır; böylece failover 400 ile bozulmaz.
+    fleet_max_output_tokens: int = 8192
+
+    groq_api_key: str = ""
+    groq_api_key_2: str = ""
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_model: str = ""
+
+    nvidia_api_key: str = ""
+    nvidia_api_key_2: str = ""
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_model: str = ""
+
+    cloudflare_api_key: str = ""
+    cloudflare_account_id: str = ""
+    cloudflare_api_key_2: str = ""
+    cloudflare_account_id_2: str = ""
+    cloudflare_base_url: str = (
+        "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
+    )
+    cloudflare_model: str = ""
+
+    gemini_api_key: str = ""
+    gemini_api_key_2: str = ""
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    gemini_model: str = ""
+
     # -------------------------------------------------------------- upstream
     #: Tarayıcıdan kopyalanan tam cURL. Render gibi ortamlarda secret olarak
     #: verilir; doluysa aşağıdaki ayrı upstream alanlarının yerine başlangıçta
@@ -269,12 +328,12 @@ class Settings(BaseSettings):
     #: aynı sırayı paylaşır); diğerleri geliş sırasıyla bekler. Tek hesapta bu,
     #: bütün trafiğin tek sırası demektir; iki hesapta her hesabın kendi sırası
     #: vardır ve hesaplar birbirini beklemez.
-    request_queue_enabled: bool = True
+    request_queue_enabled: bool = False
     #: Bir istek bitince sıradaki, bu aralıktan rastgele seçilen süre (saniye)
     #: kadar bekletilir. Yalnız upstream'e gerçekten gidilmiş isteklerden sonra
     #: uygulanır; yerelde reddedilen istek sırayı bekletmez.
-    request_gap_min_seconds: float = 15.0
-    request_gap_max_seconds: float = 30.0
+    request_gap_min_seconds: float = 0.0
+    request_gap_max_seconds: float = 0.0
     #: Bir hesabın sırasında aynı anda bekleyebilecek en fazla istek (0 =
     #: sınırsız). Dolunca yeni istek beklemeden reddedilir (`queue_full`).
     request_queue_max_waiting: int = 20
@@ -299,7 +358,7 @@ class Settings(BaseSettings):
     #: 0 = bekletme yok (her istek denenir).
     ask_problem_hold_seconds: float = 300.0
     #: `/v1/ask` isteğinde `model` verilmezse kullanılacak model (boş = varsayılan).
-    ask_default_model: str = ""
+    ask_default_model: str = "fleet"
     #: **Yalnız `/v1/ask` için** geçerli ek anahtarlar (virgülle ayrılmış). Karşı
     #: sisteme buradan anahtar verin: o anahtar sohbet ve yönetim (`/v1/admin/*`)
     #: uçlarında geçersizdir. `API_KEYS` içindeki anahtarlar `/v1/ask`'te de
@@ -321,7 +380,7 @@ class Settings(BaseSettings):
     health_expose_upstream: bool = False
     #: `/metrics` için API anahtarı istensin mi? Varsayılan kapalı (mevcut
     #: kurulumları bozmamak için); herkese açık ortamda açılması önerilir.
-    metrics_require_auth: bool = False
+    metrics_require_auth: bool = True
 
     # ----------------------------------------------------------------- pools
     max_connections: int = 200
@@ -349,7 +408,9 @@ class Settings(BaseSettings):
     # ----------------------------------------------------------------- input
     max_body_bytes: int = 4 * 1024 * 1024
     max_messages: int = 400
-    max_prompt_chars: int = 500_000
+    # Yaklaşık 128K bağlamlı üç sağlayıcıda da güvenli kalacak karakter zarfı;
+    # gerçek token oranı dil ve modele göre değiştiği için bilinçli olarak düşüktür.
+    max_prompt_chars: int = 240_000
     unsupported_params: UnsupportedParamPolicy = "ignore"
 
     # ------------------------------------------------------------- recaptcha
@@ -474,6 +535,7 @@ class Settings(BaseSettings):
         "api_keys",
         "ask_api_keys",
         "cors_origins",
+        "provider_order",
         "upstream_token_cookie_names",
         "upstream_token_cookie_names_2",
         "upstream_token_cookie_names_3",

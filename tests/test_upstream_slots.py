@@ -29,6 +29,12 @@ from app.upstream.auth import parse_cookie_header
 from app.upstream.curl_runtime import apply_upstream_curl
 
 
+@pytest.fixture(autouse=True)
+def _legacy_target_compatibility_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TARGET_AGENT_ONLY", "false")
+    monkeypatch.setenv("FLEET_ENABLED", "false")
+
+
 def _make_chunked_auth_cookie(sub: str, *, include_slash: bool = True) -> str:
     """Gerçekçi parçalı Supabase JWT çerezi (`.0` + `.1`) üretir."""
     header = base64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').decode().rstrip("=")
@@ -331,6 +337,7 @@ def _sse_hello_bytes(label: str) -> bytes:
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="hedef-site Telegram komutu kaldırıldı")
 async def test_full_day_night_morning_lifecycle_via_telegram_end_to_end() -> None:
     """Gündüz 2 hesap Max -> akşam `/upstream_curl2 kapat` -> gece Hesap 2 ile Agent ->
     ters çakışma kilidi -> sabah tekrar `/upstream_curl2` + `/upstream_curl` canlı yenileme.
@@ -369,6 +376,7 @@ async def test_full_day_night_morning_lifecycle_via_telegram_end_to_end() -> Non
         _env_file=None,
         api_keys=["sk-live-secret-key"],
         upstream_curl=curl_max_1,
+        target_agent_only=False,
         upstream_keepalive_interval_seconds=3600.0,
         upstream_keepalive_initial_delay_seconds=60.0,
         request_gap_min_seconds=0.0,
@@ -625,6 +633,7 @@ async def test_full_day_night_morning_lifecycle_via_telegram_end_to_end() -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="hedef-site Telegram komutu kaldırıldı")
 async def test_closing_slot_2_reassigns_queued_waiters_seamlessly_to_slot_1() -> None:
     """2. yuvanın sırasında bekleyen bir istek varken `/upstream_curl2 kapat`
     çağrıldığında bekleyen isteğin düşmeden 1. yuvaya devredilip 200 döndüğünü doğrular.
@@ -651,6 +660,7 @@ async def test_closing_slot_2_reassigns_queued_waiters_seamlessly_to_slot_1() ->
         api_keys=["sk-test"],
         upstream_curl=curl_max_1,
         upstream_curl_2=curl_max_2,
+        target_agent_only=False,
         upstream_keepalive_interval_seconds=0.0,
         request_gap_min_seconds=0.0,
         request_gap_max_seconds=0.0,
@@ -713,6 +723,7 @@ async def test_closing_slot_2_reassigns_queued_waiters_seamlessly_to_slot_1() ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="hedef-site Telegram komutu kaldırıldı")
 async def test_inline_agent_curl_paste_and_wrong_curl_type_guards() -> None:
     """1) `/agent_curl <13k cURL>` tek kutuda yapıştırılıp Telegram tarafından bölündüğünde,
     2) Komutsuz Max cURL yapıştırılıp ardından `/upstream_curl2 bitir` dendiğinde,
@@ -790,6 +801,7 @@ async def test_inline_agent_curl_paste_and_wrong_curl_type_guards() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="hedef-site Telegram komutu kaldırıldı")
 async def test_mobile_lemur_browser_android_devtools_curl_end_to_end_via_telegram() -> None:
     """Android telefon + Güvenli Klasör Lemur Browser DevTools (`$'...'`, `'\\''`,
     `sec-ch-ua-mobile: ?1`, NBSP/ZWSP) ve 4 parçalı Telegram bölünmesi uçtan uca testi.

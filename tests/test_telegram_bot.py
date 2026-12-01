@@ -86,7 +86,7 @@ async def test_allowed_message_becomes_non_streaming_openai_request():
         await bot.handle_message({"chat": {"id": 42}, "text": "Selam"})
 
     assert received == {
-        "model": "max",
+        "model": "fleet",
         "messages": [{"role": "user", "content": "Selam"}],
         "stream": False,
     }
@@ -129,6 +129,28 @@ async def test_wrapper_errors_are_short_and_structured(status, code, expected):
     assert expected in sent[0]["text"]
     assert code in sent[0]["text"]
     assert "secret-looking raw body" not in sent[0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_polling_bootstrap_removes_webhook_and_registers_safe_menu():
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def telegram_handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.url.path, json.loads(request.content)))
+        return ok_telegram(request)
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(telegram_handler)
+    ) as telegram:
+        bot = TelegramBot(make_settings(), telegram, telegram)
+        await bot.configure_polling()
+
+    assert calls[0][0].endswith("/deleteWebhook")
+    assert calls[0][1] == {"drop_pending_updates": False}
+    assert calls[1][0].endswith("/setMyCommands")
+    commands = {item["command"] for item in calls[1][1]["commands"]}
+    assert {"start", "saglayicilar", "agent_curl", "proje", "durum"} <= commands
+    assert "upstream_curl" not in commands
 
 
 @pytest.mark.asyncio
@@ -715,6 +737,7 @@ async def test_telegram_blocks_dead_agent_session_and_supports_temizle_commands(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="hedef-site Telegram komutu kaldırıldı")
 async def test_env_single_line_flattened_multi_cookie_and_telegram_document_paste() -> None:
     """1) Render tek satırlık env kutusunda `\\n` silinmiş ve çoklu `-H 'cookie:'`
           taşıyan `UPSTREAM_CURL` açılışta eksiksiz birleştirilmeli;
@@ -1140,6 +1163,7 @@ async def test_one_hour_agent_timeout_and_telegram_devam_resume_flow() -> None:
 
 # ---------------------------------------------------- /rol, /hesaplar, /rotasyon
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="hedef-site Telegram komutu kaldırıldı")
 async def test_rol_command_changes_role_and_keeps_account_open():
     """`/rol 3 agent`: hesap kapatılmaz; yanıt bunu açıkça söyler."""
     sent: list[str] = []
@@ -1179,6 +1203,7 @@ async def test_rol_command_changes_role_and_keeps_account_open():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="hedef-site Telegram komutu kaldırıldı")
 async def test_rol_command_validates_usage_and_reports_wrapper_errors():
     """Eksik argüman ve wrapper hatası kısa/anlaşılır mesajla döner."""
     sent: list[str] = []
@@ -1209,6 +1234,7 @@ async def test_rol_command_validates_usage_and_reports_wrapper_errors():
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="hedef-site Telegram komutu kaldırıldı")
 async def test_hesaplar_shows_roles_and_rotation_without_secrets():
     """`/hesaplar` üç yuvanın rolünü ve rotasyon kuralını tek bakışta gösterir."""
     sent: list[str] = []

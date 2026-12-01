@@ -23,6 +23,7 @@ from app.core.middleware import (
     RateLimitMiddleware,
     RequestIDMiddleware,
 )
+from app.providers import build_fleet_router
 from app.services.account import build_account_pool
 from app.services.alerting import build_alerter
 from app.services.completion_service import CompletionService
@@ -115,7 +116,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
 
     domain = settings.target_domain.strip()
-    if not domain or domain in ("localhost", "127.0.0.1"):
+    if not settings.target_agent_only and (
+        not domain or domain in ("localhost", "127.0.0.1")
+    ):
         logger.warning(
             "target_domain_not_configured",
             target_domain=domain or "(empty)",
@@ -143,6 +146,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         entry.upstream_id = model_id
         logger.info("upstream_curl_model_loaded", model=entry.id)
     accounts = build_account_pool(settings)
+    fleet = build_fleet_router(settings)
     # Hesap başına bir hat: kendi sırası ve kendi sağlık kaydı. İstekler hatlar
     # arasında eşit bölünür; tek hesapta tek hat vardır ve bütün tamamlamalar o
     # sıradan geçer (bkz. `app/services/lanes.py`).
@@ -160,6 +164,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.registry = registry
     app.state.accounts = accounts
     app.state.lanes = lanes
+    app.state.fleet = fleet
     #: Hesap rotasyon motoru (kapalıysa `None`): `/v1/admin/accounts` ve
     #: Telegram `/hesaplar` buradan "hangi kural işliyor" bilgisini okur.
     app.state.rotation = lanes.rotation
@@ -177,6 +182,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         recaptcha=recaptcha,
         accounts=accounts,
         lanes=lanes,
+        fleet=fleet,
     )
 
     telegram_task: asyncio.Task[None] | None = None
@@ -211,7 +217,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         keepalive_runner=lambda *a, **kw: run_upstream_keepalive(*a, **kw),
     )
     app.state.slot_manager = slot_manager
-    slot_manager.start_initial_keepalives()
+    if settings.target_agent_only:
+        logger.info("target_keepalives_disabled", reason="target_reserved_for_agent")
+    else:
+        slot_manager.start_initial_keepalives()
 
     logger.info(
         "application_started",
@@ -243,10 +252,53 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await tasks.shutdown()
         with contextlib.suppress(Exception):
             await recaptcha.shutdown()
+        if fleet is not None:
+            with contextlib.suppress(Exception):
+                await fleet.shutdown()
         with contextlib.suppress(Exception):
             await upstream.shutdown()
         await sessions.clear()
         logger.info("application_stopped")
+
+
+def _disable_target_runtime(settings: Settings) -> Settings:
+    """Agent-yalnız düzende eski hedef-site env'lerinin yeniden canlanmasını engelle.
+
+    Render eski secret'ları Blueprint'ten silse bile servis ortamında bırakabilir.
+    Bu temizlik cURL/cookie/captcha/keepalive/rotasyon yolunu çalışma zamanında
+    etkisizleştirir. Agent Mode kendi `/agent_curl` oturumunu kullanır; bu alanlara
+    bağlı değildir. Filo sırası korunur ama hedefe özgü 15-30 sn gönderme aralığı
+    ücretsiz API çağrılarına uygulanmaz.
+    """
+    if not settings.target_agent_only:
+        return settings
+    updates: dict[str, object] = {
+        "upstream_curl": "",
+        "upstream_curl_2": "",
+        "upstream_curl_3": "",
+        "upstream_curl_4": "",
+        "upstream_cookie": "",
+        "upstream_cookie_2": "",
+        "upstream_cookie_3": "",
+        "upstream_cookie_4": "",
+        "upstream_access_token": "",
+        "upstream_access_token_2": "",
+        "upstream_access_token_3": "",
+        "upstream_access_token_4": "",
+        "recaptcha_provider": "noop",
+        "recaptcha_static_token": "",
+        "recaptcha_static_token_2": "",
+        "recaptcha_static_token_3": "",
+        "recaptcha_static_token_4": "",
+        "upstream_keepalive_interval_seconds": 0.0,
+        "upstream_login_enabled": False,
+        "account_rotation_enabled": False,
+        "account_slot_roles": "",
+        "request_queue_enabled": False,
+        "request_gap_min_seconds": 0.0,
+        "request_gap_max_seconds": 0.0,
+    }
+    return settings.model_copy(update=updates)
 
 
 def _prenormalize_startup_curls(settings: Settings) -> Settings:
@@ -265,6 +317,7 @@ def _prenormalize_startup_curls(settings: Settings) -> Settings:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Uygulamayı oluşturur (testler kendi Settings'ini geçebilir)."""
     settings = settings or get_settings()
+    settings = _disable_target_runtime(settings)
     settings = _prenormalize_startup_curls(settings)
     settings, upstream_curl_model_id = apply_upstream_curl(settings)
     configure_logging(settings.log_level, settings.log_json)

@@ -29,6 +29,9 @@ def _settings(**overrides: object) -> Settings:
     base: dict[str, object] = {
         "_env_file": None,
         "api_keys": ["sk-test"],
+        # Yalnız kaldırılan hedef-site rotasyon biriminin tarihsel testleri.
+        "target_agent_only": False,
+        "fleet_enabled": False,
         "upstream_keepalive_interval_seconds": 0.0,
         "request_gap_min_seconds": 0.0,
         "request_gap_max_seconds": 0.0,

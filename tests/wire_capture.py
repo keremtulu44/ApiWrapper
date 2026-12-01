@@ -293,6 +293,8 @@ def build_settings(**overrides: Any) -> Any:
         "upstream_curl": make_curl(),
         "api_keys": [KEY],
         "rate_limit_enabled": False,
+        # Bu dosya bilerek tarihsel hedef-site wire contract'ını sınar.
+        "target_agent_only": False,
         "log_level": "ERROR",
         # Tekrar denemelerin bekleyişi kısaltılır; sayısı ve içeriği aynı kalır.
         "retry_base_delay": 0.001,

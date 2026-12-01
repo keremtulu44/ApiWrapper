@@ -98,7 +98,7 @@ Koşu artık **tek bir kötü turda ölmez**:
 ## 3. Komut Satırından (CLI) Kullanım
 
 ```bash
-python -m app.autopilot inspect --agent-curl-file agent_curl.txt --max-curl-file max_curl.txt
+python -m app.autopilot inspect --agent-curl-file agent_curl.txt
 python -m app.autopilot check-agent --agent-curl-file agent_curl.txt
 python -m app.autopilot run \
   --agent-curl-file agent_curl.txt \

@@ -31,7 +31,7 @@ pip install --quiet --user --no-warn-script-location \
     -c /app/requirements.lock -r /tmp/dev-requirements.txt
 
 # 3. Kilitli paketler hâlâ yerinde ve aynı sürümde mi?
-python /app/scripts/verify_lock.py /app/requirements.lock --allow-extra
+python /app/scripts/verify_lock.py /app/requirements.lock --subset --allow-extra
 
 # 4. Bütün testler, imajın yorumlayıcısı ve kütüphaneleriyle.
 exec python -m pytest -q -p no:cacheprovider "$@"

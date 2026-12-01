@@ -34,6 +34,7 @@ from app.core.errors import (
 )
 from app.core.logging import get_logger
 from app.core.metrics import metrics
+from app.providers.router import FleetRouter
 from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse
 from app.schemas.upstream import EventType, StreamEvent
 from app.services.account import Account, AccountPool
@@ -144,6 +145,9 @@ class Admission:
     #: sohbet ucu buna bakar: gönderilmiş istek, istemcisi kopsa da yarıda
     #: kesilmez (canlı sürümdeki davranış; bkz. `app/api/disconnect.py`).
     sent: bool = False
+    #: Filo isteği son yedek olarak hedef siteye düştüyse hesap sağlık kaydı
+    #: yalnız o zaman güncellenir; dış sağlayıcı sonucu hedef hesabı etkilemez.
+    used_target: bool = False
     #: Servis doldurur: işlemde geçen süre.
     duration: float = 0.0
     #: Servis doldurur: isteği işleyen hesabın adı (tek hesapta boş) ve yuvası.
@@ -267,12 +271,14 @@ class CompletionService:
         queue: RequestQueue | None = None,
         health: UpstreamHealth | None = None,
         lanes: LaneSet | None = None,
+        fleet: FleetRouter | None = None,
     ) -> None:
         self.settings = settings
         self.upstream = upstream
         self.registry = registry
         self.sessions = sessions
         self.recaptcha = recaptcha
+        self.fleet = fleet
         self.accounts = accounts if accounts is not None else AccountPool(settings)
         #: Hesap başına bir hat: sıra + sağlık kaydı (bkz. `app/services/lanes.py`).
         #: Tek hesapta tek hat vardır; bütün tamamlamalar o sıradan geçer.
@@ -408,6 +414,23 @@ class CompletionService:
             return None
         return self.sessions.base_key(request.conversation_id, client_identity)
 
+    def _is_target_traffic(self, admission: Admission) -> bool:
+        """Bu isteğin hedef web sitesine gitmesine açıkça izin var mı?"""
+        # Agent Mode kendi AgentSessionClient cURL'ünü kullanır; CompletionService
+        # içindeki eski web-upstream yolu strict düzende hiçbir etikete açık değildir.
+        return not self.settings.target_agent_only
+
+    def _uses_fleet(self, admission: Admission) -> bool:
+        return bool(
+            not self._is_target_traffic(admission)
+            and self.fleet is not None
+            and self.fleet.enabled
+        )
+
+    def _records_lane_outcome(self, admission: Admission) -> bool:
+        # Filo sonucu hedef hesabın sağlık durumunu değiştiremez.
+        return self._is_target_traffic(admission) and admission.used_target
+
     async def _admit(
         self,
         admission: Admission,
@@ -423,9 +446,12 @@ class CompletionService:
         """
         while True:
             try:
+                # Filo trafiği hedef hesabın bilinen arızası yüzünden daha dış
+                # sağlayıcı denenmeden reddedilmemelidir.
+                respect_hold = admission.respect_hold and self._is_target_traffic(admission)
                 lane = self.lanes.choose(
                     admission,
-                    respect_hold=admission.respect_hold,
+                    respect_hold=respect_hold,
                     pinned_slot=admission.account_slot,
                     sticky_key=sticky_key,
                     # Rotasyon yalnız "hangi hesap" kararını etkiler; isteğin
@@ -466,7 +492,7 @@ class CompletionService:
             # Süre sınırı isteğe aittir: başka hatta beklenen süre düşülür.
             max_wait = max(0.001, max_wait - admission.waited)
         should_leave = None
-        if admission.respect_hold and not turn.pinned:
+        if admission.respect_hold and self._is_target_traffic(admission) and not turn.pinned:
             # Sırada beklerken hesabın arızası öğrenilirse (öndeki istek başarısız
             # oldu) bekleyenler tek tek denenmesin: hepsi hattan ayrılsın.
             def should_leave(health: UpstreamHealth = lane.health) -> bool:
@@ -749,7 +775,38 @@ class CompletionService:
         client_identity: str | None = None,
         turn: Turn | None = None,
     ) -> AsyncIterator[StreamEvent]:
-        """Upstream olay akışı.
+        """İsteği filoya veya Agent'a ayrılmış hedef siteye yönlendir."""
+        admission = turn.admission if turn is not None else Admission()
+        if self._is_target_traffic(admission):
+            admission.used_target = True
+            async for event in self._target_events(request, client_identity, turn):
+                yield event
+            return
+
+        # Normal API, `/v1/ask` ve Telegram trafiği hedef siteye asla düşmez.
+        # Anahtar/model yoksa Agent hesabını tüketmek yerine açık hata verilir.
+        if not self._uses_fleet(admission):
+            raise UpstreamUnavailableError(
+                "The free provider fleet is not configured or enabled. Target-site "
+                "fallback is disabled because the target is reserved for Agent traffic."
+            )
+
+        if turn is not None:
+            turn.admission.sent = True
+            if turn.ticket is not None:
+                turn.ticket.touched = True
+
+        assert self.fleet is not None  # `_uses_fleet` bunu daraltmaz.
+        async for event in self.fleet.stream(request):
+            yield event
+
+    async def _target_events(
+        self,
+        request: ChatCompletionRequest,
+        client_identity: str | None = None,
+        turn: Turn | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        """Hedef web LLM olay akışı.
 
         İstek, `turn` ile gelen hattın hesabıyla gönderilir. İki otomatik kurtarma
         yolu vardır: captcha reddinde (dinamik sağlayıcıda) token bir kez yenilenir;
@@ -907,12 +964,14 @@ class CompletionService:
                     "The request deadline expired while it was waiting for another "
                     "account's queue."
                 ) from exc
-            self._record_outcome(turn.lane, exc)
+            if self._records_lane_outcome(admission):
+                self._record_outcome(turn.lane, exc)
             raise
         finally:
             admission.duration = max(0.0, time.monotonic() - admission.started_at)
             self._release(turn)
-        self._record_outcome(turn.lane, None)
+        if self._records_lane_outcome(admission):
+            self._record_outcome(turn.lane, None)
         return response
 
     async def _create_completion(
@@ -1104,7 +1163,7 @@ class CompletionService:
 
             except Exception as exc:
                 api_error = self._translate(exc)
-                if turn is not None:
+                if turn is not None and self._records_lane_outcome(admission):
                     self._record_outcome(turn.lane, api_error)
                 logger.warning(
                     "stream_failed",
@@ -1127,7 +1186,7 @@ class CompletionService:
                 stream_failed = True
 
             if not stream_failed:
-                if turn is not None:
+                if turn is not None and self._records_lane_outcome(admission):
                     self._record_outcome(turn.lane, None)
                 yield sse_event(
                     _dump(

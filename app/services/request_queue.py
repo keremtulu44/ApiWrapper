@@ -46,7 +46,7 @@ _POLL_SECONDS = 1.0
 #: başlıkla etiketler. Yalnız loglarda ve sıra görünümünde kaynağı ayırt etmeye
 #: yarar; yetki ya da öncelik vermez.
 SOURCE_HEADER = "x-apiwrapper-source"
-_KNOWN_SOURCES = frozenset({"keepalive", "telegram"})
+_KNOWN_SOURCES = frozenset({"keepalive", "telegram", "autopilot", "agent"})
 
 
 #: Probe'un sırada bekleyebileceği en uzun süre (saniye). Probe'un kendi istek

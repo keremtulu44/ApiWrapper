@@ -26,11 +26,26 @@ def test_liveness_stays_up_while_default_development_config_is_not_ready():
     assert readiness.status_code == 503
     issues = set(readiness.json()["issues"])
     assert {
-        "target_domain_not_configured",
+        "fleet_provider_missing",
         "default_development_api_key",
-        "recaptcha_static_token_missing",
     } <= issues
+    assert "target_domain_not_configured" not in issues
+    assert "recaptcha_static_token_missing" not in issues
     assert "sk-local-dev-key" not in readiness.text
+
+
+def test_agent_only_readiness_requires_free_provider_not_target_credentials():
+    settings = Settings(
+        _env_file=None,
+        api_keys=["sk-production"],
+        target_agent_only=True,
+        fleet_enabled=True,
+        groq_api_key="groq-secret",
+        groq_model="free-model",
+    )
+    registry = ModelRegistry.from_file("config/models.yaml")
+    issues = _deployment_issues(settings, registry, AccountPool(settings))
+    assert issues == []
 
 
 def test_readyz_accepts_complete_configuration_and_is_rate_limit_exempt():
@@ -82,11 +97,13 @@ def test_static_captcha_can_come_from_the_only_configured_account():
     assert "recaptcha_static_token_missing" not in issues
 
 
-def test_shipped_max_model_uses_the_observed_stable_upstream_id():
+def test_shipped_model_exposes_fleet_with_legacy_aliases():
     registry = ModelRegistry.from_file("config/models.yaml")
-    entry = registry.resolve("max")
-    assert entry.upstream_id == "019b24bb-5caf-71c3-b854-37d0c7086f21"
+    entry = registry.resolve("fleet")
+    assert entry.upstream_id == "fleet"
+    assert registry.resolve("max") is entry
     assert registry.resolve("max-auto") is entry
+    assert registry.resolve("free") is entry
     assert registry.resolve(None) is entry
 
 
@@ -105,27 +122,58 @@ def test_render_blueprint_is_single_instance_free_plan_and_secret_free():
     assert service["dockerfilePath"] == "./Dockerfile"
 
     env = {item["key"]: item for item in service["envVars"]}
-    for key in ("API_KEYS", "UPSTREAM_CURL"):
+    assert env["API_KEYS"]["sync"] is False
+    assert "value" not in env["API_KEYS"]
+    assert env["AUTH_DISABLED"]["value"] == "false"
+    assert env["TARGET_AGENT_ONLY"]["value"] == "true"
+    assert env["FLEET_ENABLED"]["value"] == "true"
+    assert env["PROVIDER_ORDER"]["value"] == (
+        "groq-1,nvidia-1,cloudflare-1,gemini-1,"
+        "groq-2,nvidia-2,cloudflare-2,gemini-2"
+    )
+    for key in (
+        "GROQ_API_KEY",
+        "GROQ_API_KEY_2",
+        "GROQ_MODEL",
+        "NVIDIA_API_KEY",
+        "NVIDIA_API_KEY_2",
+        "NVIDIA_MODEL",
+        "CLOUDFLARE_API_KEY",
+        "CLOUDFLARE_ACCOUNT_ID",
+        "CLOUDFLARE_API_KEY_2",
+        "CLOUDFLARE_ACCOUNT_ID_2",
+        "CLOUDFLARE_MODEL",
+        "GEMINI_API_KEY",
+        "GEMINI_API_KEY_2",
+        "GEMINI_MODEL",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_ALLOWED_CHAT_IDS",
+        "TELEGRAM_ALERT_CHAT_ID",
+    ):
         assert env[key]["sync"] is False
         assert "value" not in env[key]
-    assert env["AUTH_DISABLED"]["value"] == "false"
-    # Upstream parmak izi tek secret cURL'den çıkar; Blueprint ayrı ve birbiriyle
-    # eskiyebilecek domain/cookie/yol alanları istemez.
+    # Ana hedef hesapları ve reCAPTCHA tamamen Blueprint'ten çıkarıldı.
     assert not {
+        "UPSTREAM_CURL",
         "TARGET_DOMAIN",
         "UPSTREAM_COOKIE",
         "UPSTREAM_ACCESS_TOKEN",
         "UPSTREAM_STREAM_PATH",
         "UPSTREAM_EXTRA_HEADERS",
+        "RECAPTCHA_PROVIDER",
+        "RECAPTCHA_SITE_KEY",
+        "RECAPTCHA_VERSION",
+        "RECAPTCHA_ACTION",
+        "RECAPTCHA_BROWSER_TIMEOUT",
     } & env.keys()
-    # Kalıcı değer `static`: sunucuda üretilen token (`browser`) hedefte 403 alıyor
-    # (14 Kasım 2026 ölçümü, docs/LESSONS §3). `browser` yazılıysa cURL içe aktarımı
-    # statik token'ı atar; blueprint'ten kurulan servis hiç cevap veremezdi.
-    assert env["RECAPTCHA_PROVIDER"]["value"] == "static"
-    # Site key public'tir; gerçek cookie/token değerleri sync:false kalır.
-    assert env["RECAPTCHA_SITE_KEY"]["value"] == "6LeTGMcsAAAAALuIlkVwIxaAuZA8VledA6d3Nnb0"
-    assert env["RECAPTCHA_VERSION"]["value"] == "enterprise"
-    assert env["RECAPTCHA_ACTION"]["value"] == "chat_submit"
+
+
+def test_main_dockerfile_has_no_browser_stack_and_uses_lock_subset():
+    dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
+    assert "playwright install" not in dockerfile
+    assert '".[tokens,browser]"' not in dockerfile
+    assert "libx11" not in dockerfile
+    assert "--subset" in dockerfile
 
 
 def test_telegram_worker_dockerfile_starts_bot_without_a_start_command():
