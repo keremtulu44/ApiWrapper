@@ -202,6 +202,8 @@ class AutopilotManager:
                     "has_handoff_report": bool(st.handoff_report.strip()),
                     "morning_report_pending": rid in self._morning_tasks,
                     "current_phase": st.current_phase,
+                    # Karar motoru kartta görünür ("🧭 yerel motor (Max'sız)").
+                    "decision_mode": st.decision_mode,
                     "last_note": (
                         item.last_note if item is not None else "Süreç yeniden başladı"
                     ),

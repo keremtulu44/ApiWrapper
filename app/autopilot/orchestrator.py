@@ -1342,6 +1342,47 @@ class AutopilotOrchestrator:
         """Ana döngüden çağrılan kalp atışı (bekleyiş yoksa da çalışır)."""
         await self._heartbeat_tick()
 
+    async def _connect_with_patience(self) -> Any:
+        """Agent oturumuna **sabırla** bağlanır; ağ/DNS/5xx koşuyu öldürmez.
+
+        `agent.startup()` + `connect()` çağrıları geçici hatada
+        `agent_retry_schedule` (30/60/120/300/600 sn) ile `agent_patience_seconds`
+        bütçesi boyunca tekrarlanır. Bütçe dolarsa `UpstreamException` yukarı
+        çıkar; çağıran onu `failed` değil `stopped` olarak işler.
+        """
+        schedule = tuple(self.config.agent_retry_schedule) or (30.0,)
+        patience = max(0.0, float(self.config.agent_patience_seconds))
+        waited = 0.0
+        attempt = 0
+        while True:
+            try:
+                await self.agent.startup()
+                return await self.agent.connect(wait_if_busy=True)
+            except UpstreamException as exc:
+                if self._stop_requested or not self._is_transient_turn_error(exc):
+                    raise
+                wait_sec = max(0.0, schedule[min(attempt, len(schedule) - 1)])
+                if patience <= 0.0 or waited + wait_sec > patience:
+                    # Sabır bütçesi yok/doldu: yukarı çıkar, çağıran `stopped`
+                    # (yeniden başlatılabilir) durumuna alır — `failed` değil.
+                    raise
+                attempt += 1
+                waited += wait_sec
+                mins, secs = divmod(int(round(wait_sec)), 60)
+                human_wait = (
+                    f"{mins} dk {secs} sn"
+                    if mins and secs
+                    else (f"{mins} dk" if mins else f"{wait_sec:.0f} sn")
+                )
+                self._emit_progress(
+                    "⏳ Agent oturumuna bağlanılamadı "
+                    f"({type(exc).__name__}); koşu durdurulmuyor, {human_wait} "
+                    f"sonra yeniden denenecek (deneme {attempt}, kalan sabır "
+                    f"{max(0.0, patience - waited) / 60:.0f} dk)."
+                )
+                if not await self._sleep_interruptible(wait_sec):
+                    raise
+
     async def _send_turn_with_retries(
         self, outgoing: str, *, turn: int | None = None
     ) -> AgentMessage | None:
@@ -1668,6 +1709,51 @@ class AutopilotOrchestrator:
                 continue
             self._max_outage_started_at = 0.0
             return reply
+
+    async def _pause_on_service_outage(
+        self,
+        exc: BaseException,
+        *,
+        service: str = "Agent",
+        headline: str = "⏸️ ApiWrapper Autopilot duraklatıldı (dış servis yanıt vermedi)",
+    ) -> AutopilotRunState:
+        """Dış servis (Agent ya da karar köprüsü) cevap vermediğinde **öldürmeden** duraklatır.
+
+        Canlı doğrulamada görülen kusur: Agent `connect()` ağ hatası verdiğinde
+        koşu `failed` (kırmızı alarm) oluyordu — oysa bu geçici bir ağ/DNS
+        sorunudur. Artık `stopped` olur: tur geçmişi, hafıza ve Agent sohbeti
+        korunur, `/devam` ile aynı yerden sürer.
+        """
+        self._persist_state()
+        if self._stop_requested:
+            return await self._finish_stopped("Kullanıcı tarafından durduruldu.")
+        self.state.status = "stopped"
+        self.state.stop_reason = (
+            f"{service} geçici olarak cevap veremedi; koşu silinmedi. "
+            f"Kaldığı yerden sürdürmek için: /devam {self.state.run_id} "
+            f"({_summarize_one_line(str(exc), 160)})"
+        )
+        self.state.error_detail = _summarize_one_line(str(exc), 900)
+        self._persist_state()
+        self._emit_progress(
+            f"⏸️ {service} cevap veremedi; otopilot duraklatıldı (tur geçmişi "
+            "korundu, /devam ile sürer)."
+        )
+        await self._notify_telegram(
+            "\n".join(
+                [
+                    headline,
+                    *self._project_header_lines(),
+                    f"Tur: {self.state.current_turn}",
+                    f"Neden: {_summarize_one_line(str(exc), 200)}",
+                    f"Sürdürmek için: /devam {self.state.run_id}",
+                    "Not: bu geçici bir ağ/servis sorunudur; koşu ve Agent sohbeti "
+                    "olduğu gibi duruyor.",
+                ]
+            ),
+            kind="critical",
+        )
+        return self.state
 
     async def _pause_on_max_outage(self, exc: MaxBridgeError) -> AutopilotRunState:
         """Max karar motoru cevap veremediğinde koşuyu **öldürmeden** duraklatır.
@@ -2256,6 +2342,17 @@ class AutopilotOrchestrator:
 
         try:
             return await self._run_inside_slot()
+        except UpstreamException as exc:
+            # Bağlantı/tur dışı ağ hatası (ör. Agent connect sırasında DNS/5xx).
+            # Bu bir koşu ölümü değildir: `/devam` ile aynı yerden sürer.
+            logger.warning(
+                "autopilot_upstream_outage_pause",
+                run_id=self.state.run_id,
+                error_type=type(exc).__name__,
+                detail=str(exc)[:200],
+            )
+            return await self._pause_on_service_outage(exc)
+
         except asyncio.CancelledError:
             if self.state.status not in {
                 "completed",
@@ -2277,13 +2374,12 @@ class AutopilotOrchestrator:
             return await self._finish_stopped("Sıra beklerken durduruldu.")
 
         try:
-            await self.agent.startup()
             # Yerel modda Max köprüsü hiç kurulmaz/açılmaz: dış çağrı yok.
             if self._local_engine is None:
                 await self.max_bridge.startup()
             self.state.status = "running"
             self._emit_progress("Agent oturumuna bağlanılıyor...")
-            connected_state = await self.agent.connect(wait_if_busy=True)
+            connected_state = await self._connect_with_patience()
             self._emit_progress(f"Agent sohbetine bağlandı (chat_id={self.state.chat_id}).")
 
             # Eğer önceki koşuda Agent'a talimat gönderildikten sonra (ör. zaman aşımı
@@ -2682,6 +2778,17 @@ class AutopilotOrchestrator:
                 reason=str(exc)[:300],
             )
             return await self._pause_on_max_outage(exc)
+        except UpstreamException as exc:
+            # Agent bağlantısı/turu dış ağ hatası (DNS, 5xx, akış kopması).
+            # Canlı doğrulamada koşu `failed` oluyordu; artık `stopped`:
+            # tur geçmişi ve Agent sohbeti korunur, `/devam` aynı yerden sürer.
+            logger.warning(
+                "autopilot_upstream_outage_pause",
+                run_id=self.state.run_id,
+                error_type=type(exc).__name__,
+                detail=str(exc)[:200],
+            )
+            return await self._pause_on_service_outage(exc)
         except asyncio.CancelledError:
             if self.state.status not in {
                 "completed",

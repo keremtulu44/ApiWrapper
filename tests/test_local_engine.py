@@ -622,3 +622,127 @@ async def test_completion_report_is_single_message_within_char_cap(
     # Telegram parçaları ayrı ayrı sayılır: toplam rapor tavanı aşılmamalı.
     assert len(report) <= REPORT_MAX_CHARS + 200
     assert "Teslim Özeti" in report
+
+
+# --------------------------------------------------------------------------- #
+# 5. Bağlantı (connect) kesintisi: koşu `failed` değil, sabırla dener / `stopped`
+# --------------------------------------------------------------------------- #
+
+
+class _ConnectOutageAgent:
+    """`connect()` çağrısı ağ hatası veren ajan (DNS/5xx senaryosu)."""
+
+    def __init__(self, failures: int = 1) -> None:
+        from app.upstream.exceptions import UpstreamNetworkError
+
+        self._err = UpstreamNetworkError
+        self.remaining = failures
+        self.connect_calls = 0
+        self.config = SimpleNamespace(chat_id="chat-connect", target_domain="proje.test")
+
+    def account_identity(self) -> str:
+        return "agent-connect-sub"
+
+    async def startup(self) -> None:
+        return None
+
+    async def shutdown(self) -> None:
+        return None
+
+    async def connect(self, **kwargs: Any) -> Any:
+        self.connect_calls += 1
+        if self.remaining > 0:
+            self.remaining -= 1
+            raise self._err("Agent durum ağ hatası: Name or service not known")
+        return SimpleNamespace(last_assistant_message=None, has_pending_turn=False)
+
+    async def send_and_wait(self, text: str, *, on_delta: Any = None) -> Any:
+        from app.autopilot.events_parser import AgentMessage
+
+        return AgentMessage(
+            id=f"m{self.connect_calls}",
+            role="assistant",
+            text="Sunucu 0.0.0.0:8000 üzerinde çalışıyor; GET / 200 döndü.",
+            tools=[],
+        )
+
+
+@pytest.mark.asyncio
+async def test_connect_outage_is_retried_and_run_continues(tmp_path: Path) -> None:
+    """Canlı doğrulamada görülen kusur: connect ağ hatası koşuyu `failed` yapıyordu."""
+    from app.autopilot.orchestrator import AutopilotConfig, AutopilotOrchestrator
+
+    notes: list[str] = []
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _no_wait  # type: ignore[method-assign]
+    try:
+        agent = _ConnectOutageAgent(failures=2)
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Bağlantı kesintisi",
+                max_turns=1,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                local_decisions=True,
+                state_file=tmp_path / "connect-outage.json",
+            ),
+            agent=agent,  # type: ignore[arg-type]
+            max_bridge=LocalMaxBridge(),
+            on_progress=lambda _st, note: notes.append(note),
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    assert agent.connect_calls >= 3
+    assert state.status not in {"failed", "stopped"}
+    assert state.turns
+    assert "Agent oturumuna bağlanılamadı" in "\n".join(notes)
+
+
+@pytest.mark.asyncio
+async def test_connect_outage_stops_resumable_not_failed(tmp_path: Path) -> None:
+    """Sabır bütçesi yoksa bile koşu `stopped` + `/devam` olur (kırmızı alarm yok)."""
+    from app.autopilot.orchestrator import AutopilotConfig, AutopilotOrchestrator
+
+    alerts: list[str] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, label: str = "") -> None:
+            alerts.append(text)
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _no_wait  # type: ignore[method-assign]
+    try:
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Kalıcı DNS hatası",
+                max_turns=1,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                local_decisions=True,
+                agent_patience_seconds=0.0,  # sabır bütçesi kapalı → hemen dur
+                state_file=tmp_path / "connect-dead.json",
+            ),
+            agent=_ConnectOutageAgent(failures=99),  # type: ignore[arg-type]
+            max_bridge=LocalMaxBridge(),
+            alerter=_Alerter(),  # type: ignore[arg-type]
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    assert state.status == "stopped"
+    assert "/devam" in state.stop_reason
+    joined = "\n".join(alerts)
+    assert "hata ile durdu" not in joined
+    assert "duraklatıldı" in joined

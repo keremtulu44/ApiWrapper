@@ -72,6 +72,7 @@ kendi ürettiği kanıttan **deterministik** olarak yapılır.
 | Aşama ilerlemesi | Ajanın metni/araç kanıtı aşamanın anahtarını içeriyorsa aşama kapanır (`HEDEF_TAMAM` → "✅ Hedef N kabul edildi", onay beklenmez). Kanıt yoksa aşama **sert tur bütçesiyle** kısmi geçilir: koşu asla tek aşamada kilitlenmez |
 | Basit hata | 429, boş yanıt, model yok, WAF bloğu, 5xx → karar üretimini **etkilemez** (yerel motor ağa çıkmaz) |
 | Bitiş | Son aşama tamam + tur bütçesi dolduysa `TAMAMLANDI`; aksi hâlde sağlamlaştırma turu. `TAKILDI` **hiç üretilmez** |
+| Ajan oturumuna bağlanılamıyor (DNS/ağ/5xx) | Koşu **`failed` olmaz**: `agent_retry_schedule` (30/60/120/300/600 sn) ile `AUTOPILOT_AGENT_PATIENCE_SECONDS` boyunca yeniden denenir; bütçe dolarsa `stopped` + `/devam`. Canlı doğrulamada bulunan kusur buydu (eskiden kırmızı "hata ile durdu" alarmı geliyordu). |
 | Etkileşim engeli | `ask_user`/onay penceresi görülürse talimata "ask_user yasak, kendi kararınla yürü" satırı eklenir; koşu durmaz |
 | `/devam` | Karar modu ve aşama durum dosyasında saklanır (`decision_mode`, `current_phase`); restart sonrası aynı motordan sürer, **ek servis gerekmez** |
 | Hafıza | Her kararda işaretli kontrol listesi (`- [x]`/`- [ ]`) `memory_summary` olarak saklanır; `/durum` kartında görünür |
@@ -121,6 +122,22 @@ Bu modlarda dış servis cevap veremezse bile koşu ölmez: `local_fallback_on_o
 > **Sohbet sözleşmesi korunur:** dış modda `max` her turda **yeni** (durumsuz) sohbet açar;
 > Agent aynı sohbet üzerinde ilerler. Varsayılan yerel modda bu kural gereksizdir (dış sohbet
 > yok); Agent yine tek sohbet üzerinde yürür.
+
+---
+
+### 1.5.4 Canlı doğrulama betiği
+
+`scripts/live_check_autopilot.py`, çalışan bir örneğe **gerçek HTTP** ile bağlanıp
+sözleşmeyi yerinde kontrol eder (şema, bildirim profili, koşu açma, dayanıklılık):
+
+```bash
+python scripts/live_check_autopilot.py \
+  --base-url http://127.0.0.1:8000 --api-key sk-... \
+  --agent-curl-file agent_curl.txt --start-run
+```
+
+Beklenen çıktı: 5-6 kontrol ✅ (ağ yoksa koşu `stopped` + `/devam` olur ve
+"basit hata koşuyu `failed` yapmıyor" kontrolü yine geçer).
 
 ---
 
