@@ -64,6 +64,19 @@ from app.utils.ids import new_uuid4, new_uuid7
 
 logger = get_logger(__name__)
 
+#: SSE içinde gelen (HTTP 200 ama tur yürümüyor) kalıcı hata metinleri.
+#: Saha: Arena `/events` akışında `errorText: "recaptcha validation failed"`
+#: gönderiyor; istemci bunu yalnız uyarı saydığı için koşu saatlerce 2 sn'lik
+#: döngüde bekliyor, ajan hiç çalışmıyordu.
+_STREAM_CAPTCHA_MARKERS = ("recaptcha", "captcha", "verification failed", "bot detected")
+_STREAM_AUTH_MARKERS = (
+    "unauthorized",
+    "session expired",
+    "token expired",
+    "invalid token",
+    "401",
+)
+
 DeltaCallback = Callable[[AgentStreamDelta], None]
 SendCallback = Callable[[str, "int | None"], None]
 
@@ -441,6 +454,7 @@ class AgentSessionClient:
             message_count=len(state.messages),
             last_event_id=self._last_event_id,
             has_last_user_id=bool(self._last_user_message_id),
+            has_recaptcha_token=bool(getattr(self.config, "recaptcha_token", "")),
         )
         return state
 
@@ -556,6 +570,29 @@ class AgentSessionClient:
             logger.info("agent_input_accepted", chat_id=self.config.chat_id, seq=seq)
             return message_id, seq
 
+    def _raise_on_fatal_stream_error(self, detail: str, url: str) -> None:
+        """Akış içi `error` olayını sınıflandırır; kalıcıysa yükseltir.
+
+        Kalıcı hatalar (reCAPTCHA/kimlik) turu asla tamamlamaz; beklemek yalnız
+        istek fırtınası üretir. Bu yüzden koşu net bir mesajla duraklatılır.
+        """
+        text = error_excerpt(detail)
+        lowered = text.lower()
+        logger.warning("agent_stream_error_event", detail=text)
+        if any(marker in lowered for marker in _STREAM_CAPTCHA_MARKERS):
+            raise RecaptchaRejected(
+                "Arena 'recaptcha validation failed' döndürdü: cURL'deki reCAPTCHA "
+                "jetonu geçersiz ya da süresi dolmuş. Arena sohbetinden taze "
+                "/agent_curl alıp /devam yazın.",
+                url=url,
+            )
+        if any(marker in lowered for marker in _STREAM_AUTH_MARKERS):
+            raise UpstreamAuthRejected(
+                "Arena akışı kimlik reddi döndürdü (oturum/jeton geçersiz): taze "
+                "/agent_curl alıp /devam yazın.",
+                url=url,
+            )
+
     # --------------------------------------------------------- 3. watch events
     async def _consume_events_once(
         self,
@@ -606,7 +643,7 @@ class AgentSessionClient:
                         saw_finish = True
                         finish_at = time.monotonic()
                     if delta.kind == "error":
-                        logger.warning("agent_stream_error_event", detail=error_excerpt(delta.text))
+                        self._raise_on_fatal_stream_error(delta.text, url)
                 if saw_finish and (time.monotonic() - finish_at) >= 2.5:
                     return True
 
@@ -619,6 +656,8 @@ class AgentSessionClient:
                     return True
                 if delta.kind == "finish":
                     saw_finish = True
+                if delta.kind == "error":
+                    self._raise_on_fatal_stream_error(delta.text, url)
         finally:
             await response.aclose()
 
@@ -677,6 +716,13 @@ class AgentSessionClient:
             else None
         )
         stream_failures = 0
+        idle_windows = 0
+        activity = {"seen": False}
+
+        def _track(delta: AgentStreamDelta) -> None:
+            activity["seen"] = True
+            if on_delta is not None:
+                on_delta(delta)
 
         while True:
             if deadline is not None:
@@ -690,9 +736,10 @@ class AgentSessionClient:
                 remaining = float(self.events_window_seconds) + 30.0
 
             try:
+                activity["seen"] = False
                 completed_signal = await self._consume_events_once(
                     remaining_seconds=remaining,
-                    on_delta=on_delta,
+                    on_delta=_track,
                 )
                 stream_failures = 0
             except (UpstreamAuthRejected, RecaptchaRejected, UpstreamQuotaExceeded):
@@ -736,7 +783,11 @@ class AgentSessionClient:
                 if reply is not None:
                     return reply
 
-            await asyncio.sleep(1.0)
+            # Hiç olay gelmeyen pencerelerde bekleme katlanır: 2 sn'lik sıkı döngü
+            # Arena'yı gereksiz yoruyordu (saha: 2 saate yakın boş `events` +
+            # `fetch_state` çağrısı). Tavan 30 sn, ilk olayda yeniden 1 sn.
+            idle_windows = 0 if activity["seen"] else min(idle_windows + 1, 5)
+            await asyncio.sleep(min(30.0, 2.0 ** idle_windows))
 
     async def send_and_wait(
         self,

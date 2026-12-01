@@ -57,6 +57,8 @@ from app.services.alerting import (
 )
 from app.upstream.client import error_excerpt
 from app.upstream.exceptions import (
+    RecaptchaRejected,
+    UpstreamAuthRejected,
     UpstreamException,
     UpstreamNetworkError,
     UpstreamProtocolError,
@@ -1664,11 +1666,20 @@ class AutopilotOrchestrator:
         if last_exc is None:
             return None
         self.state.status = "stopped"
-        self.state.stop_reason = (
-            "Agent turu tamamlanamadı (ağ/akış hatası); taze cURL ile /devam "
-            "yazınca kaldığı yerden sürer: "
-            f"{_summarize_one_line(str(last_exc), 200)}"
-        )
+        captcha_stop = isinstance(last_exc, RecaptchaRejected)
+        auth_stop = isinstance(last_exc, UpstreamAuthRejected)
+        if captcha_stop or auth_stop:
+            self.state.stop_reason = (
+                "Agent oturumu reddedildi (reCAPTCHA/kimlik); taze /agent_curl "
+                "yükleyip /devam yazınca kaldığı yerden sürer: "
+                f"{_summarize_one_line(str(last_exc), 200)}"
+            )
+        else:
+            self.state.stop_reason = (
+                "Agent turu tamamlanamadı (ağ/akış hatası); taze cURL ile /devam "
+                "yazınca kaldığı yerden sürer: "
+                f"{_summarize_one_line(str(last_exc), 200)}"
+            )
         self.state.error_detail = str(last_exc)[:1000]
         self._persist_state()
         self._emit_progress(
@@ -1679,7 +1690,9 @@ class AutopilotOrchestrator:
             kind="critical",
             text="\n".join(
                 [
-                    "⏸️ Otopilot duraklatıldı (geçici olmayan Agent hatası)",
+                    "🔐 Otopilot duraklatıldı (Agent oturumu reddedildi)"
+                    if (captcha_stop or auth_stop)
+                    else "⏸️ Otopilot duraklatıldı (geçici olmayan Agent hatası)",
                     *self._project_header_lines(),
                     f"Tur: {self.state.current_turn}",
                     f"Neden: {self.state.stop_reason}",

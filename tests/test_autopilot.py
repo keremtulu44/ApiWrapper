@@ -52,7 +52,7 @@ from app.core.config import Settings
 from app.main import create_app
 from app.schemas.openai import ChatMessage
 from app.services.alerting import TelegramAlerter
-from app.upstream.exceptions import UpstreamTimeout
+from app.upstream.exceptions import RecaptchaRejected, UpstreamTimeout
 
 
 @pytest.fixture(autouse=True)
@@ -518,6 +518,88 @@ async def test_send_and_wait_reports_acceptance() -> None:
 
     assert accepted and accepted[0][1] == 21
     assert "Tur bitti." in reply.text
+
+
+@pytest.mark.anyio
+async def test_captcha_stream_error_raises_instead_of_looping() -> None:
+    """Saha: `/events` 200 döner ama içinde `recaptcha validation failed` vardır.
+
+    Eski davranış: hata yalnız uyarı sayılıyor, istemci 2 sn'lik döngüde saatlerce
+    bekliyordu (ajan hiç çalışmıyor, Telegram "talimat gönderildi" diyordu).
+    Yeni davranış: `RecaptchaRejected` yükselir → koşu net mesajla duraklar.
+    """
+    chat_id = "019da5d9-f4fc-7691-9e1e-34b5c1c9b7cc"
+    initial_user_id = "019da5d9-f37d-71be-9d31-0000000000cc"
+    raw_curl = _build_windows_cmd_input_curl(
+        chat_id=chat_id, sub="agent-captcha-sub", prev_user_msg_id=initial_user_id
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path == "/" and not request.url.query:
+            return httpx.Response(200, text="<html>dpl_TestDeploy123</html>")
+        if request.method == "GET" and path == f"/api/chat/{chat_id}":
+            return httpx.Response(
+                200,
+                json={
+                    "id": chat_id,
+                    "triggerAddress": f"agent-runner:{chat_id}",
+                    "lastEventId": "10",
+                    "messages": [
+                        {
+                            "id": initial_user_id,
+                            "role": "user",
+                            "parts": [{"type": "text", "text": "prompt"}],
+                            "metadata": {"pending": False},
+                        },
+                        {
+                            "id": "019da5d9-f37d-71be-9d31-0000000000c1",
+                            "role": "assistant",
+                            "parts": [{"type": "text", "text": "Tamam."}],
+                            "metadata": {"pending": False},
+                        },
+                    ],
+                },
+            )
+        if request.method == "POST" and path == f"/api/chat/{chat_id}/input":
+            return httpx.Response(200, json={"ok": True, "seq": 31})
+        if request.method == "GET" and path == f"/api/chat/{chat_id}/events":
+            sse = (
+                "event: batch\ndata: "
+                + json.dumps(
+                    {
+                        "records": [
+                            {
+                                "seq_num": 32,
+                                "headers": [["content-type", "application/json"]],
+                                "body": json.dumps(
+                                    {
+                                        "data": {
+                                            "type": "error",
+                                            "errorText": "recaptcha validation failed",
+                                        }
+                                    }
+                                ),
+                            }
+                        ]
+                    }
+                )
+                + "\n\n"
+            )
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=sse.encode("utf-8"),
+            )
+        return httpx.Response(404)
+
+    async with AgentSessionClient.from_curl(
+        raw_curl, turn_timeout=None, transport=httpx.MockTransport(handler)
+    ) as client:
+        with pytest.raises(RecaptchaRejected) as err:
+            await client.send_and_wait("Tur 1 talimatı")
+
+    assert "/agent_curl" in str(err.value)
 
 
 # ---------------------------------------------------------------------------

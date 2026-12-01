@@ -257,6 +257,12 @@ Bunlar bilinçli olarak **henüz uygulanmadı**; her biri ayrı bir sözleşme/t
    Talimat gönderildikten sonra sunucudan kabul (`200` + `seq`) **180 sn** içinde
    gelmezse kritik "⏳ Agent'a talimat iletilemedi — koşu hâlâ deniyor" mesajı
    gider; "talimat gönderildi" satırı artık kabul sinyaliyle doğrulanır.
+   `/events` akışı **HTTP 200** olsa bile içinde `errorText` ile kalıcı hata
+   (`recaptcha validation failed`, kimlik reddi) gelebilir: bu durumda koşu
+   sonsuz döngüye girmez, `RecaptchaRejected`/`UpstreamAuthRejected` ile
+   duraklar ve "🔐 Agent oturumu reddedildi — taze /agent_curl" mesajı gider.
+   Olay gelmeyen pencerelerde bekleme katlanır (2→4→8→16→30 sn): boş akışta
+   saniyede bir istek atılmaz.
 6. **Tur bazlı mikro özet**: her tur sonunda tek satır (süre, araç, hata) — bildirim profilinden
    bağımsız, `/sessiz` iken bile isteğe bağlı.
 7. **Hedef onayı isteğe bağlı**: `HEDEF_TAMAM` sonrası "yeni hedefi onayla / değiştir" butonu
