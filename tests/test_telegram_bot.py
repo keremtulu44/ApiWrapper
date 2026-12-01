@@ -1498,3 +1498,15 @@ async def test_duration_command_rejects_out_of_range_values() -> None:
         session = bot._session(42)
         assert session.duration_hours == 24  # varsayılan korunur
         assert "1 ile 168" in sent[-1]["text"]
+
+
+def test_documented_commands_exist_in_bot_help_and_menu() -> None:
+    """Doküman ile gerçek kod sürüklenmesin: yeni komutlar hem menüde hem yardımda."""
+    from app.telegram.bot import _HELP, _KNOWN_BOT_COMMANDS, _MENU_COMMANDS
+
+    documented = ("sure", "baslangic", "tur", "gece", "projeler", "durum", "durdur")
+    menu_names = {name for name, _ in _MENU_COMMANDS}
+    for name in documented:
+        assert name in menu_names, f"/{name} yan menüde yok"
+        assert f"/{name}" in _HELP, f"/{name} /help metninde yok"
+        assert f"/{name}" in _KNOWN_BOT_COMMANDS, f"/{name} komut olarak tanınmıyor"
