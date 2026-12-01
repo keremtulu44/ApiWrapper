@@ -176,9 +176,11 @@ Bunlar bilinçli olarak **henüz uygulanmadı**; her biri ayrı bir sözleşme/t
 2. **Sıkışma dedektörü**: 2 saat ilerleme yoksa "takılmış olabilir" kartı + `⏸ / 🔁 Devam` butonu.
 3. **Kota/rate-limit paneli**: `/saglik` tek ekranda Max köprüsü, kota penceresi, sabır bütçesi.
 4. **`/devam` sihirbazı**: butonla açılan adım adım "yeni cURL yapıştır → doğrula → sürdür" akışı.
-5. **Tur bazlı mikro özet**: her tur sonunda tek satır (süre, araç, hata) — bildirim profilinden
+5. **Aşama geçişinde Telegram'da tek satırlık "ne değişti" özeti** (yerel motorda aşama
+   kapanınca kanıt cümlesi + yeni hedef; bugün kritik "Hedef N kabul edildi" mesajı var).
+6. **Tur bazlı mikro özet**: her tur sonunda tek satır (süre, araç, hata) — bildirim profilinden
    bağımsız, `/sessiz` iken bile isteğe bağlı.
-6. **Hedef onayı isteğe bağlı**: `HEDEF_TAMAM` sonrası "yeni hedefi onayla / değiştir" butonu
+7. **Hedef onayı isteğe bağlı**: `HEDEF_TAMAM` sonrası "yeni hedefi onayla / değiştir" butonu
    (bugün onay beklenmez, tutarlı evrim sürer).
 
 ---
