@@ -69,6 +69,8 @@ benden izin al" dedi. Bu yüzden:
 
 | #69 | `arena/4e666008-apiwrapper` | **`arena/1kasim-test`** | *(bu PR)* — Max karar motoru kaldırıldı, yerel motor varsayılan |
 
+| #70 | `arena/4fa29abc-apiwrapper` | **`arena/1kasim-test`** | `33553b6` — 2026-12-01; tur = iş paketi, sabit model listesi (deploy tetiklendi) |
+
 Yeni bir merge yapıldığında bu tabloya bir satır ekleyin.
 
 ## Komutlar
