@@ -876,6 +876,11 @@ class AutopilotOrchestrator:
     def request_stop(self) -> None:
         """Döngüyü mevcut adım tamamlandığında güvenli biçimde durdurur."""
         self._stop_requested = True
+        # Frenler sıfırlanır: `/simdi` sonrası ilk "Tur 1 başladı" satırı, gece
+        # sırası mesajının kurduğu 10 dakikalık milestone aralığına takılıp
+        # sessizlik yaratıyordu (kullanıcı: "niye başlamıyor?").
+        self._last_milestone_at = 0.0
+        self._last_update_at = 0.0
         self._wake_event.set()
 
     def bypass_night_window(self) -> None:
@@ -1507,12 +1512,30 @@ class AutopilotOrchestrator:
                     if mins and secs
                     else (f"{mins} dk" if mins else f"{wait_sec:.0f} sn")
                 )
-                self._emit_progress(
+                line = (
                     "⏳ Agent oturumuna bağlanılamadı "
                     f"({type(exc).__name__}); koşu durdurulmuyor, {human_wait} "
                     f"sonra yeniden denenecek (deneme {attempt}, kalan sabır "
                     f"{max(0.0, patience - waited) / 60:.0f} dk)."
                 )
+                self._emit_progress(line)
+                if attempt == 1:
+                    # İlk kesintide kullanıcıya haber ver: aksi hâlde `/simdi`
+                    # sonrası ekran sessiz kalıyor ve "başlamadı" sanılıyor.
+                    await self._notify_telegram(
+                        "\n".join(
+                            [
+                                "⏳ Agent'a bağlanılamadı — koşu DURMADI",
+                                *self._project_header_lines(),
+                                f"Neden: {type(exc).__name__}",
+                                f"Plan: {human_wait} sonra yeniden denenecek "
+                                f"(kalan sabır {max(0.0, patience - waited) / 60:.0f} dk).",
+                                "Sürmek için bir şey yapmanız gerekmiyor; "
+                                "`/durum` ile izleyebilirsiniz.",
+                            ]
+                        ),
+                        kind="critical",
+                    )
                 if not await self._sleep_interruptible(wait_sec):
                     raise
 
@@ -2761,8 +2784,12 @@ class AutopilotOrchestrator:
                 remaining = self._remaining_seconds()
                 if remaining is not None and remaining <= DEADLINE_MIN_TURN_SECONDS:
                     return await self._finish_deadline()
+                # İlk turun başlangıcı **kritik**: kullanıcı `/proje` ya da
+                # `/simdi` dedikten sonra "gerçekten başladı mı?" sorusunun
+                # cevabını anında görmeli. Sonraki turlar milestone frenine tabidir.
                 await self._notify_telegram(
-                    self._turn_start_line(turn, outgoing), kind="milestone"
+                    self._turn_start_line(turn, outgoing),
+                    kind="critical" if turn == 1 and not self.state.turns else "milestone",
                 )
                 agent_reply = await self._send_turn_with_retries(
                     outgoing, turn=turn

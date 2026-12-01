@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 from datetime import datetime, timedelta, timezone
@@ -1043,6 +1044,116 @@ async def test_nudge_stops_when_agent_makes_no_progress(tmp_path: Path) -> None:
     # Tur başına: 1 talimat + en fazla 1 dürtme (ilerleme yok, tekrar denenmez).
     assert agent.calls == 4
     assert all(t.continuations == 1 for t in state.turns)
+
+
+@pytest.mark.anyio
+async def test_simdi_after_night_wait_announces_first_turn(tmp_path: Path) -> None:
+    """`/simdi` sonrası ilk tur satırı **kritik** olmalı.
+
+    Sahada görülen: gece sırası mesajı 10 dakikalık milestone aralığını kuruyor,
+    "/simdi" ile başlatılan koşunun "▶️ Tur 1 başladı" satırı bu aralığa takılıp
+    yutuluyordu. Kullanıcı plan kartından sonra sessizlik görüp "başlamıyor"
+    sanıyordu.
+    """
+    from app.services.alerting import AUTOPILOT_CRITICAL_LABEL, AUTOPILOT_PROGRESS_LABEL
+
+    seen: list[tuple[str, str]] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, *, label: str | None = None) -> bool:
+            seen.append((label or "", text))
+            return True
+
+    clock = {"now": datetime(2026, 12, 1, 21, 53, tzinfo=TR_TZ)}
+
+    async def fake_sleep(seconds: float) -> None:
+        clock["now"] = clock["now"] + timedelta(seconds=max(0.0, seconds))
+
+    orch = AutopilotOrchestrator(
+        config=AutopilotConfig(
+            project_idea="Gece penceresi testi",
+            max_turns=2,
+            respect_night_window=True,
+            local_decisions=True,
+            enable_handoff_report=False,
+            gap_min_seconds=0.0,
+            gap_max_seconds=0.0,
+            state_file=tmp_path / "night-simdi.json",
+        ),
+        agent=_MicroAgent(micro_replies=0),  # type: ignore[arg-type]
+        max_bridge=_LocalBridgeForTests(),
+        alerter=_Alerter(),  # type: ignore[arg-type]
+        now_fn=lambda: clock["now"],
+        sleep_fn=fake_sleep,
+    )
+    task = asyncio.create_task(orch.run())
+    for _ in range(200):
+        await asyncio.sleep(0)
+        if any("gece sırasına alındı" in text for _label, text in seen):
+            break
+    orch.bypass_night_window()
+    await asyncio.wait_for(task, timeout=10)
+
+    first_turn = [
+        (label, text) for label, text in seen if "Tur 1 başladı" in text
+    ]
+    assert first_turn, "İlk tur başlangıç satırı hiç gönderilmedi"
+    assert first_turn[0][0] == AUTOPILOT_CRITICAL_LABEL
+    assert all(label in {AUTOPILOT_CRITICAL_LABEL, AUTOPILOT_PROGRESS_LABEL} for label, _ in seen)
+
+
+@pytest.mark.anyio
+async def test_connect_outage_is_announced_to_user(tmp_path: Path) -> None:
+    """Agent'a bağlanılamazsa kullanıcı sessizlikte bırakılmaz (koşu durmaz)."""
+    from app.upstream.exceptions import UpstreamNetworkError
+
+    alerts: list[str] = []
+
+    class _Alerter:
+        enabled = True
+
+        async def send(self, text: str, *, label: str | None = None) -> bool:
+            alerts.append(text)
+            return True
+
+    class _DeadConnectAgent(_MicroAgent):
+        def __init__(self) -> None:
+            super().__init__(micro_replies=0)
+
+        async def connect(self, **kwargs: Any) -> Any:
+            raise UpstreamNetworkError("DNS yok", url="https://agent.test/")
+
+    async def _no_wait(_self: Any, _seconds: float) -> bool:
+        return True
+
+    original = AutopilotOrchestrator._sleep_interruptible
+    AutopilotOrchestrator._sleep_interruptible = _no_wait  # type: ignore[method-assign]
+    try:
+        orch = AutopilotOrchestrator(
+            config=AutopilotConfig(
+                project_idea="Bağlantı kesintisi",
+                max_turns=1,
+                local_decisions=True,
+                enable_handoff_report=False,
+                agent_patience_seconds=120.0,
+                gap_min_seconds=0.0,
+                gap_max_seconds=0.0,
+                state_file=tmp_path / "connect-outage.json",
+            ),
+            agent=_DeadConnectAgent(),  # type: ignore[arg-type]
+            max_bridge=_LocalBridgeForTests(),
+            alerter=_Alerter(),  # type: ignore[arg-type]
+        )
+        state = await orch.run()
+    finally:
+        AutopilotOrchestrator._sleep_interruptible = original  # type: ignore[method-assign]
+
+    joined = "\n".join(alerts)
+    assert "Agent'a bağlanılamadı" in joined
+    assert "koşu DURMADI" in joined
+    assert state.status == "stopped"
 
 
 class _FakeMaxBridge(MaxBridge):

@@ -51,7 +51,7 @@ Koşu artık **tek bir kötü turda ölmez**:
 | Base URL + şifre doğru, istek "hatalı" dönüyor | Köprü kendini onarır: model adı tanınmıyorsa `GET /v1/models`'tan geçerli model seçilir, uç yolu yoksa `chat` ↔ `ask` çevrilir, istem "çok uzun/geçersiz" denirse kısaltılıp bir kez daha denenir. Kimlik hatası (401/403) onarılmaz. |
 | Otopilotun kendi `/v1/ask` çağrıları | `x-apiwrapper-source: autopilot` taşıyan isteklerde wrapper ayrıca Telegram alarmı yazmaz (aynı arıza koşunun kendi özetinde var). Arıza kaydı, bekleme ve metrikler işlemeye devam eder. |
 | Agent turu geçici hatayla düştü (ağ/502/503/akış kesintisi) | Koşu **durmaz**: `30/60/120/300/600 sn` kademeli beklenip **aynı tur** yeniden denenir (`AUTOPILOT_AGENT_PATIENCE_SECONDS`, vars. 30 dk). Bütçe dolarsa `failed` değil `stopped`; tur geçmişi/sohbet korunur, `/devam` sürer. `0` = eski davranış (2 hızlı deneme). |
-| Telegram mesaj sıklığı | Tur başlangıcı satırları `AUTOPILOT_TELEGRAM_UPDATE_GAP_SECONDS` (vars. 30 dk), faz/hedef dönüm noktaları `AUTOPILOT_TELEGRAM_MILESTONE_GAP_SECONDS` (vars. 10 dk) aralıkla yazılır; kritik mesajlar (plan, kabul, duraklatma, hata, teslim raporu) freni beklemez. Ayrıca saatlik sert tavan vardır (24 kritik olmayan mesaj). Kalp atışı ve sessizlik nöbetçisi kendi frenlerini korur. |
+| Telegram mesaj sıklığı | Tur başlangıcı satırları `AUTOPILOT_TELEGRAM_UPDATE_GAP_SECONDS` (vars. 30 dk), faz/hedef dönüm noktaları `AUTOPILOT_TELEGRAM_MILESTONE_GAP_SECONDS` (vars. 10 dk) aralıkla yazılır; kritik mesajlar (plan, kabul, duraklatma, hata, teslim raporu) freni beklemez. İlk turun "▶️ Tur 1 başladı" satırı **kritik** sayılır (fren beklemez): `/simdi` sonrası gece sırası mesajının kurduğu 10 dakikalık aralık yüzünden kullanıcı "başlamadı" sanmasın. Ayrıca saatlik sert tavan vardır (24 kritik olmayan mesaj). Kalp atışı ve sessizlik nöbetçisi kendi frenlerini korur. |
 
 ### 1.5.2 Max karar motoru kaldırıldı — yerel sistematik motor (varsayılan)
 
@@ -249,6 +249,8 @@ Bunlar bilinçli olarak **henüz uygulanmadı**; her biri ayrı bir sözleşme/t
 4. **`/devam` sihirbazı**: butonla açılan adım adım "yeni cURL yapıştır → doğrula → sürdür" akışı.
 5. **Aşama geçişinde Telegram'da tek satırlık "ne değişti" özeti** (yerel motorda aşama
    kapanınca kanıt cümlesi + yeni hedef; bugün kritik "Hedef N kabul edildi" mesajı var).
+   Agent'a bağlanma kesintisinde koşu durmaz ve ilk başarısız denemede kritik
+   "⏳ Agent'a bağlanılamadı — koşu DURMADI" satırı gönderilir; sessiz bekleme yoktur.
 6. **Tur bazlı mikro özet**: her tur sonunda tek satır (süre, araç, hata) — bildirim profilinden
    bağımsız, `/sessiz` iken bile isteğe bağlı.
 7. **Hedef onayı isteğe bağlı**: `HEDEF_TAMAM` sonrası "yeni hedefi onayla / değiştir" butonu
