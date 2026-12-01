@@ -67,7 +67,7 @@ benden izin al" dedi. Bu yüzden:
 | #25 | `arena/55a90bd1-apiwrapper` | `arena/c55e601b-apiwrapper` | *(bu PR)* |
 | — | `arena/b297a0bb-apiwrapper` | **`arena/1kasim-test`** | *(2026-11-15, yeni hedefe ilk merge; modlar: sohbet/web/görsel)* |
 
-| #69 | `arena/4e666008-apiwrapper` | **`arena/1kasim-test`** | *(bu PR)* — Max karar motoru kaldırıldı, yerel motor varsayılan |
+| #69 | `arena/4e666008-apiwrapper` | **`arena/1kasim-test`** | `9fe5b1e` — 2026-12-01; Max karar motoru kaldırıldı, yerel motor varsayılan (deploy tetiklendi) |
 
 Yeni bir merge yapıldığında bu tabloya bir satır ekleyin.
 
