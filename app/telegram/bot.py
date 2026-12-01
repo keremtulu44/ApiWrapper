@@ -158,6 +158,8 @@ _KNOWN_BOT_COMMANDS: frozenset[str] = frozenset(
         "/curlbitir",
         "/tamam",
         "/tur",
+        "/sure",
+        "/baslangic",
         "/gece",
         "/simdi",
         "/hemen",
@@ -214,6 +216,51 @@ def _extract_raw_command_body(raw_text: str) -> str:
     if not match:
         return ""
     return raw_text[match.end() :]
+
+
+#: Telegram'ın sol altındaki **komut menüsü** (☰ / "/" düğmesi).
+#: Bot ayağa kalkarken `setMyCommands` ile Telegram'a kaydedilir; böylece yeni
+#: komutlar yazılmadan da görünür. Bot API komut adlarında yalnız `a-z0-9_`
+#: kabul ettiği için `baslangic` gibi Türkçe karaktersiz adlar kullanılır.
+_MENU_COMMANDS: tuple[tuple[str, str], ...] = (
+    ("start", "Yardım ve komut listesini göster"),
+    ("help", "Yardım ve komut listesini göster"),
+    ("projeler", "Otopilot projelerini listele"),
+    ("durum", "Proje detayı: tur, hedef, süre, Agent linki"),
+    ("curl", "Agent Mode cURL'ünü yapıştır (proje başlatmak için)"),
+    ("bitir", "Yapıştırılan cURL parçalarını birleştir ve doğrula"),
+    ("tur", "Tur emniyet zarfı: /tur oto veya /tur 24"),
+    ("sure", "Çalışma süresi (saat): /sure 24"),
+    ("baslangic", "Planlı başlangıç: /baslangic 2026-12-02 09:00"),
+    ("gece", "Yalnız 22:00-07:00 arasında çalıştır"),
+    ("simdi", "Bekleyen projeyi şimdi başlat"),
+    ("devam", "Yarıda kalan projeyi kaldığı yerden sürdür"),
+    ("rapor", "Plan ve teslim raporunu göster"),
+    ("durdur", "Projeyi durdur"),
+    ("temizle", "Otopilot kayıtlarını temizle"),
+    ("hesaplar", "Max hesaplarının durumunu göster"),
+    ("ping", "Wrapper sağlığını kontrol et"),
+)
+
+#: Bot API sınırı: açıklama en fazla 256 karakter, tek seferde 100 komut.
+_MENU_DESCRIPTION_MAX = 256
+
+
+def _menu_command_payload() -> list[dict[str, str]]:
+    """`setMyCommands` gövdesi (bot API'nin istediği `command`/`description`)."""
+    payload: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for name, description in _MENU_COMMANDS:
+        if name in seen:
+            continue
+        seen.add(name)
+        payload.append(
+            {
+                "command": name,
+                "description": description[:_MENU_DESCRIPTION_MAX],
+            }
+        )
+    return payload
 
 
 @dataclass(slots=True)
@@ -411,6 +458,30 @@ class TelegramBot:
         # bu URL veya token yazılmaz.
         return f"https://api.telegram.org/bot{self.settings.telegram_bot_token.strip()}"
 
+    async def sync_command_menu(self) -> bool:
+        """Komut menüsünü Telegram'a kaydeder (yan menüdeki `/` listesi).
+
+        Başarısız olursa bot çalışmayı **sürdürür**: menü yalnız kolaylıktır,
+        komutlar elle yazıldığında da çalışır. Token hiçbir log'a yazılmaz.
+        """
+        try:
+            response = await self.telegram.post(
+                f"{self.telegram_api_url}/setMyCommands",
+                json={"commands": _menu_command_payload()},
+            )
+        except Exception as exc:  # ağ hatası menüyü engeller ama botu durdurmaz
+            logger.warning(
+                "telegram_menu_sync_failed", error_type=type(exc).__name__
+            )
+            return False
+        if response.status_code >= 400:
+            logger.warning(
+                "telegram_menu_sync_failed", status_code=response.status_code
+            )
+            return False
+        logger.info("telegram_menu_synced", command_count=len(_MENU_COMMANDS))
+        return True
+
     async def send_text(
         self,
         chat_id: int,
@@ -536,6 +607,9 @@ class TelegramBot:
 
         if is_real_command:
             if command in {"/start", "/help"}:
+                # Menü kaydı düşmüşse (bot yeniden deploy edildi vb.) burada tazelenir;
+                # başarısızlık yardım yanıtını engellemez.
+                await self.sync_command_menu()
                 await self.send_text(chat_id, _HELP)
                 return
             if command == "/ping":
@@ -2253,6 +2327,8 @@ class TelegramBot:
             model=self.settings.telegram_model,
             allowlist_configured=bool(self.settings.allowed_chat_ids),
         )
+        # Yan menüdeki komut listesini kaydet: kullanıcı ezberlemek zorunda kalmasın.
+        await self.sync_command_menu()
         while True:
             try:
                 offset = await self.poll_once(offset)
