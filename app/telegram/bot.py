@@ -30,6 +30,10 @@ from app.autopilot.curl_parse import (
     reassemble_agent_curl_chunks,
     reassemble_upstream_curl_chunks,
 )
+from app.autopilot.orchestrator import (
+    DEFAULT_AUTOPILOT_MAX_TURNS,
+    MAX_CONFIGURED_AUTOPILOT_TURNS,
+)
 from app.core.diagnostics import format_failure
 from app.core.logging import configure_logging, get_logger
 from app.services.request_queue import SOURCE_HEADER
@@ -217,7 +221,7 @@ class _ChatAutopilotSession:
     validated_curl: str = ""
     validated_chat_id: str = ""
     validated_domain: str = ""
-    max_turns: int = 12
+    max_turns: int = DEFAULT_AUTOPILOT_MAX_TURNS
     auto_turns: bool = True
     respect_night_window: bool = True
     updated_at: float = field(default_factory=time.monotonic)
@@ -230,7 +234,7 @@ class _ChatAutopilotSession:
         self.validated_chat_id = ""
         self.validated_domain = ""
         # Bir sonraki proje için güvenli varsayılanlara (otomatik tur + gece penceresi) dön:
-        self.max_turns = 12
+        self.max_turns = DEFAULT_AUTOPILOT_MAX_TURNS
         self.auto_turns = True
         self.respect_night_window = True
         self.updated_at = time.monotonic()
@@ -1273,12 +1277,13 @@ class TelegramBot:
         cleaned = arg.strip().lower()
         if cleaned in {"oto", "otomatik", "auto"}:
             sess.auto_turns = True
-            sess.max_turns = 12
+            sess.max_turns = DEFAULT_AUTOPILOT_MAX_TURNS
             sess.updated_at = time.monotonic()
             await self.send_text(
                 chat_id,
-                "⚙️ Tur planlaması OTOMATİK moda alındı (Max projenin kapsamına göre "
-                "ideal tur sayısını kendi belirleyecek, üst güvenlik tavanı: 12).",
+                "⚙️ Tur planlaması SÜREKLİ OTOMATİK moda alındı (başlangıç emniyet "
+                f"zarfı: {DEFAULT_AUTOPILOT_MAX_TURNS}; proje kabul edilmediyse sistem "
+                "tavanı kendisi uzatır; tur başına süre sınırı yok).",
             )
             return
         if not cleaned:
@@ -1290,7 +1295,8 @@ class TelegramBot:
             await self.send_text(
                 chat_id,
                 f"Mevcut tur ayarı: {mode_txt}\n"
-                "Değiştirmek için: /tur oto veya /tur <1 ile 25 arası sayı>",
+                f"Değiştirmek için: /tur oto veya /tur <1 ile {MAX_CONFIGURED_AUTOPILOT_TURNS} "
+                "arası sayı>",
             )
             return
         try:
@@ -1298,11 +1304,15 @@ class TelegramBot:
         except ValueError:
             await self.send_text(
                 chat_id,
-                "Kullanım: /tur oto veya /tur <1 ile 25 arası sayı> (ör. /tur 10)",
+                f"Kullanım: /tur oto veya /tur <1 ile {MAX_CONFIGURED_AUTOPILOT_TURNS} arası "
+                "sayı> (ör. /tur 24)",
             )
             return
-        if turns < 1 or turns > 25:
-            await self.send_text(chat_id, "Tur sayısı 1 ile 25 arasında olmalıdır.")
+        if turns < 1 or turns > MAX_CONFIGURED_AUTOPILOT_TURNS:
+            await self.send_text(
+                chat_id,
+                f"Tur sayısı 1 ile {MAX_CONFIGURED_AUTOPILOT_TURNS} arasında olmalıdır.",
+            )
             return
         sess.max_turns = turns
         sess.auto_turns = False

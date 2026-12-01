@@ -23,6 +23,9 @@ from app.autopilot.curl_parse import (
 )
 from app.autopilot.manager import AutopilotManager
 from app.autopilot.orchestrator import (
+    DEFAULT_AUTOPILOT_MAX_TURNS,
+    MAX_AUTOPILOT_TURNS,
+    MAX_CONFIGURED_AUTOPILOT_TURNS,
     TURN_GAP_MAX_SECONDS,
     TURN_GAP_MIN_SECONDS,
     SameAccountError,
@@ -119,7 +122,7 @@ class ExtendAutopilotRequest(BaseModel):
 class ResumeAutopilotRequest(BaseModel):
     agent_curl: str = Field(..., min_length=20)
     respect_night_window: bool | None = None
-    max_turns: int | None = Field(default=None, ge=1, le=25)
+    max_turns: int | None = Field(default=None, ge=1, le=MAX_AUTOPILOT_TURNS)
     agent_turn_timeout: float | None = Field(default=None, ge=0.0)
 
 
@@ -127,8 +130,12 @@ class StartAutopilotRequest(BaseModel):
     project_idea: str = Field(..., min_length=5, max_length=20000)
     agent_curl: str = Field(..., min_length=20)
     chat_id: str | None = None
-    max_turns: int = Field(default=8, ge=1, le=25)
-    auto_turns: bool = False
+    max_turns: int = Field(
+        default=DEFAULT_AUTOPILOT_MAX_TURNS,
+        ge=1,
+        le=MAX_CONFIGURED_AUTOPILOT_TURNS,
+    )
+    auto_turns: bool = True
     #: Gece penceresi artık **opt-in**: varsayılan "hemen ilerle". 22:00-07:00
     #: arasında beklemek sürekliliğin en büyük düşmanıydı (gündüz başlatılan iş
     #: akşama kadar hiç ilerlemiyordu).

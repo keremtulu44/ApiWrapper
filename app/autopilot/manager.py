@@ -23,6 +23,7 @@ from app.autopilot.max_bridge import (
     MaxBridge,
 )
 from app.autopilot.orchestrator import (
+    DEFAULT_AUTOPILOT_MAX_TURNS,
     TURN_GAP_MAX_SECONDS,
     TURN_GAP_MIN_SECONDS,
     AutopilotConfig,
@@ -209,8 +210,8 @@ class AutopilotManager:
         project_idea: str,
         agent_curl: str,
         chat_id_override: str | None = None,
-        max_turns: int = 8,
-        auto_turns: bool = False,
+        max_turns: int = DEFAULT_AUTOPILOT_MAX_TURNS,
+        auto_turns: bool = True,
         respect_night_window: bool = False,
         night_start_hour: int = 22,
         night_end_hour: int = 7,

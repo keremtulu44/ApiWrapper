@@ -38,8 +38,6 @@ from app.autopilot.prompts import (
     AGENT_MORNING_HANDOFF_PROMPT,
     AGENT_OPERATING_GUARDRAILS,
     MAX_SYSTEM_PROMPT,
-    TURN_BUDGET_MINUTES,
-    TURN_BUDGET_SOFT_MINUTES,
     MaxDecision,
     TurnDigest,
     build_early_exit_fallback_instruction,
@@ -162,6 +160,16 @@ def _summarize_one_line(text: str, limit: int = 160) -> str:
 #: bekleme üretiyordu (ölçüm: docs/DENGE_VE_3_HESAP_ANALIZ.md §2.2).
 TURN_GAP_MIN_SECONDS = 0.0
 TURN_GAP_MAX_SECONDS = 3.0
+#: Otomatik projeler artık 7–10 kısa turu teslim hedefi saymaz. 24 başlangıç
+#: zarfı ve dinamik uzatma, uzun Agent çalışmalarının yarım kesilmesini önler.
+DEFAULT_AUTOPILOT_MAX_TURNS = 24
+#: Kullanıcının tek seferde seçebileceği başlangıç zarfı. Otomatik uzatma bu
+#: değerin ötesine geçebilir; bu sayı teslim/çalışma tavanı değildir.
+MAX_CONFIGURED_AUTOPILOT_TURNS = 60
+#: Kaçak bir döngüye karşı son acil fren. Normal bitiş bu sayıya değil kabul
+#: kanıtına bağlıdır; tavana gelirse durum kalıcı ve /devam ile sürdürülebilirdir.
+MAX_AUTOPILOT_TURNS = 240
+AUTO_PLAN_MIN_TURNS = 12
 #: `max` 429 / geçici yoğunluk verdiğinde kademeli dinlenme (sn). İlk basamaklar
 #: kısa tutulur: 5 dakika beklemek yerine 1 dakikada yoklamak daha çok tur kazandırır;
 #: son basamak yine sabırlıdır.
@@ -172,8 +180,8 @@ MAX_STUCK_RECOVERIES = 1
 #: Bir turda oluşan geçici hatada (ağ/olay akışı) koşuyu öldürmeden önce
 #: yapılacak yeniden deneme sayısı.
 MAX_TRANSIENT_TURN_RETRIES = 2
-#: `max_turns` tavanına ulaşılınca koşu kapanmadan verilebilecek ek tur sayısı.
-MAX_TURN_EXTENSIONS = 48
+#: En düşük başlangıçtan acil frene kadar verilebilecek toplam ek tur sayısı.
+MAX_TURN_EXTENSIONS = MAX_AUTOPILOT_TURNS - 1
 #: Tur tavanı dolunca otomatik modda eklenecek tur sayısı.
 TURN_LIMIT_AUTO_EXTEND = 3
 #: Tur sürerken "ne olduğu / ne kadar kaldı" bilgisini Telegram'a kaç saniyede
@@ -199,7 +207,9 @@ class AutopilotConfig:
     """Tek bir otopilot koşusunun çalışma parametreleri."""
 
     project_idea: str
-    max_turns: int = 8
+    max_turns: int = DEFAULT_AUTOPILOT_MAX_TURNS
+    # Alt seviye yapılandırmada açık seçim gerekir; kullanıcıya dönük API/manager
+    # varsayılanı otomatik moddur. Böylece açıkça sabit tavan veren çağrılar uzamaz.
     auto_turns: bool = False
     min_turns_before_complete: int | None = None
     respect_night_window: bool = False
@@ -232,8 +242,10 @@ class AutopilotConfig:
     def validate(self) -> None:
         if not self.project_idea or not self.project_idea.strip():
             raise ValueError("Proje fikri (project_idea) boş olamaz.")
-        if self.max_turns < 1 or self.max_turns > 30:
-            raise ValueError("max_turns 1 ile 30 arasında olmalıdır.")
+        if self.max_turns < 1 or self.max_turns > MAX_AUTOPILOT_TURNS:
+            raise ValueError(
+                f"max_turns 1 ile {MAX_AUTOPILOT_TURNS} arasında olmalıdır."
+            )
         if self.min_turns_before_complete is not None and (
             self.min_turns_before_complete < 1
             or self.min_turns_before_complete > self.max_turns
@@ -247,8 +259,11 @@ class AutopilotConfig:
 
     # ---------------------------------------------------------------- tur uzatma
     def can_extend_turns(self) -> bool:
-        """Koşu, tur tavanında kapanmadan uzatılabilir mi?"""
-        return self.turn_extensions < MAX_TURN_EXTENSIONS
+        """Koşu, son acil frene ulaşmadan uzatılabilir mi?"""
+        return (
+            self.max_turns < MAX_AUTOPILOT_TURNS
+            and self.turn_extensions < MAX_TURN_EXTENSIONS
+        )
 
     def extend_turns(self, extra_turns: int) -> int:
         """Tavanı uzatır ve uzatma hakkını düşer; yeni tavanı döndürür.
@@ -256,7 +271,14 @@ class AutopilotConfig:
         `max_turns_reached` artık **koşunun ölümü değildir**: istenirse aynı
         Agent sohbetinde (aynı dosyalar, aynı sunucular) yeni turlar eklenebilir.
         """
-        allowed = max(0, min(int(extra_turns), MAX_TURN_EXTENSIONS - self.turn_extensions))
+        allowed = max(
+            0,
+            min(
+                int(extra_turns),
+                MAX_TURN_EXTENSIONS - self.turn_extensions,
+                MAX_AUTOPILOT_TURNS - self.max_turns,
+            ),
+        )
         if allowed <= 0:
             # Tavan doldu: çağıran taraf "hayır"ı bilmeli ama koşu **çökmemeli**
             # (süreklilik ilkesi). Durum değişmez, mevcut tavan döner.
@@ -301,7 +323,7 @@ class AutopilotRunState:
     # starting | waiting_window | running | completed | stopped | failed | max_turns_reached
     status: str = "starting"
     current_turn: int = 0
-    max_turns: int = 8
+    max_turns: int = DEFAULT_AUTOPILOT_MAX_TURNS
     planned_turns: int = 0
     auto_turns: bool = False
     respect_night_window: bool = False
@@ -348,7 +370,7 @@ class AutopilotRunState:
             target_domain=str(data.get("target_domain") or ""),
             status=str(data.get("status") or "starting"),
             current_turn=int(data.get("current_turn") or 0),
-            max_turns=int(data.get("max_turns") or 8),
+            max_turns=int(data.get("max_turns") or DEFAULT_AUTOPILOT_MAX_TURNS),
             planned_turns=int(data.get("planned_turns") or 0),
             auto_turns=bool(data.get("auto_turns", False)),
             respect_night_window=bool(data.get("respect_night_window", False)),
@@ -676,13 +698,18 @@ class AutopilotOrchestrator:
         done = len(self.state.turns)
         planned = self.state.planned_turns or self.config.max_turns
         next_step = self._next_step_line() or _summarize_one_line(outgoing, 160)
+        plan_note = (
+            f"plan tahmini ~{planned}"
+            if self.config.auto_turns
+            else f"sabit plan {planned}"
+        )
         return "\n".join(
             [
-                f"▶️ Tur {turn} başladı ({done}/{planned} bitti · tavan {self.config.max_turns})",
+                f"▶️ Tur {turn} başladı ({done} tur bitti · {plan_note} · "
+                f"emniyet zarfı {self.config.max_turns})",
                 f"🎯 Bu turun işi: {_summarize_one_line(next_step, 180)}",
-                f"⏱️ Tipik ölçek: {TURN_BUDGET_SOFT_MINUTES}-{TURN_BUDGET_MINUTES} dk "
-                "(tur süreyle kesilmez) · ilerleme oldukça durum güncellemesi "
-                "(aynısı tekrarlanmaz)",
+                "⏱️ Süre sınırı yok: aşamanın kabul kanıtları tamamlanana kadar "
+                "çalışır · ilerleme oldukça durum güncellemesi (aynısı tekrarlanmaz)",
             ]
         )
 
@@ -707,20 +734,19 @@ class AutopilotOrchestrator:
         if not self._turn_started_at:
             return ""
         elapsed_min = (time.monotonic() - self._turn_started_at) / 60.0
-        over = (
-            f" · ölçeğin ({TURN_BUDGET_MINUTES} dk) üzerinde, tur uzuyor — "
-            "sistem bekler, kesmez"
-            if elapsed_min > TURN_BUDGET_MINUTES
-            else ""
-        )
         done = len(self.state.turns)
         planned = self.state.planned_turns or self.config.max_turns
         next_step = self._next_step_line()
         tail = f" · Sıradaki: {_summarize_one_line(next_step, 90)}" if next_step else ""
+        plan_note = (
+            f"plan tahmini ~{planned}"
+            if self.config.auto_turns
+            else f"sabit plan {planned}"
+        )
         return (
             f"⏳ Tur {self.state.current_turn}: {elapsed_min:.0f} dk geçti"
-            f" ({done}/{planned} bitti · tavan {self.config.max_turns}) · "
-            f"{self._turn_activity or 'çalışıyor'}{tail}{over}"
+            f" ({done} tur bitti · {plan_note} · emniyet zarfı {self.config.max_turns}) · "
+            f"{self._turn_activity or 'çalışıyor'}{tail} · süre sınırı yok"
         )
 
     async def _heartbeat_tick(self) -> bool:
@@ -1032,7 +1058,7 @@ class AutopilotOrchestrator:
         )
         decision = parse_max_decision(raw, fallback_memory=self.state.memory_summary)
         if self.config.auto_turns and decision.planned_turns is not None:
-            low_floor = min(4, self.config.max_turns)
+            low_floor = min(AUTO_PLAN_MIN_TURNS, self.config.max_turns)
             self.state.planned_turns = max(
                 low_floor, min(self.config.max_turns, decision.planned_turns)
             )
@@ -1095,6 +1121,7 @@ class AutopilotOrchestrator:
             completed_turns=completed_turns,
             min_turns=self._current_min_turns(),
             planned_turns=self.state.planned_turns or None,
+            auto_turns=self.config.auto_turns,
             has_interactive_blocker=has_blocker,
             early_exit_rejection_note=early_exit_rejection_note,
         )
@@ -1121,6 +1148,7 @@ class AutopilotOrchestrator:
                 completed_turns=completed_turns,
                 min_turns=self._current_min_turns(),
                 planned_turns=self.state.planned_turns or None,
+                auto_turns=self.config.auto_turns,
                 has_interactive_blocker=has_blocker,
                 early_exit_rejection_note=early_exit_rejection_note,
             )
@@ -1214,6 +1242,7 @@ class AutopilotOrchestrator:
             self.config.extend_turns(TURN_LIMIT_AUTO_EXTEND)
         except ValueError:
             return False
+        self.state.max_turns = self.config.max_turns
         self.state.turn_extensions = self.config.turn_extensions
         self._persist_state()
         return True
@@ -1444,10 +1473,18 @@ class AutopilotOrchestrator:
             start_turn = len(self.state.turns) + 1
 
             if start_turn > self.config.max_turns:
-                self.state.status = "max_turns_reached"
-                self.state.stop_reason = "Mevcut tur sayısı azami sınıra zaten ulaşmış."
-                self._emit_progress(self.state.stop_reason)
-                return self.state
+                old_limit = self.config.max_turns
+                if self._auto_extend_on_turn_limit():
+                    self.state.max_turns = self.config.max_turns
+                    self._emit_progress(
+                        f"↔️ Önceki {old_limit} turluk zarf dolmuştu; bitmemiş otomatik "
+                        f"proje için tavan {self.config.max_turns} tura uzatıldı."
+                    )
+                else:
+                    self.state.status = "max_turns_reached"
+                    self.state.stop_reason = "Mevcut tur sayısı azami sınıra zaten ulaşmış."
+                    self._emit_progress(self.state.stop_reason)
+                    return self.state
 
             if start_turn == 1:
                 self._emit_progress("Tur 1: Max akşam proje planını ve ilk talimatı hazırlıyor...")
@@ -1460,16 +1497,23 @@ class AutopilotOrchestrator:
                     or next_decision.evaluation.strip()
                 )
                 self._persist_state()
-                target_desc = (
-                    f"~{self.state.planned_turns} tur (Otomatik · Tavan: {self.config.max_turns})"
-                    if self.state.planned_turns
-                    else str(self.config.max_turns)
-                )
+                if self.config.auto_turns:
+                    estimate = (
+                        f"~{self.state.planned_turns} tur plan tahmini · "
+                        if self.state.planned_turns
+                        else ""
+                    )
+                    plan_desc = (
+                        f"{estimate}Geçerli emniyet zarfı: {self.config.max_turns} "
+                        "(kabul yoksa uzar)"
+                    )
+                else:
+                    plan_desc = f"Sabit tur tavanı: {self.config.max_turns}"
                 plan_lines = [
                     "🌆 Plan hazır — geliştirme başlıyor",
                     *self._project_header_lines(),
-                    f"Hedef: {target_desc} · Tipik tur "
-                    f"{TURN_BUDGET_SOFT_MINUTES}-{TURN_BUDGET_MINUTES} dk (sınır değil)",
+                    f"Plan: {plan_desc} · Tur süresi sınırsız; kabul kanıtları "
+                    "tamamlanmadan teslim yok",
                 ]
                 if self.state.evening_plan:
                     # Plan metni artık 5 satıra zorlanıyor (AMAC/OZELLIK/MIMARI/
@@ -1511,6 +1555,13 @@ class AutopilotOrchestrator:
                     agent_reply=resume_msg,
                     sandbox_evidence=resume_evidence,
                 )
+                next_decision = await self._guard_premature_completion(
+                    next_decision,
+                    completed_turns=done_so_far,
+                    last_sent=prev.sent_to_agent,
+                    agent_reply=resume_msg,
+                    sandbox_evidence=resume_evidence,
+                )
                 if next_decision.status == "TAMAMLANDI":
                     self.state.status = "completed"
                     self.state.stop_reason = next_decision.evaluation or "Proje kabul edildi."
@@ -1530,20 +1581,9 @@ class AutopilotOrchestrator:
                     if recovered is None:
                         return self.state
                     next_decision = recovered
-                if start_turn > self.config.max_turns and self._auto_extend_on_turn_limit():
-                    self._emit_progress(
-                        f"↔️ Tur tavanı ({self.config.max_turns}) doldu; bitmemiş proje için "
-                        f"{TURN_LIMIT_AUTO_EXTEND} tur eklendi."
-                    )
-                next_decision = await self._guard_premature_completion(
-                    next_decision,
-                    completed_turns=done_so_far,
-                    last_sent=prev.sent_to_agent,
-                    agent_reply=resume_msg,
-                    sandbox_evidence=resume_evidence,
-                )
 
-            for turn in range(start_turn, self.config.max_turns + 1):
+            turn = start_turn
+            while turn <= self.config.max_turns:
                 if self._stop_requested:
                     return await self._finish_stopped("Kullanıcı tarafından durduruldu.")
 
@@ -1733,6 +1773,16 @@ class AutopilotOrchestrator:
                     if next_decision.updated_memory.strip():
                         self.state.memory_summary = next_decision.updated_memory.strip()
                     self.state.current_phase = next_decision.phase
+
+                if turn >= self.config.max_turns:
+                    old_limit = self.config.max_turns
+                    if self._auto_extend_on_turn_limit():
+                        self.state.max_turns = self.config.max_turns
+                        self._emit_progress(
+                            f"↔️ {old_limit} turluk emniyet zarfı doldu; proje kabul "
+                            f"edilmediği için tavan otomatik {self.config.max_turns} oldu."
+                        )
+                turn += 1
 
             self.state.status = "max_turns_reached"
             self.state.stop_reason = (

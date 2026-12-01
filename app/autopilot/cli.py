@@ -28,6 +28,7 @@ from app.autopilot.max_bridge import (
     MaxBridge,
 )
 from app.autopilot.orchestrator import (
+    DEFAULT_AUTOPILOT_MAX_TURNS,
     AutopilotConfig,
     AutopilotOrchestrator,
     AutopilotRunState,
@@ -308,13 +309,22 @@ def build_parser() -> argparse.ArgumentParser:
             help="Sunucusuz kullanım için ayrı Google hesabından Max cURL dosyası",
         )
         target.add_argument(
-            "--max-turns", type=int, default=12, help="Üst tur sınırı (varsayılan: 12)"
+            "--max-turns",
+            type=int,
+            default=DEFAULT_AUTOPILOT_MAX_TURNS,
+            help=(
+                "Başlangıç emniyet zarfı "
+                f"(varsayılan: {DEFAULT_AUTOPILOT_MAX_TURNS}; otomatik mod uzatabilir)"
+            ),
         )
         target.add_argument(
             "--auto-turns",
-            action="store_true",
-            default=False,
-            help="Max projenin kapsamına göre ideal tur sayısını otomatik belirlesin",
+            action=argparse.BooleanOptionalAction,
+            default=True,
+            help=(
+                "Kabul oluşmadığında emniyet zarfını otomatik uzat "
+                "(sabit tavan için --no-auto-turns)"
+            ),
         )
         target.add_argument(
             "--night-window",

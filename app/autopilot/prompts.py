@@ -94,30 +94,15 @@ _INTERNAL_TAG_NAMES = (
 
 
 def compute_min_turns_before_completion(max_turns: int) -> int:
-    """Projenin çok erken bitirilip kaçılmasını önleyen asgari olgunluk turu tabanı.
+    """Erken teslimi önleyen taban: tavanın yaklaşık dörtte üçü.
 
-    Örnekler:
-    - ``max_turns=1`` -> ``1``
-    - ``max_turns=2..3`` -> ``2``
-    - ``max_turns=4..5`` -> ``3``
-    - ``max_turns=6`` -> ``4``
-    - ``max_turns=7`` -> ``5``
-    - ``max_turns=8`` -> ``6``
-    - ``max_turns=10`` -> ``7`` (tavan ``8``)
+    Eski hesap 10+ turluk koşularda kapıyı 7–8 turda açıyor, Max de bunu teslim
+    hedefi sanıp yarım ürünü kabul ediyordu. Tur sayısı hâlâ yalnız güvenlik
+    zarfıdır; gerçek bitiş, kabul kanıtlarına bağlıdır.
     """
     if max_turns <= 1:
         return 1
-    if max_turns <= 3:
-        return 2
-    if max_turns <= 5:
-        return 3
-    if max_turns == 6:
-        return 4
-    if max_turns == 7:
-        return 5
-    if max_turns == 8:
-        return 6
-    return min(8, max(6, (max_turns * 2 + 1) // 3))
+    return min(max_turns, max(2, (max_turns * 3 + 2) // 4))
 
 
 @dataclass(slots=True)
@@ -201,34 +186,16 @@ def _clip_head_tail(text: str, max_chars: int, *, head_ratio: float = 0.4) -> st
     return cleaned[:head].rstrip() + marker + cleaned[-tail:].lstrip()
 
 
-#: Bir turun **tipik** süresi (dk). Bu bir üst sınır DEĞİLDİR: hiçbir yerde turu
-#: kesmez, zaman aşımı üretmez (`AgentSessionClient.turn_timeout` varsayılanı
-#: `None`). Sadece Max'e "işi bu ölçekte tut" fikrini verir ve kullanıcıya
-#: ilerlemeyi anlatır. Tur uzarsa sistem bekler; süreklilik sınırlanmaz.
-TURN_BUDGET_MINUTES = 90
-#: İşin bölünmeye başlaması gereken yumuşak eşik (dk). Aşılırsa tur **durmaz**;
-#: yalnız "bir sonraki turda makul bir parçaya böl" önerisi verilir.
-TURN_BUDGET_SOFT_MINUTES = 60
-
-
 def build_turn_budget_line(elapsed_minutes: float | None = None) -> str:
-    """Tur büyüklüğünü **üst sınır olmadan** anlatan tek satır.
-
-    Önemli: bu metin bir süre sınırı koymaz. Kullanıcı geri bildirimi: "süre
-    sınırı değil, değil mi? sistem sürekli olmalı". Doğru — sistem turu asla
-    süreyle kesmez; satır yalnız yön gösterir ve ilerlemeyi görünür kılar.
-    """
+    """Ajana süre ve küçük parça baskısı kurmadan süreklilik sözleşmesini anlat."""
     line = (
-        f"⏱️ TUR ÖLÇEĞİ (üst sınır değil, tur süreyle kesilmez): tipik tur "
-        f"~{TURN_BUDGET_SOFT_MINUTES}-{TURN_BUDGET_MINUTES} dk. İşin bütünü bu "
-        "turda bitmeyecekse yalnız ilk teslim edilebilir parçayı bitir; kalanı "
-        "hafızaya yaz. Parça bitmediyse turu uzat, kesme."
+        "⏱️ SÜREKLİ ÇALIŞMA: Bu tur için dakika sınırı veya hedef süre yok. "
+        "Yarım bırakılmış küçük bir parçada durma; mevcut aşamanın kabul ölçütlerini "
+        "kod, test ve çalışan önizleme kanıtıyla tamamlayana kadar aynı turda devam et. "
+        "Tur sayısı teslim hedefi değil yalnız emniyet zarfıdır."
     )
     if elapsed_minutes is not None and elapsed_minutes > 0:
-        line += (
-            f" (Geçen: {elapsed_minutes:.0f} dk · ölçek: {TURN_BUDGET_MINUTES} dk — "
-            "aşılırsa tur devam eder, yalnız bölme önerilir)"
-        )
+        line += f" (Geçen süre: {elapsed_minutes:.0f} dk; tur kesilmez.)"
     return line
 
 
@@ -248,26 +215,23 @@ def build_kickoff_user_prompt(
     effective_min = max(1, min(max_turns, effective_min))
     if auto_turns:
         budget_header = (
-            f"Tur: 1 · Tur Planlaması: OTOMATİK (İdeal tur sayısını <HEDEF_TUR> içinde "
-            f"sen belirle; tavan: {max_turns})"
+            "Tur: 1 · Tur Planlaması: SÜREKLİ OTOMATİK "
+            f"(<HEDEF_TUR> yalnız plan tahmini; başlangıç emniyet zarfı: {max_turns}; "
+            "ürün kabul edilmediyse zarf uzar)"
         )
     else:
         budget_header = f"Tur: 1/{max_turns} · Asgari Olgunluk: {effective_min} tur"
 
     safe_idea = _clip_head_tail(project_idea.strip(), 2400)
-    #: `HEDEF_TUR` üst sınırı tavanı **aşamaz**: `max_turns=8` iken "9-9" gibi
-    #: imkânsız bir aralık istenmemeli (ölçüm: eski metin bunu üretiyordu).
-    planned_ceiling = max(3, min(12, max_turns))
-    if planned_ceiling <= 4:
-        tur_hint = f"(küçük araç=2-{planned_ceiling})"
-    elif planned_ceiling <= 6:
-        tur_hint = f"(küçük araç=3-4, orta uygulama=5-{planned_ceiling})"
+    planned_ceiling = max(3, max_turns)
+    if planned_ceiling <= 8:
+        tur_hint = f"(dar görev=4-{planned_ceiling})"
+    elif planned_ceiling <= 16:
+        tur_hint = f"(dar görev=6-8, orta uygulama=10-{planned_ceiling})"
     else:
-        big_lo = min(9, planned_ceiling - 1)
-        mid_hi = min(8, planned_ceiling)
         tur_hint = (
-            f"(küçük araç=4-5, orta uygulama=6-{mid_hi}, "
-            f"geniş sistem={big_lo}-{planned_ceiling})"
+            f"(dar görev=6-10, orta uygulama=12-18, geniş ürün=18-{planned_ceiling}; "
+            "sayı bitiş emri değildir)"
         )
     if existing_sandbox_evidence.strip():
         clipped_ev = _clip_head_tail(existing_sandbox_evidence, 900, head_ratio=0.5)
@@ -296,9 +260,10 @@ def build_kickoff_user_prompt(
             "isteği atabilir. Proje henüz tarif edilmedi."
         )
         step5_line = (
-            "5. <AJANA_MESAJ> içinde tüm projeyi tek tura yığmadan yalnız 1_VIZYON_VE_CEKIRDEK "
-            "aşamasını (dizin kontrolü, veri/API temeli, özgün arayüz iskeleti ve çalışan "
-            "çekirdek akış) kurup doğrulamasını iste."
+            "5. <AJANA_MESAJ> içinde 1_VIZYON_VE_CEKIRDEK aşamasını uçtan uca ele "
+            "almasını iste: dizin kontrolü, veri/API temeli, özgün arayüz ve çalışan "
+            "çekirdek akış. Süre veya küçük parça sınırı koyma; aşamanın kabul ölçütleri "
+            "tamamlanıp doğrulanmadan yanıt vermesini isteme."
         )
 
     return (
@@ -316,7 +281,7 @@ def build_kickoff_user_prompt(
         "   OZELLIK: en fazla 3 imza özellik, virgülle\n"
         "   MIMARI: tek satır (stack + veri)\n"
         "   ILK_TUR: bu turda yapılacak tek şey\n"
-        f"   TUR_SAYISI: ~N (her tur ~{TURN_BUDGET_SOFT_MINUTES} dk)\n"
+        "   TUR_SAYISI: ~N (tahmin; süre veya bitiş emri değildir)\n"
         "4. <GUNCEL_HAFIZA> içine yol haritasını **en fazla 4 madde** olarak yaz; "
         "her madde tek satır ve şu biçimde: '- [ ] aşama adı · kabul ölçütü'. "
         "Tamamlanan madde işaretlenir; aynı madde iki kez yazılmaz.\n"
@@ -339,6 +304,7 @@ def build_turn_user_prompt(
     completed_turns: int | None = None,
     min_turns: int | None = None,
     planned_turns: int | None = None,
+    auto_turns: bool = False,
     has_interactive_blocker: bool = False,
     early_exit_rejection_note: str = "",
     chained_next_line: str = "",
@@ -362,16 +328,24 @@ def build_turn_user_prompt(
     effective_min = max(1, min(max_turns, effective_min))
     early_lock_active = done_turns < effective_min and remaining > 0
 
-    plan_hint = (
-        f"Hedef: ~{planned_turns} · Tavan: {max_turns}"
-        if planned_turns and planned_turns > 0
-        else f"Azami: {max_turns}"
-    )
-    budget_lines: list[str] = [
-        f"Tamamlanan Tur: {done_turns} ({plan_hint}, kalan: {remaining}) · "
-        f"Olgunluk Kapısı: {effective_min} · Önceki Aşama: {current_phase}"
-    ]
-    if remaining == 0:
+    if auto_turns:
+        estimate = f" · Plan Tahmini: ~{planned_turns}" if planned_turns else ""
+        budget_lines = [
+            f"Tamamlanan Tur: {done_turns}{estimate} · Geçerli Emniyet Zarfı: "
+            f"{max_turns} (teslim hedefi değil; kabul yoksa otomatik uzar) · "
+            f"Olgunluk Kapısı: {effective_min} · Önceki Aşama: {current_phase}"
+        ]
+    else:
+        plan_hint = (
+            f"Plan Tahmini: ~{planned_turns} · Sabit Tavan: {max_turns}"
+            if planned_turns and planned_turns > 0
+            else f"Sabit Tavan: {max_turns}"
+        )
+        budget_lines = [
+            f"Tamamlanan Tur: {done_turns} ({plan_hint}, kalan: {remaining}) · "
+            f"Olgunluk Kapısı: {effective_min} · Önceki Aşama: {current_phase}"
+        ]
+    if not auto_turns and remaining == 0:
         budget_lines.append(
             "🏁 SON DEĞERLENDİRME (Kalan tur: 0): Ürün çalışır ve doğrulandıysa "
             "<DURUM>TAMAMLANDI</DURUM> ve <ASAMA>5_KABUL</ASAMA> ver."
@@ -384,7 +358,7 @@ def build_turn_user_prompt(
             "0.0.0.0 canlı sunucu) ilerlet; ölçütler yine geçerli: testler "
             "exit_code=0 ve canlı sunucu HTTP yanıtı."
         )
-    elif remaining == 1:
+    elif not auto_turns and remaining == 1:
         budget_lines.append(
             "⚠️ SON AJAN TURU ÖNCESİ (Kalan: 1): Yeni dağınık özellik açma; eksik "
             "kenarları, testleri (exit_code=0) ve 0.0.0.0 canlı sunucu doğrulamasını tamamlat."

@@ -1281,6 +1281,9 @@ async def test_night_window_queue_auto_turns_and_every_turn_no_ask_guardrail(
             project_idea="Kompakt birim dönüştürücü ve formül simülatörü",
             max_turns=12,
             auto_turns=True,
+            # Bu test gece kuyruğunu sınar; yeni 12-turluk otomatik plan
+            # tabanından bağımsız olarak dört turda kabulü özellikle aç.
+            min_turns_before_complete=4,
             respect_night_window=True,
             gap_min_seconds=0.0,
             gap_max_seconds=0.0,
@@ -1301,7 +1304,8 @@ async def test_night_window_queue_auto_turns_and_every_turn_no_ask_guardrail(
     assert saw_waiting_status is True
     assert sleep_calls == 1
     assert st.status == "completed"
-    assert st.planned_turns == 4
+    # Otomatik plan, Max'in sığ 4-tur tahminini 12 turluk planlama tabanına yükseltir.
+    assert st.planned_turns == 12
     assert len(st.turns) == 4
     assert "Canlı formül laboratuvarı" in st.evening_plan
     assert st.handoff_report == "Tur 5 tamam."
@@ -1951,6 +1955,45 @@ async def test_transient_agent_error_is_retried_then_run_continues(
 
 
 @pytest.mark.anyio
+async def test_auto_extension_continues_in_same_run(tmp_path: Path) -> None:
+    """Zarf büyüyünce önceden kurulmuş range yüzünden koşu durmamalı."""
+    bridge = _FakeMaxBridge(
+        [
+            "<DURUM>DEVAM</DURUM><MESAJ>Çekirdeği kur.</MESAJ><HAFIZA>Başladı.</HAFIZA>",
+            "<DURUM>DEVAM</DURUM><MESAJ>Arayüzü kur.</MESAJ><HAFIZA>Çekirdek hazır.</HAFIZA>",
+            "<DURUM>DEVAM</DURUM><MESAJ>Uçtan uca doğrula.</MESAJ><HAFIZA>Arayüz hazır.</HAFIZA>",
+            "<DURUM>TAMAMLANDI</DURUM><DEGERLENDIRME>Kanıtlarla kabul.</DEGERLENDIRME>",
+        ],
+        sub="max-dynamic-envelope-sub",
+    )
+    cfg = AutopilotConfig(
+        project_idea="Dinamik emniyet zarfı",
+        max_turns=2,
+        auto_turns=True,
+        min_turns_before_complete=1,
+        enable_handoff_report=False,
+        gap_min_seconds=0.0,
+        gap_max_seconds=0.0,
+        state_file=tmp_path / "dynamic-envelope.json",
+    )
+    agent = _FlakyAgent(failures=0)
+    state = await AutopilotOrchestrator(
+        config=cfg, agent=agent, max_bridge=bridge  # type: ignore[arg-type]
+    ).run()
+
+    assert state.status == "completed"
+    assert len(state.turns) == 3
+    assert state.max_turns == 5
+    assert state.turn_extensions == 3
+    # 2. turun değerlendirme prompt'u eski tavana gelmiş olsa da teslim baskısı kurmaz.
+    boundary_prompt = bridge.calls[2][1]
+    assert "Geçerli Emniyet Zarfı: 2" in boundary_prompt
+    assert "kabul yoksa otomatik uzar" in boundary_prompt
+    assert "SON DEĞERLENDİRME" not in boundary_prompt
+    assert "Kalan tur: 0" not in boundary_prompt
+
+
+@pytest.mark.anyio
 async def test_non_transient_error_pauses_instead_of_failing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2003,17 +2046,17 @@ async def test_non_transient_error_pauses_instead_of_failing(
     assert "/devam" in state.stop_reason
 
 
-def test_extend_turns_respects_lifetime_cap() -> None:
-    """Tur uzatma sınırsız değil: ömür boyu tavan aşılamaz (sonsuz döngü koruması)."""
-    from app.autopilot.orchestrator import MAX_TURN_EXTENSIONS
+def test_extend_turns_respects_emergency_cap() -> None:
+    """Otomatik zarf büyür; yalnız 240 turluk kaçak-döngü freni aşılmaz."""
+    from app.autopilot.orchestrator import MAX_AUTOPILOT_TURNS, MAX_TURN_EXTENSIONS
 
     cfg = AutopilotConfig(project_idea="Uzatma", max_turns=4)
     assert cfg.can_extend_turns() is True
     grown = cfg.extend_turns(MAX_TURN_EXTENSIONS)
-    assert grown == 4 + MAX_TURN_EXTENSIONS
-    assert cfg.turn_extensions == MAX_TURN_EXTENSIONS
+    assert grown == MAX_AUTOPILOT_TURNS
+    assert cfg.turn_extensions == MAX_AUTOPILOT_TURNS - 4
     assert cfg.can_extend_turns() is False
-    assert cfg.extend_turns(2) == grown  # tavan aşılmıyor
+    assert cfg.extend_turns(2) == grown  # acil fren aşılmıyor
 
 
 def test_autopilot_run_state_survives_disk_roundtrip(tmp_path: Path) -> None:
@@ -2077,12 +2120,8 @@ def test_turn_prompt_has_done_ledger_and_single_next_step() -> None:
     assert "hedef takibi ekranı" in next_block
 
 
-def test_turn_prompt_states_scale_without_hard_limit() -> None:
-    """Tur ölçeği yazılmalı ama **sınır** olarak değil (sistem sürekli olmalı)."""
-    from app.autopilot.prompts import TURN_BUDGET_MINUTES, TURN_BUDGET_SOFT_MINUTES
-
-    assert TURN_BUDGET_MINUTES == 90
-    assert TURN_BUDGET_SOFT_MINUTES < TURN_BUDGET_MINUTES
+def test_turn_prompt_has_continuity_contract_without_duration_budget() -> None:
+    """Prompt dakika ölçeği dayatmamalı; bitiş kabul kanıtlarına bağlı olmalı."""
     prompt = build_turn_user_prompt(
         project_idea="Kişisel finans",
         turn=2,
@@ -2097,11 +2136,11 @@ def test_turn_prompt_states_scale_without_hard_limit() -> None:
         min_turns=4,
         planned_turns=8,
     )
-    assert "TUR ÖLÇEĞİ" in prompt
-    assert "60-90 dk" in prompt
-    assert "üst sınır değil" in prompt
-    assert "böl" in prompt  # büyük işi parçalama ÖNERİSİ
-    assert "turu uzat, kesme" in prompt
+    assert "SÜREKLİ ÇALIŞMA" in prompt
+    assert "dakika sınırı veya hedef süre yok" in prompt
+    assert "kabul ölçütlerini" in prompt
+    assert "60-90" not in prompt
+    assert "ilk teslim edilebilir parça" not in prompt
 
 
 def test_kickoff_plan_is_forced_to_five_named_lines() -> None:

@@ -534,14 +534,14 @@ async def test_telegram_default_night_window_auto_turns_and_simdi_wake():
         await bot.handle_message({"chat": {"id": 42}, "text": sample_curl})
         await bot.handle_message({"chat": {"id": 42}, "text": "/bitir"})
         # Hiç /tur yazmadan doğrudan proje fikri gönderildiğinde varsayılan:
-        # auto_turns=True, respect_night_window=True, max_turns=12
+        # auto_turns=True, respect_night_window=True, başlangıç zarfı=24
         await bot.handle_message(
             {"chat": {"id": 42}, "text": "Akıllı envanter ve tedarik simülatörü"}
         )
         assert len(started_payloads) == 1
         assert started_payloads[0]["auto_turns"] is True
         assert started_payloads[0]["respect_night_window"] is True
-        assert started_payloads[0]["max_turns"] == 12
+        assert started_payloads[0]["max_turns"] == 24
         assert "gece sırasına alındı" in sent[-1]
 
         # Kullanıcı isterse /simdi yazarak bekleyen gece projesini hemen uyandırabilir
