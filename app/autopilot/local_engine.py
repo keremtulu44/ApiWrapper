@@ -448,7 +448,8 @@ class LocalDecisionEngine:
 
         return MaxDecision(
             status="HEDEF_TAMAM",
-            phase=spec.key,
+            # Ajan artık **sonraki** aşamada çalışacak: durum kartı geride kalmasın.
+            phase=next_spec.key,
             evaluation=(
                 (f"◐ {spec.emoji} {spec.title} kısmi tamamlandı. " if partial
                  else f"✅ {spec.emoji} {spec.title} tamamlandı. ")
