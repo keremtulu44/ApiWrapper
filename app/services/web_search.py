@@ -376,19 +376,15 @@ class WebSearchRouter:
         clean_query = " ".join(query.split())[:_MAX_QUERY_CHARS].strip()
         if not clean_query:
             return "", []
-        ready, earliest_retry = self._ordered_available()
+        ready, _earliest_retry = self._ordered_available()
         if not ready:
-            if earliest_retry is not None:
-                retry = max(1, int(earliest_retry + 0.999))
-                raise APIWrapperError(
-                    "All configured web search providers are cooling down.",
-                    status_code=503,
-                    err_type="upstream_error",
-                    code="web_search_cooldown",
-                    headers={"retry-after": str(retry)},
+            if not self.providers:
+                raise UpstreamUnavailableError(
+                    "Web search model requires EXA_API_KEY, TAVILY_API_KEY, or SERPER_API_KEY."
                 )
-            raise UpstreamUnavailableError(
-                "Web search model requires EXA_API_KEY, TAVILY_API_KEY, or SERPER_API_KEY."
+            ready = sorted(
+                self.providers,
+                key=lambda p: self._states[p.name].cooldown_until,
             )
 
         last_error: WebSearchProviderError | None = None

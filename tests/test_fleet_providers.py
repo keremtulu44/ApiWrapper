@@ -382,3 +382,190 @@ def test_cloudflare_requires_account_id() -> None:
     router = build_fleet_router(settings)
     assert router is not None
     assert router.enabled is False
+
+
+@pytest.mark.asyncio
+async def test_router_fails_over_when_provider_returns_404_or_400() -> None:
+    """Tek bir sağlayıcı model_not_found (404) veya 400 dönse bile diğer yuvaya geçer."""
+
+    async def bad_404(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"error": {"message": "Model not found"}})
+
+    async def bad_400(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"message": "Bad param"}})
+
+    async def ok_200(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text=(
+                'data: {"choices":[{"delta":{"content":"kurtarildi"},"finish_reason":null}]}\n\n'
+                'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+                "data: [DONE]\n\n"
+            ),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    c1 = httpx.AsyncClient(transport=httpx.MockTransport(bad_404))
+    c2 = httpx.AsyncClient(transport=httpx.MockTransport(bad_400))
+    c3 = httpx.AsyncClient(transport=httpx.MockTransport(ok_200))
+
+    p1 = OpenAICompatProvider(
+        name="nvidia-1",
+        base_url="https://nvidia.test/v1",
+        api_key="k1",
+        model="missing-model",
+        client=c1,
+    )
+    p2 = OpenAICompatProvider(
+        name="cloudflare-1",
+        base_url="https://cf.test/v1",
+        api_key="k2",
+        model="@cf/model",
+        client=c2,
+    )
+    p3 = OpenAICompatProvider(
+        name="groq-1",
+        base_url="https://groq.test/v1",
+        api_key="k3",
+        model="openai/gpt-oss-120b",
+        client=c3,
+    )
+    router = FleetRouter([p1, p2, p3], ["nvidia-1", "cloudflare-1", "groq-1"])
+    events = [event async for event in router.stream(request())]
+    assert [e.text for e in events if e.type is EventType.TEXT] == ["kurtarildi"]
+    snap = {item["name"]: item for item in router.snapshot()}
+    assert snap["nvidia-1"]["available"] is False
+    assert snap["nvidia-1"]["last_status"] == 404
+    assert snap["cloudflare-1"]["last_status"] == 400
+    assert snap["groq-1"]["successes"] == 1
+    await c1.aclose()
+    await c2.aclose()
+    await c3.aclose()
+
+
+@pytest.mark.asyncio
+async def test_ask_reports_real_provider_failure_detail_when_all_slots_fail() -> None:
+    """Tüm yuvalar çökerse `/v1/ask` bildirimi kör 'HTTP 502' yerine gerçek hatayı yazar."""
+
+    async def bad_404(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, text='{"error":"unknown model xyz"}')
+
+    c1 = httpx.AsyncClient(transport=httpx.MockTransport(bad_404))
+    p1 = OpenAICompatProvider(
+        name="nvidia-1",
+        base_url="https://nvidia.test/v1",
+        api_key="k1",
+        model="bad-model",
+        client=c1,
+    )
+    app = create_app(make_settings(target_agent_only=True, fleet_enabled=True))
+    alerts: list[str] = []
+
+    class FakeAlerter:
+        def policy_for(self, _scope: str = ""):
+            class P:
+                class S:
+                    active_key = None
+
+                state = S()
+
+            return P()
+
+        async def notify(self, result) -> None:
+            alerts.append("\n".join(result.details))
+
+        async def notify_event(self, _key: str, text: str) -> None:
+            alerts.append(text)
+
+    with TestClient(app) as client:
+        app.state.completion_service.fleet = FleetRouter([p1], ["nvidia-1"])
+        app.state.alerter = FakeAlerter()
+        resp = client.post(
+            "/v1/ask",
+            headers={"authorization": f"Bearer {TEST_API_KEY}"},
+            json={"prompt": "selam"},
+        )
+        assert resp.status_code == 200
+        assert '"status":"problem"' in resp.text
+
+    assert alerts
+    assert "nvidia-1" in alerts[0]
+    assert "HTTP 404" in alerts[0]
+    await c1.aclose()
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_minimal_retry_and_json_fallback() -> None:
+    """400 alan istek yalın gövdeyle yeniden denenir ve düz JSON yanıtı da çözülür."""
+    seen_payloads: list[dict] = []
+
+    async def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        seen_payloads.append(body)
+        if "temperature" in body:
+            return httpx.Response(400, json={"error": {"message": "unsupported temperature"}})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "json-yanit"},
+                        "finish_reason": "stop",
+                    }
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = OpenAICompatProvider(
+        name="cloudflare-1",
+        base_url="https://cf.test/v1",
+        api_key="k",
+        model="@cf/zai-org/glm-4.7-flash",
+        client=client,
+    )
+    req = ChatCompletionRequest(
+        model="fleet",
+        messages=[{"role": "developer", "content": "sistem"}, {"role": "user", "content": "hi"}],
+        temperature=0.7,
+    )
+    events = [e async for e in provider.stream(req)]
+    assert [e.text for e in events if e.type is EventType.TEXT] == ["json-yanit"]
+    assert len(seen_payloads) == 2
+    assert "temperature" in seen_payloads[0]
+    assert "temperature" not in seen_payloads[1]
+    assert seen_payloads[1]["messages"][0]["role"] == "system"
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_router_last_resort_never_drops_request_when_all_cooling_down() -> None:
+    """Tüm yuvalar cooldown'da olsa bile son çare olarak dışarıya istek çıkar."""
+
+    class FlakyProvider(BaseProvider):
+        def __init__(self, name: str, fail_first: int) -> None:
+            self.name = name
+            self.fail_first = fail_first
+            self.calls = 0
+
+        async def stream(self, _request: ChatCompletionRequest) -> AsyncIterator[StreamEvent]:
+            self.calls += 1
+            if self.calls <= self.fail_first:
+                raise ProviderError(self.name, "temporary 503", status_code=503, retryable=True)
+            yield StreamEvent(EventType.TEXT, text=f"ok:{self.name}")
+            yield StreamEvent(EventType.FINISH, finish_reason="stop")
+
+        async def shutdown(self) -> None:
+            return None
+
+    p1 = FlakyProvider("groq-1", fail_first=1)
+    p2 = FlakyProvider("nvidia-1", fail_first=1)
+    router = FleetRouter([p1, p2], ["groq-1", "nvidia-1"])
+
+    with pytest.raises(APIWrapperError):
+        _ = [e async for e in router.stream(request())]
+    assert p1.calls == 1 and p2.calls == 1
+
+    # İkisi de cooldown'da olmasına rağmen ikinci istek içeride düşmez, dışarı çıkar.
+    events = [e async for e in router.stream(request())]
+    assert [e.text for e in events if e.type is EventType.TEXT] in [["ok:groq-1"], ["ok:nvidia-1"]]

@@ -49,7 +49,8 @@ async def main() -> int:
                 status = getattr(exc, "status_code", None)
                 print(
                     f"HATA {provider.name} ({model_name}): {type(exc).__name__}"
-                    + (f" HTTP {status}" if status else ""),
+                    + (f" HTTP {status}" if status else "")
+                    + f" — {str(exc)[:180]}",
                     file=sys.stderr,
                 )
     finally:
@@ -60,7 +61,7 @@ async def main() -> int:
         try:
             for search_provider in web_router.providers:
                 try:
-                    results = await search_provider.search("Python FastAPI", max_results=1)
+                    results = await search_provider.search("Python FastAPI")
                     print(
                         f"OK   web:{search_provider.name}: {len(results)} sonuç"
                     )
@@ -69,7 +70,8 @@ async def main() -> int:
                     status = getattr(exc, "status_code", None)
                     print(
                         f"HATA web:{search_provider.name}: {type(exc).__name__}"
-                        + (f" HTTP {status}" if status else ""),
+                        + (f" HTTP {status}" if status else "")
+                        + f" — {str(exc)[:180]}",
                         file=sys.stderr,
                     )
         finally:

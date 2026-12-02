@@ -94,13 +94,13 @@ class Settings(BaseSettings):
     groq_api_key_2: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
     groq_model: str = "openai/gpt-oss-120b"
-    groq_model_2: str = "qwen/qwen3.8-27b"
+    groq_model_2: str = "openai/gpt-oss-20b"
 
     nvidia_api_key: str = ""
     nvidia_api_key_2: str = ""
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
-    nvidia_model: str = "deepseek-ai/deepseek-v4.1-flash"
-    nvidia_model_2: str = "meta/llama-3.3-70b-instruct"
+    nvidia_model: str = "meta/llama-3.3-70b-instruct"
+    nvidia_model_2: str = "deepseek-ai/deepseek-v4-flash"
 
     cloudflare_api_key: str = ""
     cloudflare_account_id: str = ""

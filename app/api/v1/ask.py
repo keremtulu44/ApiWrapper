@@ -382,12 +382,25 @@ class AskRunner:
         status = getattr(cause, "status_code", None)
         body = getattr(cause, "body", "")
         if status is not None:
-            excerpt = error_excerpt(str(body)) if body else ""
-            return f"Upstream cevabı: HTTP {status}" + (f" · {excerpt}" if excerpt else "")
+            provider_name = getattr(cause, "provider", "")
+            raw_detail = (
+                str(body)
+                if body
+                else str(getattr(cause, "message", "") or str(cause) or "")
+            )
+            excerpt = error_excerpt(raw_detail) if raw_detail else ""
+            prefix = (
+                f"Upstream cevabı ({provider_name}): HTTP {status}"
+                if provider_name
+                else f"Upstream cevabı: HTTP {status}"
+            )
+            return prefix + (f" · {excerpt}" if excerpt else "")
         if admission.started_at > 0:
             note = self._service.upstream.error_since(admission.started_at, admission.slot)
             if note is not None:
                 return f"Upstream'den görülen son hata: {note.describe()}"
+        if exc.message:
+            return f"Upstream özeti: {error_excerpt(exc.message)}"
         return None
 
     def _request_line(self, admission: Admission | None) -> str:

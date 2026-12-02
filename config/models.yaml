@@ -16,6 +16,8 @@ models:
       - max
       - max-auto
       - free
+      - auto
+      - default
   - id: web
     upstream_id: web
     owned_by: apiwrapper
