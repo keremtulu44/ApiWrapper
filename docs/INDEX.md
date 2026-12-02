@@ -1,6 +1,6 @@
 # ApiWrapper — Doküman Rehberi
 
-**Buradan başla.** 22 doküman var; burada hangisini ne zaman okuyacağın yazıyor.
+**Buradan başla.** 30 doküman var; burada hangisini ne zaman okuyacağın yazıyor.
 
 > ## 🔙 Bu ağaç bir **geri dönüş** sürümüdür (16/17 Kasım 2026)
 >
@@ -156,6 +156,12 @@ Tam liste: [`LESSONS_2026_11_14.md`](LESSONS_2026_11_14.md) ve
 
 ## Hangi dokümanı ne zaman okuyacağım
 
+### ✅ Bu ağacın güncel denetimi (2 Aralık 2026)
+| Doküman | Ne anlatıyor | Ne zaman |
+|---|---|---|
+| [`SORUN_TESPIT_2026_12_02.md`](SORUN_TESPIT_2026_12_02.md) | **Depo genel taraması: 6 bulgu (S-01…S-06), hepsi düzeltildi ve testle kilitlendi.** Bilinmeyen model adının artık reddedilmemesi (`UNKNOWN_MODEL_POLICY`), akışta `200 + boş gövde` kusuru, başlık enjeksiyonu, bozuk parametre hoşgörüsü, `/health` ↔ `/readyz` tutarlılığı, Telegram geri çekilmesi. Ayrıca ölçülmüş doğru davranış tabloları, düzeltilmeyenler ve **canlıya alma kontrol listesi** | Bu sürümde dışarıdan gelen isteğin neden/nasıl cevaplandığını anlamak için — **önce bu** |
+| [`TELEGRAM_GELISTIRME_SURECI.md`](TELEGRAM_GELISTIRME_SURECI.md) | **Telegram botu geliştirme süreci:** mimari + `bot.py` satır haritası, yaşam döngüsü, dayanıklılık sözleşmesi (geri çekilme/`retry_after`/kalıcı-geçici ayrımı), log olayları sözlüğü, güvenlik kuralları, faz faz geliştirme akışı, test kuralları, komut envanteri, ayarlar, arıza kılavuzu, kontrol listeleri | `app/telegram/` altında tek satır değiştirmeden önce |
+
 ### Sistemi anlamak
 | Doküman | Ne anlatıyor | Ne zaman |
 |---|---|---|
@@ -180,6 +186,7 @@ Tam liste: [`LESSONS_2026_11_14.md`](LESSONS_2026_11_14.md) ve
 ### Arıza
 | Doküman | Ne anlatıyor | Ne zaman |
 |---|---|---|
+| [`SORUN_TESPIT_2026_12_02.md`](SORUN_TESPIT_2026_12_02.md) §8 | Canlıya alma kontrol listesi: `/readyz`, `/health`, yanlış model provası, akış provası, parametre provası, Telegram doğrulaması | Deploy sonrası "cevap geliyor mu" diye bakarken |
 | [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) | Hata → çözüm tablosu | Bir şey bozulduğunda — **önce başındaki sürüm notunu oku** |
 | [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) § captcha | reCAPTCHA hata → çözüm | Captcha reddederse (**çare: bekle**; tablodaki eski çareler çürütüldü) |
 | [`SESSION_FORENSICS.md`](SESSION_FORENSICS.md) | **Ölçüm protokolü**: 401 bizden mi hedeften mi (H1–H4), `/zaman` olay defteri, 24 saatlik deney planı | ⚠️ Tarihsel: ölçüm sistemi bu sürümde **yok** |

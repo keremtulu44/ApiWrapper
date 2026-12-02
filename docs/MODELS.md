@@ -60,13 +60,60 @@ Kod, istemci ne isterse istesin isteği şu zarfa sokar:
 | Cloudflare | 8.192 | tavan 131.072 |
 | Gemini | 8.192 | tavan 65.536 |
 | Prompt zarfı | 240.000 karakter | `app/core/config.py` (prompt envelope) |
-| Görünen model kimliği | `fleet` (+ `max`, `max-auto`, `free` takma adları) | `config/models.yaml` |
+| Görünen model kimliği | `fleet` (+ `max`, `max-auto`, `free`, `auto`, `default` takma adları) ve görev profilleri `web`/`fast`/`deep`/`code`/`vision` | `config/models.yaml` |
+| Gerçek filo modelleri | `EXPOSE_FLEET_MODELS=true` (varsayılan) iken vitrinde ve çözümlemede | `app/main.py: register_fleet_models` |
 
 **2026-12-01 düzeltmesi:** Bu dosya yazılırken NVIDIA NIM'in `max_tokens` üst
 sınırının 4.096 olduğu doğrulandı. Önce kod her yuvaya 8.192 gönderiyordu; NVIDIA
 yuvası bu isteği `422` ile reddederdi (yani `nvidia-1/2` fiilen ölü yuvaydı ve
 failover'ı boşa harcatırdı). Artık çıktı tavanı sağlayıcı başına hesaplanıyor;
 `/v1/admin/providers` yanıtında `output_cap` alanı gerçek değeri gösterir.
+
+### 2.1 İstemcinin yazdığı `model` nasıl çözülür (2026-12-02)
+
+Depo bir **yönlendiricidir**: istemcinin model adını bilmemesi isteğin
+cevapsız kalması demek değildir. Çözümleme sırası
+(`app/services/model_registry.py::resolve_lenient`):
+
+| # | Kural | Örnek | Sonuç |
+|---|---|---|---|
+| 1 | Tam eşleşme / takma ad | `fleet`, `max`, `free`, `web`, `deep` | o profil |
+| 2 | Gerçek filo modeli (vitrin kaydı) | `meta/llama-3.3-70b-instruct` | **o model**, yuvalarına sabitlenir |
+| 3 | Sağlayıcı öneki soyulur | `openai/fleet`, `groq/fast-model`, `@cf/meta/llama-…` | öneksiz adla yeniden deneme |
+| 4 | Aile adı | `groq`, `nvidia`, `cloudflare`, `gemini` | o ailenin tüm hesaplarında dengelenir |
+| 5 | Görev anahtar kelimesi | `gpt-4o-mini` → `fast`, `deepseek-r1` → `deep`, `claude-3-5-sonnet-web-search` → `web`, `some-coder-model` → `code`, `gpt-4-vision` → `vision` | ilgili görev profili |
+| 6 | Varsayılan | `gpt-4o`, `tamamen-uydurma-bir-ad`, `""` | `fleet` |
+
+Anahtar kelimelerde uzunluk kuralı vardır: dört harften uzun anahtarlar alt dizi
+olarak da eşleşir, daha kısa olanlar (`o1`, `r1`) yalnız **tam parça** olarak
+eşleşir — böylece `video1-generator` yanlışlıkla `deep`'e düşmez.
+
+**Karar istemciden gizlenmez.** Yanıt şu başlıkları taşır:
+
+```
+x-apiwrapper-model: fleet            # gerçekte kullanılan profil/model
+x-apiwrapper-model-requested: gpt-4o # istemcinin yazdığı
+x-apiwrapper-model-strategy: default_profile
+```
+
+Sunucu tarafında `model_fallback_applied` loglanır. `CORS_EXPOSE_HEADERS` bu
+başlıkları içerir, dolayısıyla tarayıcıdaki istemciler de okuyabilir.
+
+**İnce ayar kuralları:**
+
+- Sabitlenen (`pin`) yuva görsel girdiyi kabul etmiyorsa pin **gevşetilir** ve çok
+  modlu yuvalara geçilir: cevabın gelmesi pine sadakatten önce gelir.
+- Aynı model iki hesapta tanımlıysa (`groq-1` + `groq-2`) istekler iki hesap
+  arasında döner; kota tek hesapta birikmez.
+- Vitrinde listelenmeyen bir ad bile istekleri cevaplar (6. kural). Yani
+  `GET /v1/models` çıktısı bir *izin listesi* değil, *öneri listesidir*.
+- `GET /v1/models/{id}` katıdır: vitrinde olmayan ad `404`.
+- Katı davranış isteyen işletici `UNKNOWN_MODEL_POLICY=error` der: o zaman 6.
+  kural çalışmaz, `404 model_not_found` döner (akışlı yolda bu ret SSE başlıkları
+  gönderilmeden **önce** üretilir; istemci `200 + boş gövde` görmez).
+
+Kayıt ve ölçümler: [`SORUN_TESPIT_2026_12_02.md`](SORUN_TESPIT_2026_12_02.md),
+kilit testler: `tests/test_model_resolution.py` (55 vaka).
 
 ## 3. Ücretsiz katman gerçekleri (planlama için)
 
@@ -79,8 +126,12 @@ failover'ı boşa harcatırdı). Artık çıktı tavanı sağlayıcı başına h
 
 ## 4. Kararlar ve açık noktalar
 
-1. **Sabit liste:** Yukarıdaki dört kimlik dışında model eklenmez; filo `fleet`
-   adı altında sunulur, istemci sağlayıcı seçmez.
+1. **Sabit liste, ama seçilebilir:** Yukarıdaki kimlikler dışında filo modeli
+   eklenmez; varsayılan sunum `fleet` adı altındadır. **2026-12-02 düzeltmesi:**
+   "istemci sağlayıcı seçmez" ifadesi artık tam doğru değil — istemci isterse
+   gerçek bir modeli (`meta/llama-3.3-70b-instruct`) ya da bir aileyi (`groq`)
+   yazarak sabitleyebilir (bkz. §2.1). Sağlayıcı seçimi *zorunlu* değildir,
+   *mümkündür*: ad bilmeyen istemci `fleet` ile aynı kalitede cevap alır.
 2. **Gemini kimliği güncellendi:** Eski kayıt `gemini-2.5-flash` idi. Google 2.5
    ailesine erişimi "daha önce kullanan hesaplar" ile sınırlandırdığı için yeni
    hesapta `model_not_found` riski var; yerine ücretsiz katmanı açık olan
@@ -96,6 +147,7 @@ failover'ı boşa harcatırdı). Artık çıktı tavanı sağlayıcı başına h
 
 | Tarih | Değişiklik |
 |---|---|
+| 2026-12-02 (2) | **Hoşgörülü model çözümlemesi (§2.1):** tanımadığımız ad artık isteği düşürmüyor, varsayılan profile yönlendiriliyor; gerçek filo modelleri ve aile adları vitrine/çözümlemeye eklendi (`EXPOSE_FLEET_MODELS`); karar `x-apiwrapper-model*` başlıklarıyla bildiriliyor; katı kip `UNKNOWN_MODEL_POLICY=error` ile korunuyor. Bozuk örnekleme parametreleri (`temperature`, `n`, `stop`, `response_format` …) kırpılarak cevaplanıyor. Kayıt: `SORUN_TESPIT_2026_12_02.md` (S-01, S-02, S-04) |
 | 2026-12-02 | `*_MODEL_2` ile 2. yuva model ayrımı, opsiyonel `openrouter-1/2` (`:free`) desteği ve Exa/Tavily/Serper tabanlı `model="web"` eklendi |
 | 2026-12-01 | Dosya açıldı; dört modelin bağlam/çıktı sınırları resmî dokümandan doğrulandı, NVIDIA 4.096 tavanı koda işlendi, Gemini kimliği `gemini-3.8-flash` olarak kaydedildi |
 | 2026-11-30 | Filo ilk kez dört sağlayıcı + ikişer hesap olarak kuruldu (`FREE_FLEET_ARASTIRMA_2026_11_30.md`) |

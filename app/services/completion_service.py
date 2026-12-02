@@ -40,7 +40,7 @@ from app.schemas.upstream import EventType, StreamEvent
 from app.services.account import Account, AccountPool
 from app.services.alerting import ProbeResult
 from app.services.lanes import ACCOUNT_HEADER, Lane, LaneSet
-from app.services.model_registry import ModelRegistry
+from app.services.model_registry import ModelRegistry, ModelResolution
 from app.services.recaptcha.base import RecaptchaProvider
 from app.services.request_queue import (
     QueueAbandoned,
@@ -160,6 +160,12 @@ class Admission:
     slot: int | None = None
     #: Servis doldurur: istek bir hesaptan öbürüne taşındıysa her taşıma.
     reroutes: list[Reroute] = field(default_factory=list)
+    #: İstemcinin gönderdiği ham `model` dizesi (şeffaflık başlığı için).
+    model_requested: str = ""
+    #: İsteği gerçekten cevaplayan kayıt (`model_requested` tanınmadıysa farklıdır).
+    model_resolved: str = ""
+    #: Nasıl seçildi: `exact` | `provider_model` | `task_keyword` | `default`.
+    model_strategy: str = ""
 
 
 @dataclass(slots=True)
@@ -372,6 +378,30 @@ class CompletionService:
             if lane is not None:
                 return lane
         return self.lanes.primary
+
+    # ------------------------------------------------- model çözümleme
+    def resolve_model(
+        self, model: str | None, admission: Admission | None = None
+    ) -> ModelResolution:
+        """İsteğin model adını çözer; tanınmayan adı filoya düşürür.
+
+        Dışarıdan gelen isteklerin en sık kırılan alanı `model` dizesidir:
+        istemci `base_url` ve anahtarı doğru bilir ama bu kapının tanımadığı bir
+        ad yazar (`gpt-4o`, `claude-3-5-sonnet`, yazım hatası …). Katı davranış
+        bunu 404 ile düşürürdü; burada istek **cevaplanır** ve hangi kaydın
+        seçildiği `admission` üzerinden istemciye başlıkla bildirilir.
+
+        `UNKNOWN_MODEL_POLICY=error` tek satırla eski katı davranışa döndürür.
+        Çağrı saftır (önbellekli sözlük araması); uç ve servis aynı sonucu alır.
+        """
+        resolution = self.registry.resolve_lenient(
+            model, policy=self.settings.unknown_model_policy
+        )
+        if admission is not None:
+            admission.model_requested = "" if model is None else str(model)
+            admission.model_resolved = resolution.entry.id
+            admission.model_strategy = resolution.strategy
+        return resolution
 
     # ------------------------------------------------------------ helpers
     @property
@@ -784,7 +814,7 @@ class CompletionService:
         account: Account | None = None,
     ):
         """Model çözümü, oturum, captcha token'ı ve gövde inşası."""
-        entry = self.registry.resolve(request.model)
+        entry = self.resolve_model(request.model).entry
         # Sohbet hesaba bağlıdır: hesap değişince upstream tarafında başka bir
         # sohbete geçilir (başka hesabın sohbetine yazmak olmaz).
         account_label = account.label if account else None
@@ -862,7 +892,7 @@ class CompletionService:
                 turn.ticket.touched = True
 
         effective_request = request
-        entry = self.registry.resolve(request.model)
+        entry = self.resolve_model(request.model).entry
         if entry.id == "web":
             if self.web_search is None or not self.web_search.enabled:
                 raise UpstreamUnavailableError(
@@ -888,10 +918,24 @@ class CompletionService:
                         provider_name="arama-gecici-kapali",
                     )
 
+        # İstemci gerçek bir filo modeli adıyla istediğinde (örn. `nvidia-1`
+        # yuvasının `meta/llama-3.3-70b-instruct` modeli) istek yalnız o modelin
+        # yuvalarına gider; aynı model iki hesapta tanımlıysa aralarında dengelenir.
+        pinned = entry.pinned_slots()
         preferred_order = _TASK_PREFERRED_ORDER.get(entry.id)
-        allowed_names: frozenset[str] | None = None
+        allowed_names: frozenset[str] | None = pinned or None
         if _has_image_attachment(effective_request):
-            allowed_names = _MULTIMODAL_SLOTS
+            if allowed_names is not None and not (allowed_names & _MULTIMODAL_SLOTS):
+                # Sabitlenen yuva görsel taşıyamıyor. Cevap garantisi pin'den
+                # önceliklidir: istek multimodal yuvalara kaydırılır.
+                logger.info(
+                    "model_pin_relaxed_for_image",
+                    model=entry.id,
+                    pinned=sorted(pinned),
+                )
+                allowed_names = None
+            if allowed_names is None:
+                allowed_names = _MULTIMODAL_SLOTS
             if preferred_order is None:
                 preferred_order = _TASK_PREFERRED_ORDER["vision"]
         elif entry.id == "vision":
@@ -1049,7 +1093,9 @@ class CompletionService:
         """
         admission = admission if admission is not None else Admission()
         # Geçersiz istek sıraya hiç girmesin: ne sırayı ne aralığı harcasın.
-        self.registry.resolve(request.model)
+        # Model çözümlemesi **hoşgörülüdür**: tanınmayan ad filoya düşer, istek
+        # 404 ile düşmez; hangi kaydın seçildiği `admission`'a yazılır.
+        self.resolve_model(request.model, admission)
         validate_request(request, self.settings)
         turn = await self._admit(
             admission,
@@ -1088,7 +1134,7 @@ class CompletionService:
         """Sırası gelmiş isteği upstream'e taşır ve yanıtı biriktirir."""
         started = time.monotonic()
         completion_id = new_completion_id()
-        entry = self.registry.resolve(request.model)
+        entry = self.resolve_model(request.model).entry
         stopper = StopSequenceTracker(request.stop_sequences())
 
         parts: list[str] = []
@@ -1185,8 +1231,34 @@ class CompletionService:
         events: AsyncIterator[StreamEvent] | None = None
         started = time.monotonic()
         completion_id = new_completion_id()
-        entry = self.registry.resolve(request.model)
         created = now_ts()
+        # Akış başlamadan çözülmesi gereken her şey bu blokta: fırlayan istisna
+        # SSE hata olayına çevrilir. Aksi halde Starlette `200` başlıklarını
+        # gönderdikten sonra üretici ilk `__anext__` çağrısında düşer ve istemci
+        # **boş gövde** alır — rol parçası yok, hata olayı yok, `[DONE]` yok.
+        # Ölçüldü: tanımadığımız bir `model` dizesi akışlı istekte tam olarak
+        # bunu üretiyordu (docs/SORUN_TESPIT_2026_12_02.md S-02).
+        try:
+            entry = self.resolve_model(request.model, admission).entry
+        except Exception as exc:
+            api_error = self._translate(exc)
+            metrics.inc(
+                "apiwrapper_requests_total",
+                labels={"endpoint": "completions", "stream": "true"},
+            )
+            logger.warning(
+                "stream_rejected",
+                completion_id=completion_id,
+                model=str(request.model)[:120],
+                error=api_error.message,
+                error_code=api_error.code,
+                error_type=api_error.err_type,
+                status=api_error.status_code,
+            )
+            yield sse_event(api_error.to_payload())
+            yield sse_done()
+            return
+
         stopper = StopSequenceTracker(request.stop_sequences())
         # İki parçaya bölünmüş emoji yarımlarını birleştirir (bkz. `app/utils/text.py`).
         joiner = SurrogateJoiner()

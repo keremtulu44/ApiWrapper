@@ -45,6 +45,7 @@ from app.services.request_queue import SOURCE_HEADER
 from app.services.url_reader import UrlReadError, fetch_url_text
 from app.telegram.briefing import BriefingStore
 from app.telegram.notes import NoteStore
+from app.utils.backoff import full_jitter_delay
 
 logger = get_logger(__name__)
 
@@ -687,6 +688,42 @@ def _autopilot_error_message(response: httpx.Response) -> str:
                 return msg[:320]
     code = wrapper_error_code(response)
     return format_failure(response.status_code, code or None)
+
+
+#: Polling/configure yeniden denemelerinde üstel geri çekilme parametreleri.
+#: Eskiden döngü **sabit 5 sn** bekliyordu: token iptal edildiğinde sonsuza dek
+#: 5 sn'de bir Telegram'ı dövüyor, geçici bir ağ kesintisinde ise dakikalarca
+#: aynı hızda deneyip geri yığılma (thundering herd) yaratıyordu. Artık bekleme
+#: `base * 2^deneme` tavanına kadar büyür, üst sınırı aşmaz ve tam jitter ile
+#: rassallaştırılır (birden çok kopya aynı anda dönmesin).
+_POLL_BASE_DELAY = 2.0
+_POLL_MAX_DELAY = 120.0
+#: Full jitter 0'a çok yakın değer üretebilir; kalıcı bir hatada sıkı döngüye
+#: dönüşmemesi için bekleme bu tabanın altına inmez.
+_POLL_MIN_DELAY = 1.0
+#: Telegram'ın kendi `retry_after` değeri bağlayıcıdır ama sınırsız değildir.
+_POLL_RETRY_AFTER_MAX = 300.0
+
+
+class TelegramPollRejected(RuntimeError):
+    """`getUpdates` HTTP düzeyinde reddedildi; durum kodu ve Retry-After taşır.
+
+    Düz `RuntimeError` yerine tipli hata kullanılmasının sebebi yeniden deneme
+    politikasının *kalıcı* ile *geçici* hatayı ayırt etmesi gerekmesidir: 401/403
+    (token iptali) ve 404 (bot silinmiş) kendiliğinden düzelmez ve operatörün
+    görmesi gereken bir `error` logudur; 429/5xx ise sessizce beklenip yeniden
+    denenir.
+    """
+
+    def __init__(self, status_code: int, retry_after: float | None = None) -> None:
+        super().__init__(f"Telegram getUpdates rejected with HTTP {status_code}")
+        self.status_code = int(status_code)
+        self.retry_after = retry_after
+
+    @property
+    def permanent(self) -> bool:
+        """Yeniden denemenin tek başına düzeltemeyeceği bir red mi?"""
+        return self.status_code in {401, 403, 404}
 
 
 class TelegramBot:
@@ -3657,8 +3694,18 @@ class TelegramBot:
             f"{self.telegram_api_url}/getUpdates", json=payload
         )
         if response.status_code >= 400:
-            logger.warning("telegram_poll_rejected", status_code=response.status_code)
-            raise RuntimeError("Telegram getUpdates rejected")
+            # 429 gövdesinde `{"parameters": {"retry_after": N}}` gelir; bu değer
+            # Telegram'ın kendi talebidir ve jitter'dan önce gelir.
+            retry_after: float | None = None
+            with contextlib.suppress(ValueError):
+                body = response.json()
+                if isinstance(body, dict):
+                    params = body.get("parameters")
+                    if isinstance(params, dict) and params.get("retry_after") is not None:
+                        retry_after = min(
+                            float(params["retry_after"]), _POLL_RETRY_AFTER_MAX
+                        )
+            raise TelegramPollRejected(response.status_code, retry_after)
         data = response.json()
         if not isinstance(data, dict) or not data.get("ok"):
             logger.warning("telegram_poll_api_error")
@@ -3688,19 +3735,62 @@ class TelegramBot:
                     )
         return offset
 
-    async def run(self) -> None:
-        offset: int | None = None
+    def _retry_delay(self, attempt: int, retry_after: float | None = None) -> float:
+        """Bir sonraki yeniden denemeye kadar beklenecek süre (saniye).
+
+        Telegram'ın gönderdiği `retry_after` bağlayıcıdır; yoksa tam jitter'lı
+        üstel geri çekilme uygulanır. Her iki durumda da `_POLL_MIN_DELAY`
+        tabanının altına inilmez: aksi halde kalıcı bir hata (ör. iptal edilmiş
+        token) saniyede onlarca isteğe dönüşen sıkı bir döngü yaratır.
+        """
+        if retry_after and retry_after > 0:
+            return max(_POLL_MIN_DELAY, min(retry_after, _POLL_RETRY_AFTER_MAX))
+        jittered = full_jitter_delay(attempt, _POLL_BASE_DELAY, _POLL_MAX_DELAY)
+        return max(_POLL_MIN_DELAY, jittered)
+
+    async def _start_polling(self) -> None:
+        """Webhook'u kapatıp long-polling'i hazırlar; başarısızlıkta geri çekilir."""
+        attempt = 0
         while True:
             try:
                 await self.configure_polling()
-                break
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
-                logger.warning(
-                    "telegram_configuration_retry", error_type=type(exc).__name__
+            except TelegramPollRejected as exc:
+                attempt += 1
+                delay = self._retry_delay(attempt, exc.retry_after)
+                logger.error(
+                    "telegram_configuration_rejected",
+                    status_code=exc.status_code,
+                    attempt=attempt,
+                    retry_in_seconds=round(delay, 2),
                 )
-                await asyncio.sleep(5)
+                await asyncio.sleep(delay)
+            except Exception as exc:
+                attempt += 1
+                delay = self._retry_delay(attempt)
+                logger.warning(
+                    "telegram_configuration_retry",
+                    error_type=type(exc).__name__,
+                    attempt=attempt,
+                    retry_in_seconds=round(delay, 2),
+                )
+                await asyncio.sleep(delay)
+                continue
+            if attempt:
+                logger.info("telegram_configuration_recovered", attempts=attempt)
+            return
+
+    async def run(self) -> None:
+        """Long-polling ana döngüsü.
+
+        Sözleşme: döngü **asla kendiliğinden ölmez**. Ağ kesintisi, 429, 5xx
+        veya tek bir bozuk mesaj botu düşürmez; hata tipli ise geri çekilme
+        üstel büyür (tavan `_POLL_MAX_DELAY`), ilk başarıda sıfırlanır ve
+        `telegram_poll_recovered` loglanır. Kalıcı kimlik hataları (401/403/404)
+        `error` seviyesinde görünür olur ki operatör token'ı yenilesin.
+        """
+        await self._start_polling()
         logger.info(
             "telegram_bot_started",
             model=self.settings.telegram_model,
@@ -3709,17 +3799,44 @@ class TelegramBot:
         )
         # Yan menüdeki komut listesini kaydet: kullanıcı ezberlemek zorunda kalmasın.
         await self.sync_command_menu()
+        offset: int | None = None
+        attempt = 0
         while True:
             try:
                 offset = await self.poll_once(offset)
                 await self.maybe_run_due_briefings()
             except asyncio.CancelledError:
                 raise
+            except TelegramPollRejected as exc:
+                attempt += 1
+                delay = self._retry_delay(attempt, exc.retry_after)
+                # Kalıcı red (token iptali) kendini düzeltmez: `error` seviyesi.
+                log = logger.error if exc.permanent else logger.warning
+                log(
+                    "telegram_poll_rejected",
+                    status_code=exc.status_code,
+                    attempt=attempt,
+                    permanent=exc.permanent,
+                    retry_in_seconds=round(delay, 2),
+                )
+                await asyncio.sleep(delay)
+                continue
             except Exception as exc:
+                attempt += 1
+                delay = self._retry_delay(attempt)
                 # httpx hata metni token içeren Telegram URL'sini taşıyabilir;
                 # yalnız sınıf adını logla.
-                logger.warning("telegram_poll_failed", error_type=type(exc).__name__)
-                await asyncio.sleep(5)
+                logger.warning(
+                    "telegram_poll_failed",
+                    error_type=type(exc).__name__,
+                    attempt=attempt,
+                    retry_in_seconds=round(delay, 2),
+                )
+                await asyncio.sleep(delay)
+                continue
+            if attempt:
+                logger.info("telegram_poll_recovered", failed_attempts=attempt)
+            attempt = 0
 
 
 async def run_from_settings(settings: TelegramSettings) -> None:

@@ -35,10 +35,17 @@ Süreler:
   verirse iş çalışan hesaba gider; "problem" yalnız cevap verebilecek hesap
   kalmadığında söylenir. Sözleşme değişmez: karşı sistem hesapları görmez.
 
-Çağıranın kendi hatası (yanlış anahtar, boş `prompt`, bilinmeyen model) akış
-başlamadan düz HTTP 4xx olarak döner; istemci için bu da "problem"dir. Arıza
-sayılmaz ama operatöre seyreltilerek bildirilir (`report_rejected`): düzeltilmeyen
-bir kurulum hatası her soruyu sessizce yedeğe gönderirdi.
+Çağıranın kendi hatası (yanlış anahtar, boş `prompt`) akış başlamadan düz HTTP
+4xx olarak döner; istemci için bu da "problem"dir. Arıza sayılmaz ama operatöre
+seyreltilerek bildirilir (`report_rejected`): düzeltilmeyen bir kurulum hatası
+her soruyu sessizce yedeğe gönderirdi.
+
+**Bilinmeyen model adı hata değildir.** Karşı sistem `model` alanına bu kapının
+tanımadığı bir ad yazsa da (`gpt-4o`, yazım hatası, boş dize) soru ücretsiz
+filodan cevaplanır; seçim `x-apiwrapper-model` başlığı ve `model_fallback_applied`
+loguyla şeffaftır. Katı `404 model_not_found` davranışı isteyen operatör
+`UNKNOWN_MODEL_POLICY=error` der. Gerekçe ve ölçüm:
+`docs/SORUN_TESPIT_2026_12_02.md` S-01.
 """
 
 from __future__ import annotations
@@ -604,7 +611,11 @@ async def ask(
     # bunu da "problem" sayar ve düzeltilmezse her soru sessizce yedeğe gider.
     try:
         chat_request = build_chat_request(body, settings)
-        service.registry.resolve(chat_request.model)
+        # Hoşgörülü çözümleme: karşı sistemin yazdığı model adı bu kapıda kayıtlı
+        # olmasa bile soru **cevaplanır** (filoya düşer). Katı davranış isteyen
+        # operatör `UNKNOWN_MODEL_POLICY=error` der; o zaman burası 404 üretir ve
+        # aşağıdaki `except APIWrapperError` bunu "problem" olarak bildirir.
+        service.resolve_model(chat_request.model)
         validate_request(chat_request, settings)
         ask_budget = getattr(request.app.state, "ask_budget", None)
         if ask_budget is not None:

@@ -190,10 +190,16 @@ def test_invalid_request_never_enters_the_queue_or_the_health_record(client):
     route = stream_route().mock(return_value=httpx.Response(200, content=ai_stream("x")))
     state = client.app.state
 
-    missing_model = client.post("/v1/chat/completions", json={**CHAT, "model": "ghost"})
+    # Bilinmeyen model adı artık **geçersiz istek değildir**: varsayılan
+    # `UNKNOWN_MODEL_POLICY=fallback` onu cevaplar (bkz. tests/test_model_resolution.py).
+    # Burada sırayı ve sağlık kaydını harcamayan gerçek geçersiz istekler sınanır.
+    empty_content = client.post(
+        "/v1/chat/completions",
+        json={"model": "test-model", "messages": [{"role": "system", "content": "   "}]},
+    )
     no_messages = client.post("/v1/chat/completions", json={"model": "test-model", "messages": []})
 
-    assert missing_model.status_code == 404
+    assert empty_content.status_code == 400
     assert no_messages.status_code == 400
     assert route.call_count == 0
     assert state.queue.snapshot()["served_total"] == 0

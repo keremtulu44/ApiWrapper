@@ -71,17 +71,26 @@ Entegrasyonu yapan AI'ya bu bloğu ayrıca ver; yukarıdaki prompt'un §2'sini
 tamamlar.
 
 ```text
-MODEL SEÇİMİ (bu serviste)
+MODEL SEÇİMİ (bu serviste — 2 Aralık 2026 itibarıyla)
 - Seçilebilir model listesi SUNUCUDAN gelir: GET /models → {"data":[{"id":"fleet",...}]}
-- Bugün TEK model var: `fleet`. Takma adları da geçerlidir: `max`, `max-auto`, `free`.
-- Sağlayıcı adları (openai/gpt-oss-120b, meta/llama-3.3-70b-instruct,
-  @cf/zai-org/glm-4.7-flash, gemini-3.8-flash) DIŞARIYA KAPALIDIR. Bunlardan
-  birini `model` alanına yazarsan `model_not_found` alırsın. `fleet` yaz.
-- `fleet` = dört ücretsiz sağlayıcı arasında otomatik dağıtım (429/timeout
-  olursa cevap başlamadan başka sağlayıcıya geçer). Sağlayıcı seçimi istemciye
-  bırakılmaz; böylece hiçbir anahtar/kota tek başına darboğaz olmaz.
-- UI'da dropdown yine de /models'ten doldurulsun (bugün tek seçenek görünür,
-  yarın liste büyürse kod değişmez). Seçim state'te tutulur, isteğe aynen yazılır.
+- Varsayılan ve önerilen: `fleet`. Takma adları da geçerlidir: `max`, `max-auto`,
+  `free`, `auto`, `default`. Görev profilleri de vardır: `web`, `fast`, `deep`,
+  `code`, `vision`.
+- Tanımadığın bir ad yazmak isteği DÜŞÜRMEZ: `gpt-4o`, `claude-3-5-sonnet`,
+  `gemini-2.5-flash` gibi adlar en yakın profile yönlendirilir (örn.
+  `gpt-4o-mini` → `fast`, `deepseek-r1` → `deep`). Hangi profilin seçildiğini
+  yanıttaki `x-apiwrapper-model` ve `x-apiwrapper-model-strategy` başlıklarından
+  okuyabilirsin. (İşletici `UNKNOWN_MODEL_POLICY=error` dediyse bu durumda
+  `404 model_not_found` gelir.)
+- GET /models artık gerçek filo modellerini de listeler: `meta/llama-3.3-70b-instruct`
+  gibi bir adı yazarsan istek TAM OLARAK o modele (ve o modelin hesap yuvalarına)
+  sabitlenir; `groq`, `nvidia`, `cloudflare`, `gemini` adları ise o ailenin tüm
+  hesaplarında dengeler. Bu ince ayar isteğe bağlıdır — emin değilsen `fleet` yaz.
+- `fleet` = ücretsiz sağlayıcılar arasında otomatik dağıtım (429/timeout olursa
+  cevap başlamadan başka yuvaya geçer). Hiçbir anahtar/kota tek başına darboğaz
+  olmaz.
+- UI'da dropdown yine de /models'ten doldurulsun (liste büyürse kod değişmez).
+  Seçim state'te tutulur, isteğe aynen yazılır.
 
 ETKİN SINIRLAR (istemci tarafında uyulacak)
 - max_tokens / max_completion_tokens: en fazla 8192. Daha büyük değer

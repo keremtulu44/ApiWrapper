@@ -7,15 +7,26 @@ import json
 import httpx
 import pytest
 import respx
+from fastapi.testclient import TestClient
 
+from app.main import create_app
 from app.services import completion_service as completion_service_module
-from tests.conftest import TEST_API_KEY, UPSTREAM_DOMAIN, ai_stream
+from tests.conftest import TEST_API_KEY, UPSTREAM_DOMAIN, ai_stream, make_settings
 
 STREAM_URL = f"https://{UPSTREAM_DOMAIN}/nextjs-api/stream/post-to-evaluation/"
 
 
 def stream_route(router: respx.Router):
     return router.post(url__startswith=STREAM_URL)
+
+
+@pytest.fixture
+def strict_client():
+    """`UNKNOWN_MODEL_POLICY=error`: eski katı `404 model_not_found` davranışı."""
+    app = create_app(make_settings(unknown_model_policy="error"))
+    with TestClient(app) as test_client:
+        test_client.headers.update({"Authorization": f"Bearer {TEST_API_KEY}"})
+        yield test_client
 
 
 # ------------------------------------------------------------------ system
@@ -65,8 +76,52 @@ def test_retrieve_model_by_alias(client):
     assert response.json()["id"] == "test-model"
 
 
-def test_unknown_model_returns_404(client):
+@respx.mock
+def test_unknown_model_is_answered_by_the_fallback(client):
+    """Varsayılan `UNKNOWN_MODEL_POLICY=fallback`: tanınmayan `model` isteği düşürmez.
+
+    Dış istemci `base_url` + anahtarı doğru bilip `model` alanına bu kapının
+    tanımadığı bir ad yazdığında (OpenAI SDK varsayılanı, LangChain şablonu,
+    yazım hatası) istek **cevaplanır**; seçim başlıkla şeffaflaştırılır.
+    """
+    stream_route(respx).mock(
+        return_value=httpx.Response(200, content=ai_stream("Merhaba"))
+    )
+
     response = client.post(
+        "/v1/chat/completions",
+        json={"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["choices"][0]["message"]["content"] == "Merhaba"
+    # Yanıt sanal kaydın adını taşır; istemcinin yazdığı ad başlıkta görünür.
+    assert body["model"] == "test-model"
+    assert response.headers["x-apiwrapper-model"] == "test-model"
+    assert response.headers["x-apiwrapper-model-requested"] == "gpt-4o"
+    assert response.headers["x-apiwrapper-model-strategy"] == "default"
+
+
+@respx.mock
+def test_known_model_does_not_emit_fallback_headers(client):
+    """Kayıtlı bir ad için şeffaflık başlığı üretilmez (gürültü olmasın)."""
+    stream_route(respx).mock(
+        return_value=httpx.Response(200, content=ai_stream("Merhaba"))
+    )
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "alias-model", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert response.status_code == 200
+    assert "x-apiwrapper-model" not in response.headers
+
+
+def test_unknown_model_returns_404_when_the_policy_is_strict(strict_client):
+    """`UNKNOWN_MODEL_POLICY=error` tek satırla OpenAI ile birebir aynı davranışa döner."""
+    response = strict_client.post(
         "/v1/chat/completions",
         json={"model": "ghost", "messages": [{"role": "user", "content": "hi"}]},
     )
@@ -74,18 +129,31 @@ def test_unknown_model_returns_404(client):
     assert response.json()["error"]["code"] == "model_not_found"
 
 
+def test_unknown_model_lookup_stays_404(client):
+    """`GET /v1/models/{id}` bir "bu ad kayıtlı mı?" sorusudur: katı kalır."""
+    response = client.get("/v1/models/ghost")
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "model_not_found"
+
+
+@respx.mock
 def test_unprefixed_openai_routes_are_aliased(client):
     """OpenAI SDK base_url '/v1' olmadan verilirse /chat/completions 404 olmamalı."""
     models = client.get("/models")
     assert models.status_code == 200
     assert {m["id"] for m in models.json()["data"]} == {"test-model", "second-model"}
 
-    missing = client.post(
+    stream_route(respx).mock(
+        return_value=httpx.Response(200, content=ai_stream("Merhaba"))
+    )
+    unprefixed = client.post(
         "/chat/completions",
         json={"model": "ghost", "messages": [{"role": "user", "content": "hi"}]},
     )
-    assert missing.status_code == 404
-    assert missing.json()["error"]["code"] == "model_not_found"
+    # Yanıt uç-seviyesi bir 404 değil: ön eksiz yol gerçek işleyiciye ulaşmıştır
+    # ve tanınmayan model adı hoşgörülü politika ile cevaplanmıştır.
+    assert unprefixed.status_code == 200
+    assert unprefixed.headers["x-apiwrapper-model-strategy"] == "default"
 
 
 def test_unknown_local_route_has_helpful_404(client):
@@ -421,7 +489,13 @@ def test_empty_messages_rejected(client):
     assert response.json()["error"]["param"] == "messages"
 
 
-def test_n_greater_than_one_rejected(client):
+def test_n_greater_than_one_is_clamped_not_rejected(client):
+    """Hoşgörü ilkesi: `n=3` isteği 400/422 ile düşmez, `n=1`'e kırpılır.
+
+    Eski davranış tek bir parametre yüzünden isteği reddediyordu; bkz.
+    `docs/SORUN_TESPIT_2026_12_02.md` **S-04**. Kırpmanın kendisi
+    `tests/test_request_param_tolerance.py` içinde ayrıca kilitlidir.
+    """
     response = client.post(
         "/v1/chat/completions",
         json={
@@ -430,7 +504,8 @@ def test_n_greater_than_one_rejected(client):
             "n": 3,
         },
     )
-    assert response.status_code == 400
+    assert response.status_code != 400
+    assert response.status_code != 422
 
 
 def test_malformed_body_returns_422(client):

@@ -631,7 +631,7 @@ Eski sürüm `modality` alanını her iki tarafta da gördüğü için "EŞLEŞT
 
 | Kaynak | Belirti | Çözüm |
 |---|---|---|
-| Yerel API | `Unknown endpoint … /chat/completions` | `base_url` olarak `http://localhost:8000` veya `http://localhost:8000/v1` kullanın (ikisi de çalışır). Bilinmeyen model `model_not_found` döner. |
+| Yerel API | `Unknown endpoint … /chat/completions` | `base_url` olarak `http://localhost:8000` veya `http://localhost:8000/v1` kullanın (ikisi de çalışır). **Bilinmeyen model artık isteği düşürmez** (2 Aralık 2026): tanımadığımız ad varsayılan `fleet` profiline yönlendirilir ve karar `x-apiwrapper-model*` başlıklarıyla bildirilir; katı `404 model_not_found` isteyen `UNKNOWN_MODEL_POLICY=error` der. Ayrıntı: [`docs/SORUN_TESPIT_2026_12_02.md`](docs/SORUN_TESPIT_2026_12_02.md). |
 | Upstream | `upstream_not_found` / logda `HTTP 404` | `UPSTREAM_STREAM_PATH` tarayıcıdaki gerçek yolla uyuşmuyor. Mobilde önce Telegram `/yenile` deneyin; bot `Akış yolu: yakalandı` derse yeni yol uygulanmıştır. Yakalanamazsa sohbet POST isteğinin tam cURL'ünü `/curl <cURL>` ile gönderin; bilgisayarda `python scripts/curl_to_env.py request.txt --write` kullanılabilir. Yeni uçlar genelde `/nextjs-api/stream/create-evaluation` kullanır ve `chat_id`'yi URL'ye koymaz. |
 
 `python scripts/compare_curl.py request.txt` artık **URL yolunu** da karşılaştırır; buradaki `FARKLI` satırı 404'ün doğrudan nedenidir.

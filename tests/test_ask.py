@@ -406,10 +406,28 @@ def test_prompt_and_messages_together_are_rejected(client):
     assert response.status_code == 400
 
 
-def test_unknown_model_is_rejected_with_404(client):
-    response = client.post("/v1/ask", json={"prompt": "x", "model": "ghost"})
-    assert response.status_code == 404
-    assert response.json()["error"]["code"] == "model_not_found"
+@respx.mock
+def test_unknown_model_is_still_answered(client):
+    """Karşı sistemin yazdığı tanınmayan model adı "problem" değil, **cevaptır**.
+
+    Alarm/otomasyon tarafı `model` alanına ne yazarsa yazsın sorusu ücretsiz
+    filodan yanıtlanır; `problem` yalnız gerçek bir arızada döner.
+    """
+    stream_route().mock(return_value=ok_response("Cevap"))
+
+    response, lines = ask(client, {"prompt": "x", "model": "gpt-4o"})
+
+    assert response.status_code == 200
+    assert lines[-1]["status"] == "done"
+    assert lines[-1]["text"] == "Cevap"
+
+
+def test_unknown_model_is_rejected_with_404_when_the_policy_is_strict():
+    """`UNKNOWN_MODEL_POLICY=error` tek satırla eski katı davranışa döndürür."""
+    for client in make_client(unknown_model_policy="error"):
+        response = client.post("/v1/ask", json={"prompt": "x", "model": "ghost"})
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "model_not_found"
 
 
 def test_api_key_is_required(client):
@@ -424,7 +442,9 @@ def test_callers_own_mistakes_do_not_count_as_an_outage(client):
     alerter = attach_alerter(client)
 
     client.post("/v1/ask", json={})
-    client.post("/v1/ask", json={"prompt": "x", "model": "ghost"})
+    # Tanınmayan model adı artık çağıranın hatası değildir (hoşgörülü politika
+    # onu cevaplar); burada gerçekten reddedilen bir gövde kullanılır.
+    client.post("/v1/ask", json={"prompt": "x", "messages": [{"role": "user", "content": "y"}]})
     drain(client)
 
     assert route.call_count == 0
@@ -460,7 +480,14 @@ def test_wrong_api_key_is_reported_to_the_operator_once(client):
     assert "sk-yanlis" not in message  # anahtar mesaja yazılmaz
 
 
-def test_each_kind_of_rejection_is_reported_separately(client):
+def test_each_kind_of_rejection_is_reported_separately():
+    # Katı politika: `model_not_found` reddi ancak `UNKNOWN_MODEL_POLICY=error`
+    # iken üretilir (varsayılan `fallback` tanınmayan modeli cevaplar).
+    for client in make_client(unknown_model_policy="error"):
+        _each_kind_of_rejection(client)
+
+
+def _each_kind_of_rejection(client):
     alerter = attach_alerter(client)
 
     blank = client.post("/v1/ask", json={"prompt": "   "})
@@ -524,11 +551,11 @@ def test_rejections_on_the_chat_endpoint_are_not_reported(client):
 
     response = client.post(
         "/v1/chat/completions",
-        json={"model": "ghost", "messages": [{"role": "user", "content": "x"}]},
+        json={"model": "test-model", "messages": []},
     )
     drain(client)
 
-    assert response.status_code == 404
+    assert response.status_code == 400
     assert alerter.sent == []
 
 

@@ -144,7 +144,7 @@ Yanıt gövdesi her zaman OpenAI zarfındadır:
 |---|---|---|---|
 | `401` | `invalid_request_error` | `invalid_api_key` | Anahtar yanlış ya da iptal edilmiş. **Tekrar deneme**; işleticiye sor |
 | `400` | `invalid_request_error` | `invalid_request` | Gövde şeması bozuk (ör. `messages` yok). Gövdeyi düzelt |
-| `404` | `invalid_request_error` | `model_not_found` | `model` adını `GET /v1/models` listesinden seç |
+| `404` | `invalid_request_error` | `model_not_found` | **Artık olağan değil** (2 Aralık 2026): tanımadığımız `model` adı varsayılan `fleet` profiline yönlendirilir ve istek cevaplanır; hangi profilin seçildiğini `x-apiwrapper-model` / `x-apiwrapper-model-strategy` başlıklarından oku. Bu kodu yalnız (a) işletici `UNKNOWN_MODEL_POLICY=error` dediyse veya (b) `GET /v1/models/{id}` ile vitrinde olmayan bir adı sorduysan alırsın — o zaman adı `GET /v1/models` listesinden seç |
 | `429` | `rate_limit_error` | `rate_limit_exceeded` | **`Retry-After` başlığındaki saniye kadar bekle**, sonra devam et |
 | `429` | `rate_limit_error` | `upstream_rate_limited` · `upstream_quota_reached` | Hedef servis kısıtlıyor: en az 30-60 sn bekle |
 | `502` | `upstream_error` | `upstream_failure` | Geçici: üstel geri çekilmeyle (1-2-4 sn) en fazla 3 deneme |

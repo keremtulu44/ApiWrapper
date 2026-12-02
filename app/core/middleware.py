@@ -27,7 +27,13 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
     """Gelen `X-Request-ID` başlığını yayar veya yenisini üretir."""
 
     async def dispatch(self, request: Request, call_next: Handler) -> Response:
-        incoming = request.headers.get("x-request-id", "").strip()
+        # İstemcinin gönderdiği değer yanıt başlığına **aynen** yazıldığı için
+        # önce arındırılır: satır sonu/kontrol karakteri başlık enjeksiyonudur
+        # (HTTP yanıt bölme). h11 bu karakterleri genelde reddeder ama savunma
+        # katmanı ucun kendi girdisine güvenmemelidir (bkz. S-03).
+        incoming = "".join(
+            ch for ch in request.headers.get("x-request-id", "") if ch >= " " and ch != "\x7f"
+        ).strip()
         request_id = incoming[:128] if incoming else new_request_id()
         token = request_id_ctx.set(request_id)
         request.state.request_id = request_id

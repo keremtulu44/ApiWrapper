@@ -78,9 +78,20 @@ def test_validate_rejects_empty_messages():
         validate_request(request, settings)
 
 
-def test_validate_rejects_n_greater_than_one():
-    settings = make_settings()
+def test_n_greater_than_one_is_clamped_instead_of_rejected():
+    """Hoşgörü ilkesi: `n=3` isteği düşürmez, tek seçime kırpılır ve cevaplanır."""
     request = ChatCompletionRequest(
+        model="test-model", messages=[msg("user", "hi")], n=3
+    )
+
+    assert request.n == 1
+    validate_request(request, make_settings())  # istisna üretmez
+
+
+def test_validate_still_rejects_n_greater_than_one_when_validators_are_bypassed():
+    """`model_construct` doğrulayıcıları atlar: savunma katmanı yerinde durur."""
+    settings = make_settings()
+    request = ChatCompletionRequest.model_construct(
         model="test-model", messages=[msg("user", "hi")], n=2
     )
     with pytest.raises(InvalidRequestError):

@@ -158,4 +158,30 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
     )
 
 
-__all__ = ["FleetRouter", "OpenAICompatProvider", "build_fleet_router"]
+def fleet_model_slots(fleet: FleetRouter | None) -> list[tuple[str, str, str]]:
+    """Filo yuvalarını `(yuva_adı, gerçek_model, sahip_aile)` üçlüleri olarak döner.
+
+    Model kayıt defteri bu listeyle **gerçek** sağlayıcı modellerini vitrine ve
+    çözümlemeye ekler: istemci `model="meta/llama-3.3-70b-instruct"` diyerek tam
+    olarak o modeli (ve onun hesap yuvalarını) seçebilir, `model="groq"` diyerek
+    o ailenin tüm hesaplarında dengelenebilir. Aynı model iki yuvada tanımlıysa
+    kayıt defteri ikisini tek girişte birleştirir.
+    """
+    if fleet is None:
+        return []
+    slots: list[tuple[str, str, str]] = []
+    for provider in fleet.providers:
+        model = str(getattr(provider, "model", "") or "").strip()
+        name = str(getattr(provider, "name", "") or "").strip()
+        if not model or not name:
+            continue
+        slots.append((name, model, name.rsplit("-", 1)[0]))
+    return slots
+
+
+__all__ = [
+    "FleetRouter",
+    "OpenAICompatProvider",
+    "build_fleet_router",
+    "fleet_model_slots",
+]

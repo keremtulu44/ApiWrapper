@@ -22,17 +22,61 @@ router = APIRouter(tags=["system"])
 _STARTED_AT = time.time()
 
 
+def _fleet_summary(fleet: Any) -> dict[str, Any]:
+    """Filonun *gerçek* durumunu özetler: kaç yuva var, cevap verebilir mi?
+
+    `/health` eskiden yalnız devre kesiciye bakıyordu; filo hiç
+    yapılandırılmamışken (tek bir istek bile cevaplanamazken) `"ok"` diyordu.
+    Bu, "kesinlikle cevaplamak" hedefinin izlenebilirliğini bozan bir yalan
+    durumuydu: pano yeşil, sohbet `503`. Artık aynı uyarı hem `readiness`
+    hem `fleet` bloğunda görünür.
+
+    Gizli değer sızdırmaz: yuva **adları** (ör. `groq-1`) paylaşılır, anahtarlar
+    paylaşılmaz. Bu uç nokta kimlik doğrulamasızdır.
+    """
+    if fleet is None:
+        return {"enabled": False, "slots": 0, "slot_names": [], "can_answer": False}
+    names = [str(getattr(provider, "name", "")) for provider in getattr(fleet, "providers", [])]
+    names = [name for name in names if name]
+    return {
+        "enabled": bool(getattr(fleet, "enabled", False)),
+        "slots": len(names),
+        "slot_names": names,
+        # Cevap yolu: hedef site kapalıyken yalnız filo cevap verebilir.
+        "can_answer": bool(getattr(fleet, "enabled", False)) and len(names) > 0,
+    }
+
+
 @router.get("/health", summary="Detailed runtime health")
 async def health(
     request: Request,
     settings: Settings = Depends(get_settings_dep),
     registry: ModelRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
+    """Ayrıntılı çalışma durumu (kimlik doğrulamasız, her zaman `200`).
+
+    Durum sözlüğü:
+    - `ok` — devre kesici kapalı ve dağıtım eksiksiz: istekler cevaplanır.
+    - `degraded` — cevap verilebiliyor ama bir şey eksik/bozuk: ya devre
+      kesici `OPEN`, ya `readiness.issues` dolu, ya da hedef site kapalıyken
+      filonun cevap verecek yuvası yok (`fleet.can_answer=false`).
+
+    Liveness için `/healthz`, readiness için `/readyz` kullanılır; bu uç nokta
+    ikisinin birleşik **teşhis** görünümüdür ve HTTP kodu ile alarm üretmez.
+    """
     upstream = request.app.state.upstream
     breaker_state = BreakerState(upstream.breaker.state).name
     sessions = await request.app.state.sessions.size()
+    issues = _deployment_issues(settings, registry, request.app.state.accounts)
+    fleet = _fleet_summary(getattr(request.app.state, "fleet", None))
+    breaker_open = breaker_state == "OPEN"
+    # Hedef site yolu açıkken (`TARGET_AGENT_ONLY=false`) filo boş olsa bile
+    # istekler cevaplanır; bu yüzden "cevap verebilir mi" sorusu iki yolu da
+    # kapsar. Hedef adresi bozuksa bu zaten `issues` içinde görünür.
+    can_answer = bool(fleet["can_answer"] or not settings.target_agent_only)
     return {
-        "status": "ok" if breaker_state != "OPEN" else "degraded",
+        "can_answer": can_answer,
+        "status": "ok" if not (breaker_open or issues or not can_answer) else "degraded",
         "version": settings.app_version,
         "uptime_seconds": round(time.time() - _STARTED_AT, 2),
         "upstream": {
@@ -48,6 +92,10 @@ async def health(
             # Sürüm damgası kanaryası: değer gizlenir, yalnızca durum paylaşılır.
             "deployment_stamp": upstream.deployment.snapshot(settings.base_url),
         },
+        "fleet": fleet,
+        # `/readyz` ile aynı hesap: pano "ok" derken sohbetin 503 vermesi
+        # mümkün olmasın diye eksikler burada da görünür.
+        "readiness": {"ready": not issues, "issues": issues},
         "models": len(registry),
         "sessions_cached": sessions,
         "recaptcha_provider": settings.recaptcha_provider,

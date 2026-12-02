@@ -15,6 +15,13 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 UnsupportedParamPolicy = Literal["ignore", "hint", "error"]
 RecaptchaProviderName = Literal["static", "noop", "browser", "external"]
 RecaptchaVersion = Literal["v3", "enterprise"]
+#: Tanımadığımız bir `model` dizesi geldiğinde ne yapılır.
+#: `fallback` (varsayılan): istek **cevaplanır** — ad, filo gerçek model adlarına,
+#: görev profiline ya da varsayılan kayda eşlenir ve seçim `x-apiwrapper-model`
+#: başlığıyla istemciye bildirilir. `error`: OpenAI ile birebir aynı katı davranış
+#: (`404 model_not_found`). Dışarıdan gelen isteği kesinlikle cevaplama hedefi
+#: için üretim değeri `fallback`tir (bkz. `docs/SORUN_TESPIT_2026_12_02.md` S-01).
+UnknownModelPolicy = Literal["fallback", "error"]
 
 #: cURL içe aktarıcı ve hesap havuzu yalnızca aşağıda açıkça tanımlanan
 #: soneksiz/_2/_3/_4 yuvalarını destekler. Araçların daha fazla yuvaya
@@ -520,6 +527,16 @@ class Settings(BaseSettings):
 
     # --------------------------------------------------------------- models
     models_file: str = "config/models.yaml"
+    #: Tanımadığımız `model` dizesi: `fallback` = isteği cevapla (varsayılan),
+    #: `error` = katı `404 model_not_found`. Dış istemciler `base_url` + anahtarı
+    #: doğru bilip `model` alanına `gpt-4o`, `claude-3-5-sonnet` gibi bu kapının
+    #: tanımadığı bir ad yazdığında isteğin düşmemesi için `fallback` şarttır.
+    unknown_model_policy: UnknownModelPolicy = "fallback"
+    #: Filo yuvalarının **gerçek** model adları (`GROQ_MODEL`, `NVIDIA_MODEL` …)
+    #: `GET /v1/models` vitrinine ve çözümlemeye eklensin mi? Açıkken istemci
+    #: `model="meta/llama-3.3-70b-instruct"` diyerek tam olarak o modeli (ve onun
+    #: iki hesap yuvasını) seçebilir; kapalıyken yalnız sanal profiller görünür.
+    expose_fleet_models: bool = True
 
     # -------------------------------------------------------------- metrics
     metrics_enabled: bool = True

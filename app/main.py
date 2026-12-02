@@ -23,7 +23,7 @@ from app.core.middleware import (
     RateLimitMiddleware,
     RequestIDMiddleware,
 )
-from app.providers import build_fleet_router
+from app.providers import build_fleet_router, fleet_model_slots
 from app.services.account import build_account_pool
 from app.services.alerting import build_alerter
 from app.services.ask_budget import AskBudgetTracker
@@ -149,6 +149,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("upstream_curl_model_loaded", model=entry.id)
     accounts = build_account_pool(settings)
     fleet = build_fleet_router(settings)
+    # Filo yuvalarının **gerçek** model adları vitrine ve çözümlemeye eklenir:
+    # dış istemci `model="meta/llama-3.3-70b-instruct"` ya da `model="groq"`
+    # dediğinde 404 almaz, tam olarak o modelin hesap yuvalarına gider.
+    # `config/models.yaml`'daki operatör tanımları asla ezilmez.
+    registry.register_fleet_models(
+        fleet_model_slots(fleet), listed=settings.expose_fleet_models
+    )
     web_search = build_web_search_router(settings)
     state_dir = settings.autopilot_state_dir.strip()
     ask_budget_file = (Path(state_dir) / "ask_budget.json") if state_dir else None
@@ -360,7 +367,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=settings.cors_allow_credentials,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["x-request-id", "x-response-time-ms"],
+        expose_headers=[
+            "x-request-id",
+            "x-response-time-ms",
+            # Model adı hoşgörülü çözüldüğünde hangi kaydın cevapladığı.
+            "x-apiwrapper-model",
+            "x-apiwrapper-model-requested",
+            "x-apiwrapper-model-strategy",
+        ],
     )
     app.add_middleware(AccessLogMiddleware)
     app.add_middleware(RequestIDMiddleware)

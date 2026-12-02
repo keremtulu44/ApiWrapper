@@ -97,7 +97,7 @@ kuralın yarısı istemcidedir. **Şunların hepsi `problem`dir:**
 | # | Durum | Örnek |
 |---|---|---|
 | 1 | `"status":"problem"` satırı | Kota doldu, oturum düştü, upstream cevap vermedi… |
-| 2 | HTTP durum kodu `200` değil | `401` yanlış anahtar · `400` boş `prompt` · `404` bilinmeyen model · `429` hız sınırı · `5xx` |
+| 2 | HTTP durum kodu `200` değil | `401` yanlış anahtar · `400` boş `prompt` · `429` hız sınırı · `5xx`. **`404` bilinmeyen model artık olağan değil** (2026-12-02): tanımadığımız model adı varsayılan `fleet` profiline yönlendirilir ve istek cevaplanır; `404` yalnız `UNKNOWN_MODEL_POLICY=error` denirse gelir (`SORUN_TESPIT_2026_12_02.md` S-01) |
 | 3 | **45 saniye** boyunca hiçbir veri gelmedi | Sunucu asıldı, ara vekil bağlantıyı yuttu |
 | 4 | Bağlantı `done`/`problem` gelmeden kapandı ya da hiç kurulamadı | Servis yeniden başlıyor (deploy) |
 | 5 | Satır JSON olarak çözülemedi, `status` tanınmıyor ya da `done` geldi ama `text` boş | — |
@@ -429,8 +429,11 @@ hata) arıza sayılmaz: bekletme başlatmaz, "düzeldi" mesajı üretmez. Tür b
 
 ### Karşı sistemin kendi hatası: `REDDEDİLDİ`
 
-Yanlış anahtar, bilinmeyen model adı ya da boş `prompt` akış başlamadan HTTP 4xx
-olarak döner. Karşı sistem bunu da `problem` sayıp yedeğine geçer (kural 2) —
+Yanlış anahtar ya da boş `prompt` akış başlamadan HTTP 4xx olarak döner.
+**Bilinmeyen model adı 2026-12-02'den beri red nedeni değil:** tanımadığımız ad
+varsayılan `fleet` profiline yönlendirilir ve istek cevaplanır (yalnız
+`UNKNOWN_MODEL_POLICY=error` diyen kurulumda `404` gelir). Karşı sistem 4xx'i de
+`problem` sayıp yedeğine geçer (kural 2) —
 yani bir **kurulum hatası** düzeltilmezse her soru sessizce yedeğe gider ve asıl
 sistemin hiç kullanılmadığı fark edilmez. Bu yüzden sana bildirilir:
 

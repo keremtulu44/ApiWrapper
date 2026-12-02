@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 
 from app.api.deps import get_completion_service
@@ -74,12 +74,57 @@ def _report_reroutes(
         tasks.spawn(alerter.notify(report), name="chat-alert")
 
 
-def _admission(request: Request) -> Admission:
-    """İsteğin sıra etiketi: servisin kendi probe'u/botu ya da dış API istemcisi."""
+def _ascii_header(value: str, limit: int = 120) -> str:
+    """Başlık değerini HTTP'nin sınırlarına indirir (yankılanan istemci girdisi).
+
+    İki temizlik yapılır:
+
+    1. **Kontrol karakterleri silinir.** `model` alanı istemcinin serbest
+       metnidir; içine yazdığı satır sonu yanıt başlığına kopyalanırsa bu bir
+       başlık enjeksiyonudur (HTTP yanıt bölme). Ölçüldü: `model` değerine
+       `"fleet\\nX-Injected: 1"` yazan istemci bu satırı olduğu gibi geri
+       alıyordu (bkz. `docs/SORUN_TESPIT_2026_12_02.md` S-03).
+    2. **ASCII dışı karakterler `?`'ye iner.** HTTP başlıkları Latin-1'dir;
+       Türkçe/Çince model adları yanıtı kodlama hatasıyla patlatırdı.
+    """
+    printable = "".join(ch for ch in value if ch >= " " and ch != "\x7f")
+    return printable.encode("ascii", "replace").decode("ascii").strip()[:limit]
+
+
+def _model_headers(admission: Admission) -> dict[str, str]:
+    """Model adı hoşgörülü çözüldüyse istemciye **ne olduğunu** söyleyen başlıklar.
+
+    Dış istemci `model` alanına bu kapının tanımadığı bir ad yazdığında istek
+    düşmez, ücretsiz filodan cevaplanır. Cevabın `model` alanı sanal kaydı
+    (`fleet`, `fast` …) gösterdiği için seçim ayrıca başlıkla bildirilir:
+    istemci hangi profilin cevapladığını ve kendi adının tanınmadığını görür.
+    """
+    if not admission.model_resolved or admission.model_strategy == "exact":
+        return {}
+    return {
+        "x-apiwrapper-model": _ascii_header(admission.model_resolved),
+        "x-apiwrapper-model-requested": _ascii_header(admission.model_requested),
+        "x-apiwrapper-model-strategy": _ascii_header(admission.model_strategy, 32),
+    }
+
+
+def _admission(
+    request: Request, service: CompletionService, model: str | None = None
+) -> Admission:
+    """İsteğin sıra etiketi: servisin kendi probe'u/botu ya da dış API istemcisi.
+
+    `model` verildiğinde çözümleme burada da yapılır: akışlı yanıtın başlıkları
+    SSE gövdesi başlamadan **önce** gönderildiği için, hangi kaydın seçildiği
+    ancak bu noktada başlığa yazılabilir. Çağrı saftır ve önbelleklidir; servisin
+    kendi çözümlemesiyle birebir aynı sonucu verir.
+    """
     label = source_label(request.headers.get(SOURCE_HEADER))
-    return Admission(
+    admission = Admission(
         label=label, max_wait=max_queue_wait(label), account_slot=_pinned_slot(request)
     )
+    if model is not None:
+        service.resolve_model(model, admission)
+    return admission
 
 
 @router.post(
@@ -90,6 +135,7 @@ def _admission(request: Request) -> Admission:
 async def create_chat_completion(
     body: ChatCompletionRequest,
     request: Request,
+    response: Response,
     service: CompletionService = Depends(get_completion_service),
 ) -> ChatCompletionResponse | StreamingResponse:
     """OpenAI Chat Completions ile uyumlu tamamlama üretir."""
@@ -104,22 +150,26 @@ async def create_chat_completion(
             except Exception:  # pragma: no cover - transport'a bağlı
                 return False
 
+        admission = _admission(request, service, body.model)
+        headers = {k: v for k, v in SSE_HEADERS.items() if k != "Content-Type"}
+        # SSE başlıkları gövdeden önce gittiği için model şeffaflığı buradadır.
+        headers.update(_model_headers(admission))
         # Korumalı yanıt: akış yarıda biterse üretici kapatılır, sıra bırakılır.
         return GuardedStreamingResponse(
             service.stream_completion(
                 body,
                 is_disconnected=is_disconnected,
                 client_identity=client_identity,
-                admission=_admission(request),
+                admission=admission,
             ),
             media_type="text/event-stream",
-            headers={k: v for k, v in SSE_HEADERS.items() if k != "Content-Type"},
+            headers=headers,
         )
 
     # İstekler sıradan geçer: cevabı beklemekten vazgeçmiş bir istemcinin isteği
     # sırada kalmasın. Upstream'e gönderilmiş istek ise yarıda kesilmez; canlı
     # sürümdeki gibi sonuna kadar sürer (bkz. `app/api/disconnect.py`).
-    admission = _admission(request)
+    admission = _admission(request, service, body.model)
     answered = False
     try:
         completion = await cancel_on_disconnect(
@@ -130,6 +180,8 @@ async def create_chat_completion(
             committed=lambda: admission.sent,
         )
         answered = True
+        for key, value in _model_headers(admission).items():
+            response.headers[key] = value
         return completion
     finally:
         _report_reroutes(request, service, admission, answered=answered)
@@ -143,6 +195,7 @@ async def create_chat_completion(
 async def create_text_completion(
     payload: dict[str, Any],
     request: Request,
+    response: Response,
     service: CompletionService = Depends(get_completion_service),
 ) -> Any:
     """Eski `/v1/completions` biçimini sohbet formatına eşler."""
@@ -170,21 +223,26 @@ async def create_text_completion(
             except Exception:  # pragma: no cover
                 return False
 
+        admission = _admission(request, service, chat_body.model)
+        headers = {k: v for k, v in SSE_HEADERS.items() if k != "Content-Type"}
+        headers.update(_model_headers(admission))
         # Korumalı yanıt: akış yarıda biterse üretici kapatılır, sıra bırakılır.
         return GuardedStreamingResponse(
             service.stream_completion(
-                chat_body, is_disconnected=is_disconnected, admission=_admission(request)
+                chat_body, is_disconnected=is_disconnected, admission=admission
             ),
             media_type="text/event-stream",
-            headers={k: v for k, v in SSE_HEADERS.items() if k != "Content-Type"},
+            headers=headers,
         )
 
-    admission = _admission(request)
+    admission = _admission(request, service, chat_body.model)
     completion = await cancel_on_disconnect(
         request,
         service.create_completion(chat_body, admission=admission),
         committed=lambda: admission.sent,
     )
+    for key, value in _model_headers(admission).items():
+        response.headers[key] = value
     return {
         "id": completion.id.replace("chatcmpl-", "cmpl-"),
         "object": "text_completion",

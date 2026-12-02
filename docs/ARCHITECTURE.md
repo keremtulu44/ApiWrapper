@@ -83,8 +83,17 @@
 2. `auth.py` bağımlılığı `Authorization: Bearer <key>` başlığını sabit-zamanlı
    (`hmac.compare_digest`) karşılaştırır. Anahtar yoksa 401 + OpenAI error zarfı.
 3. Rate limit: `(api_key, model)` bazlı token-bucket; aşımda 429 + `Retry-After`.
-4. `model` alanı `ModelRegistry` üzerinden upstream `modelAId`'e çevrilir; bilinmeyen
-   model → 404 `model_not_found`.
+4. `model` alanı `ModelRegistry` üzerinden çözümlenir. **2 Aralık 2026'dan beri
+   çözümleme hoşgörülüdür** (`resolve_lenient`) ve sıra şöyledir:
+   tam eşleşme/takma ad → sağlayıcı öneki soyulmuş parçalar (`openai/fleet`,
+   `@cf/…`) → görev anahtar kelimesi (`web`, `vision`, `code`, `deep`, `fast`) →
+   varsayılan profil `fleet`. Yani bilinmeyen bir ad isteği **düşürmez**; karar
+   `x-apiwrapper-model`, `x-apiwrapper-model-requested`,
+   `x-apiwrapper-model-strategy` başlıklarıyla istemciye bildirilir ve sunucuda
+   `model_fallback_applied` loglanır. Katı `404 model_not_found` için
+   `UNKNOWN_MODEL_POLICY=error` (akışlı yolda da bu ret SSE başlıkları
+   gönderilmeden önce üretilir). `GET /v1/models/{id}` her iki politikada katıdır.
+   Kayıt: [`SORUN_TESPIT_2026_12_02.md §3.S-01`](SORUN_TESPIT_2026_12_02.md).
 5. `messages[]` prompt'a düzleştirilir:
    - `system` → en üstte `System:` bloğu (veya yapılandırılabilir şablon),
    - `user`/`assistant` → `User:` / `Assistant:` etiketleri,
