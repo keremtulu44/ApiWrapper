@@ -17,6 +17,8 @@ from app.schemas.upstream import EventType, StreamEvent
 class OpenAICompatProvider(BaseProvider):
     """OpenAI Chat Completions SSE protokolünü konuşan sağlayıcı."""
 
+    _OPTIONAL_FIELDS = ("temperature", "top_p", "stop", "response_format", "tools", "tool_choice")
+
     def __init__(
         self,
         *,
@@ -46,24 +48,97 @@ class OpenAICompatProvider(BaseProvider):
     def configured(self) -> bool:
         return bool(self.base_url and self.api_key and self.model)
 
-    def _payload(self, request: ChatCompletionRequest) -> dict[str, Any]:
-        payload = request.model_dump(exclude_none=True)
-        payload.pop("conversation_id", None)
-        payload.pop("stream_options", None)
-        requested_tokens = payload.pop("max_completion_tokens", None) or payload.get(
-            "max_tokens"
-        )
-        payload["max_tokens"] = min(
-            int(requested_tokens or self._max_output_tokens), self._max_output_tokens
-        )
-        payload["model"] = self.model
-        payload["stream"] = True
+    def _has_optional_params(self, request: ChatCompletionRequest) -> bool:
+        return any(getattr(request, field, None) is not None for field in self._OPTIONAL_FIELDS)
+
+    def _payload(
+        self, request: ChatCompletionRequest, *, minimal: bool = False
+    ) -> dict[str, Any]:
+        dumped = request.model_dump(exclude_none=True)
+        messages = dumped.get("messages") or []
+        system_parts: list[str] = []
+        chat_messages: list[dict[str, Any]] = []
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            item = dict(msg)
+            content = item.get("content")
+            if isinstance(content, list):
+                has_non_text = any(
+                    isinstance(p, dict) and p.get("type") != "text" for p in content
+                )
+                if not has_non_text:
+                    text_bits = [
+                        str(p.get("text", ""))
+                        for p in content
+                        if isinstance(p, dict) and p.get("type") == "text"
+                    ]
+                    content = "\n".join(bit for bit in text_bits if bit)
+                    item["content"] = content
+            role = item.get("role")
+            if role in {"system", "developer"}:
+                if isinstance(content, str) and content.strip():
+                    system_parts.append(content.strip())
+                continue
+            chat_messages.append(item)
+
+        clean_messages: list[dict[str, Any]] = []
+        if system_parts:
+            clean_messages.append(
+                {"role": "system", "content": "\n\n".join(system_parts)}
+            )
+        clean_messages.extend(chat_messages)
+
+        requested_tokens = dumped.get("max_completion_tokens") or dumped.get("max_tokens")
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": clean_messages,
+            "max_tokens": min(
+                int(requested_tokens or self._max_output_tokens),
+                self._max_output_tokens,
+            ),
+            "stream": True,
+        }
+        if not minimal:
+            for field in self._OPTIONAL_FIELDS:
+                if field in dumped and dumped[field] is not None:
+                    payload[field] = dumped[field]
         return payload
 
-    async def stream(self, request: ChatCompletionRequest) -> AsyncIterator[StreamEvent]:
-        if not self.configured:
-            raise ProviderError(self.name, "Provider is not configured.")
+    @staticmethod
+    def _events_from_json_object(chunk: dict[str, Any]) -> list[StreamEvent]:
+        events: list[StreamEvent] = []
+        usage = chunk.get("usage")
+        choices = chunk.get("choices") or []
+        if isinstance(choices, list):
+            for choice in choices:
+                if not isinstance(choice, dict):
+                    continue
+                delta = choice.get("delta") or {}
+                message = choice.get("message") or {}
+                content = None
+                if isinstance(delta, dict) and isinstance(delta.get("content"), str):
+                    content = delta.get("content")
+                elif isinstance(message, dict) and isinstance(message.get("content"), str):
+                    content = message.get("content")
+                if isinstance(content, str) and content:
+                    events.append(StreamEvent(EventType.TEXT, text=content))
+                finish = choice.get("finish_reason")
+                if finish:
+                    events.append(
+                        StreamEvent(
+                            EventType.FINISH,
+                            finish_reason=str(finish),
+                            usage=usage if isinstance(usage, dict) else {},
+                        )
+                    )
+        if isinstance(usage, dict) and not choices:
+            events.append(StreamEvent(EventType.FINISH, usage=usage))
+        return events
 
+    async def _stream_once(
+        self, request: ChatCompletionRequest, *, minimal: bool = False
+    ) -> AsyncIterator[StreamEvent]:
         url = f"{self.base_url}/chat/completions"
         headers = {"authorization": f"Bearer {self.api_key}", "accept": "text/event-stream"}
         metrics.inc("apiwrapper_upstream_requests_total", labels={"provider": self.name})
@@ -71,18 +146,13 @@ class OpenAICompatProvider(BaseProvider):
             self._client = httpx.AsyncClient(timeout=self._timeout)
         try:
             async with self._client.stream(
-                "POST", url, headers=headers, json=self._payload(request)
+                "POST", url, headers=headers, json=self._payload(request, minimal=minimal)
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", errors="replace")[:500]
-                    retryable = response.status_code in {
-                        401,
-                        403,
-                        408,
-                        409,
-                        425,
-                        429,
-                    } or response.status_code >= 500
+                    # Çok sağlayıcılı filoda tek bir yuvanın 400/404/422/429/5xx
+                    # dönmesi diğer sağlıklı yuvalara failover'ı durdurmamalıdır;
+                    # istek gövdesi zaten `validate_request` ile doğrulanmıştır.
                     metrics.inc(
                         "apiwrapper_upstream_errors_total",
                         labels={"provider": self.name, "status": str(response.status_code)},
@@ -91,15 +161,46 @@ class OpenAICompatProvider(BaseProvider):
                         self.name,
                         f"Provider returned HTTP {response.status_code}: {body}",
                         status_code=response.status_code,
-                        retryable=retryable,
+                        retryable=True,
                         retry_after=response.headers.get("retry-after"),
                     )
 
+                content_type = (response.headers.get("content-type") or "").lower()
+                if "application/json" in content_type:
+                    raw_body = (await response.aread()).decode("utf-8", errors="replace").strip()
+                    if raw_body:
+                        try:
+                            parsed = json.loads(raw_body)
+                        except json.JSONDecodeError as exc:
+                            raise ProviderError(
+                                self.name, "Provider returned malformed JSON body."
+                            ) from exc
+                        if isinstance(parsed, dict):
+                            err_obj = parsed.get("error")
+                            if isinstance(err_obj, dict):
+                                err_msg = str(err_obj.get("message") or err_obj)[:300]
+                                raise ProviderError(
+                                    self.name,
+                                    f"Provider JSON error: {err_msg}",
+                                    status_code=502,
+                                    retryable=True,
+                                )
+                            for event in self._events_from_json_object(parsed):
+                                yield event
+                    return
+
+                json_lines: list[str] = []
+                saw_sse_prefix = False
                 async for line in response.aiter_lines():
-                    line = line.strip()
-                    if not line or line.startswith(":") or not line.startswith("data:"):
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith(":"):
                         continue
-                    raw = line[5:].strip()
+                    if not stripped.startswith("data:"):
+                        if not saw_sse_prefix:
+                            json_lines.append(stripped)
+                        continue
+                    saw_sse_prefix = True
+                    raw = stripped[5:].strip()
                     if raw == "[DONE]":
                         return
                     try:
@@ -110,26 +211,26 @@ class OpenAICompatProvider(BaseProvider):
                         ) from exc
                     if not isinstance(chunk, dict):
                         continue
-                    usage = chunk.get("usage")
-                    choices = chunk.get("choices") or []
-                    if isinstance(choices, list):
-                        for choice in choices:
-                            if not isinstance(choice, dict):
-                                continue
-                            delta = choice.get("delta") or {}
-                            if isinstance(delta, dict):
-                                content = delta.get("content")
-                                if isinstance(content, str) and content:
-                                    yield StreamEvent(EventType.TEXT, text=content)
-                            finish = choice.get("finish_reason")
-                            if finish:
-                                yield StreamEvent(
-                                    EventType.FINISH,
-                                    finish_reason=str(finish),
-                                    usage=usage if isinstance(usage, dict) else {},
-                                )
-                    if isinstance(usage, dict) and not choices:
-                        yield StreamEvent(EventType.FINISH, usage=usage)
+                    err_obj = chunk.get("error")
+                    if isinstance(err_obj, dict):
+                        err_msg = str(err_obj.get("message") or err_obj)[:300]
+                        raise ProviderError(
+                            self.name,
+                            f"Provider stream error: {err_msg}",
+                            status_code=502,
+                            retryable=True,
+                        )
+                    for event in self._events_from_json_object(chunk):
+                        yield event
+
+                if not saw_sse_prefix and json_lines:
+                    try:
+                        parsed = json.loads("".join(json_lines))
+                    except json.JSONDecodeError:
+                        return
+                    if isinstance(parsed, dict):
+                        for event in self._events_from_json_object(parsed):
+                            yield event
         except ProviderError:
             raise
         except httpx.TransportError as exc:
@@ -140,6 +241,23 @@ class OpenAICompatProvider(BaseProvider):
             raise ProviderError(
                 self.name, f"Provider network failure: {type(exc).__name__}"
             ) from exc
+
+    async def stream(self, request: ChatCompletionRequest) -> AsyncIterator[StreamEvent]:
+        if not self.configured:
+            raise ProviderError(self.name, "Provider is not configured.")
+
+        try:
+            async for event in self._stream_once(request, minimal=False):
+                yield event
+            return
+        except ProviderError as exc:
+            # Sağlayıcı opsiyonel parametreleri (temperature, response_format, tools vb.)
+            # 400/422 ile reddederse, aynı yuvada yalın gövdeyle bir kez daha dene.
+            if exc.status_code in {400, 422} and self._has_optional_params(request):
+                async for event in self._stream_once(request, minimal=True):
+                    yield event
+                return
+            raise
 
     async def shutdown(self) -> None:
         if self._owns_client and self._client is not None:

@@ -871,17 +871,31 @@ class CompletionService:
                 )
             query = extract_search_query(request)
             if query:
-                search_provider, results = await self.web_search.search(query)
-                effective_request = inject_web_context(
-                    request, query, results, provider_name=search_provider
-                )
+                try:
+                    search_provider, results = await self.web_search.search(query)
+                    effective_request = inject_web_context(
+                        request, query, results, provider_name=search_provider
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "web_search_fallback_to_fleet",
+                        error_type=type(exc).__name__,
+                    )
+                    effective_request = inject_web_context(
+                        request,
+                        query,
+                        [],
+                        provider_name="arama-gecici-kapali",
+                    )
 
         preferred_order = _TASK_PREFERRED_ORDER.get(entry.id)
         allowed_names: frozenset[str] | None = None
-        if entry.id == "vision" or _has_image_attachment(effective_request):
+        if _has_image_attachment(effective_request):
             allowed_names = _MULTIMODAL_SLOTS
             if preferred_order is None:
                 preferred_order = _TASK_PREFERRED_ORDER["vision"]
+        elif entry.id == "vision":
+            preferred_order = _TASK_PREFERRED_ORDER["vision"]
 
         assert self.fleet is not None  # `_uses_fleet` bunu daraltmaz.
         async for event in self.fleet.stream(

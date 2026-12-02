@@ -49,9 +49,9 @@ GEMINI_MODEL=...
 
 ```env
 GROQ_MODEL=openai/gpt-oss-120b
-GROQ_MODEL_2=qwen/qwen3.8-27b
-NVIDIA_MODEL=deepseek-ai/deepseek-v4.1-flash
-NVIDIA_MODEL_2=meta/llama-3.3-70b-instruct
+GROQ_MODEL_2=openai/gpt-oss-20b
+NVIDIA_MODEL=meta/llama-3.3-70b-instruct
+NVIDIA_MODEL_2=deepseek-ai/deepseek-v4-flash
 CLOUDFLARE_MODEL=@cf/zai-org/glm-4.7-flash
 CLOUDFLARE_MODEL_2=@cf/meta/llama-3.3-70b-instruct-fp8-fast
 GEMINI_MODEL=gemini-3.8-flash

@@ -6,10 +6,10 @@ değerlerinden gelir; burada yazan değerler o env'lerin **beklenen** içeriğid
 
 | Yuva | Sağlayıcı | 1. Yuva Modeli (`*_MODEL`) | 2. Yuva Modeli (`*_MODEL_2`, boşsa 1. ile aynı) | Rol |
 |---|---|---|---|---|
-| `groq-1/2` | Groq | `openai/gpt-oss-120b` | `qwen/qwen3.8-27b` veya `openai/gpt-oss-20b` | Hızlı ve güçlü reasoning; günlük ana taşıyıcı |
-| `nvidia-1/2` | NVIDIA NIM | `deepseek-ai/deepseek-v4.1-flash` veya `meta/llama-3.3-70b-instruct` | `meta/llama-3.3-70b-instruct` | Kararlı sohbet, talimat, kod (`4096` çıkış tavanı) |
-| `cloudflare-1/2` | Cloudflare Workers AI | `@cf/zai-org/glm-4.7-flash` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Kota verimli (10K neuron/gün/hesap) |
-| `gemini-1/2` | Google Gemini | `gemini-3.8-flash` | `gemini-3.5-flash-lite` | Uzun bağlam (1M) + 2. hesapta yüksek RPD (500/gün) |
+| `groq-1/2` | Groq | `openai/gpt-oss-120b` | `openai/gpt-oss-20b` | Hızlı ve güçlü reasoning; günlük ana taşıyıcı (`30 RPM · 1.000 RPD · 8K TPM · 200K TPD`/hesap) |
+| `nvidia-1/2` | NVIDIA NIM | `meta/llama-3.3-70b-instruct` | `deepseek-ai/deepseek-v4-flash` | Kararlı sohbet, kod & 1M bağlam MoE (`4096` çıkış tavanı) |
+| `cloudflare-1/2` | Cloudflare Workers AI | `@cf/zai-org/glm-4.7-flash` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Kota verimli (`10.000 neuron/gün/hesap`, 131K / 24K bağlam) |
+| `gemini-1/2` | Google Gemini | `gemini-3.8-flash` | `gemini-3.5-flash-lite` | Uzun bağlam (1M) + multimodal (`text/image/audio`) — proje bazlı ücretsiz kota |
 | `openrouter-1/2` *(opsiyonel)* | OpenRouter `:free` | `nvidia/nemotron-3-ultra-550b-a55b:free` | `google/gemma-4-31b-it:free` | Kartsız ek yedek (50 RPD/anahtar, 20 RPM) |
 | `web` *(sanal model)* | Exa + Tavily + Serper | Arama sonucu → `fleet` özeti | `EXA_API_KEY_2`, `TAVILY_API_KEY_2` | Canlı haber / güncel durum araması (`/web`, `/takip`) |
 | `fast` / `deep` / `code` / `vision` | Görev profilleri | En uygun yuva sırası seçilir | Otomatik failover korunur | Hız, derin analiz, kod ve görsel (`image_url`) işleri |

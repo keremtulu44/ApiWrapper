@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Collection, Sequence
@@ -86,8 +87,10 @@ class FleetRouter:
     def _cooldown_seconds(cls, error: ProviderError) -> float:
         if error.status_code == 429:
             return cls._retry_after_seconds(error.retry_after, 60.0)
-        if error.status_code in {401, 403}:
+        if error.status_code in {401, 403, 404}:
             return 300.0
+        if error.status_code in {400, 422}:
+            return 120.0
         return 30.0
 
     def _ordered_available(
@@ -167,7 +170,12 @@ class FleetRouter:
     ) -> None:
         state.failures += 1
         state.last_status = error.status_code
-        state.last_error = "network" if error.status_code is None else f"http_{error.status_code}"
+        detail = " ".join(str(error).split())[:220]
+        state.last_error = (
+            "network"
+            if error.status_code is None
+            else f"http_{error.status_code}"
+        )
         cooldown = self._cooldown_seconds(error)
         state.cooldown_until = max(state.cooldown_until, time.monotonic() + cooldown)
         metrics.inc(
@@ -178,9 +186,38 @@ class FleetRouter:
         logger.warning(
             "fleet_provider_failed",
             provider=provider.name,
+            model=getattr(provider, "model", None),
             status=error.status_code,
             retryable=error.retryable,
             cooldown_seconds=round(cooldown, 1),
+            detail=detail,
+        )
+
+    def _last_resort_candidates(
+        self,
+        *,
+        preferred_order: Sequence[str] | None = None,
+        allowed_names: Collection[str] | None = None,
+    ) -> list[BaseProvider]:
+        """Sağlıklı yuva kalmadığında en erken açılacak yuvaları sırayla hazırlar."""
+        candidates = self.providers
+        if allowed_names is not None:
+            allowed = set(allowed_names)
+            candidates = [p for p in candidates if p.name in allowed]
+        if not candidates:
+            return []
+        order_index = (
+            {name: idx for idx, name in enumerate(preferred_order)}
+            if preferred_order
+            else {}
+        )
+        return sorted(
+            candidates,
+            key=lambda p: (
+                1 if self._states[p.name].last_status in {401, 403, 404} else 0,
+                self._states[p.name].cooldown_until,
+                order_index.get(p.name, 999),
+            ),
         )
 
     async def stream(
@@ -194,38 +231,58 @@ class FleetRouter:
             preferred_order=preferred_order,
             allowed_names=allowed_names,
         )
+        if not providers and earliest_retry is not None and earliest_retry <= 10.0:
+            await asyncio.sleep(max(0.05, earliest_retry))
+            providers, earliest_retry = self._ordered_available(
+                preferred_order=preferred_order,
+                allowed_names=allowed_names,
+            )
         if not providers:
-            if earliest_retry is not None:
-                retry = max(1, int(earliest_retry + 0.999))
-                raise APIWrapperError(
-                    "All free fleet providers are cooling down.",
-                    status_code=503,
-                    err_type="upstream_error",
-                    code="fleet_cooldown",
-                    headers={"retry-after": str(retry)},
-                )
+            # Ne olursa olsun yapılandırılmış dış yuva varken isteği içeride öldürme:
+            # son çare olarak en erken açılacak/en az hasarlı yuvaları dışarı dene.
+            providers = self._last_resort_candidates(
+                preferred_order=preferred_order,
+                allowed_names=allowed_names,
+            )
+        if not providers:
             raise UpstreamError("No free fleet provider is configured or available.")
 
         last_error: ProviderError | None = None
         for provider in providers:
             visible = False
-            saw_event = False
+            pending_ws: list[str] = []
             state = self._record_attempt(provider)
             try:
                 async for event in provider.stream(request):
-                    saw_event = True
                     if event.type is EventType.TEXT and event.text:
-                        visible = True
-                    yield event
-                if not saw_event:
-                    raise ProviderError(provider.name, "Provider returned an empty stream.")
+                        if not visible:
+                            if not event.text.strip():
+                                pending_ws.append(event.text)
+                                continue
+                            visible = True
+                            if pending_ws:
+                                yield StreamEvent(
+                                    EventType.TEXT,
+                                    text="".join(pending_ws) + event.text,
+                                )
+                                pending_ws.clear()
+                                continue
+                        yield event
+                        continue
+                    if event.type is not EventType.TEXT and visible:
+                        yield event
+                if not visible:
+                    raise ProviderError(
+                        provider.name,
+                        "Provider returned an empty stream.",
+                        retryable=True,
+                    )
                 self._record_success(provider, state)
                 return
             except ProviderError as exc:
                 last_error = exc
                 self._record_failure(provider, state, exc)
-                # İstemciye metin gittikten sonra başka yanıtla karıştırma. Kalıcı
-                # 4xx de başka sağlayıcıda tekrar edilmemeli.
+                # İstemciye metin gittikten sonra başka yanıtla karıştırma.
                 if visible or not exc.retryable:
                     raise self._api_error(exc) from exc
 
@@ -268,8 +325,13 @@ class FleetRouter:
     def _api_error(error: ProviderError) -> APIWrapperError:
         headers = {"retry-after": error.retry_after} if error.retry_after else None
         status = 429 if error.status_code == 429 else 502
+        detail = " ".join(str(error).split())[:240]
+        message = (
+            f"Provider {error.provider} could not complete the request"
+            + (f" ({detail})." if detail else ".")
+        )
         return APIWrapperError(
-            f"Provider {error.provider} could not complete the request.",
+            message,
             status_code=status,
             err_type="rate_limit_error" if status == 429 else "upstream_error",
             code="upstream_rate_limited" if status == 429 else "upstream_failure",
