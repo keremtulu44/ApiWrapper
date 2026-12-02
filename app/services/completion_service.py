@@ -51,6 +51,11 @@ from app.services.request_queue import (
 )
 from app.services.session_manager import SessionManager
 from app.services.upstream_health import UpstreamHealth
+from app.services.web_search import (
+    WebSearchRouter,
+    extract_search_query,
+    inject_web_context,
+)
 from app.upstream.client import UpstreamClient, error_excerpt
 from app.upstream.exceptions import (
     CircuitOpen,
@@ -257,6 +262,64 @@ class StopSequenceTracker:
         return pending
 
 
+_TASK_PREFERRED_ORDER: dict[str, tuple[str, ...]] = {
+    "fast": (
+        "groq-1",
+        "groq-2",
+        "cloudflare-1",
+        "cloudflare-2",
+        "gemini-2",
+        "nvidia-2",
+        "nvidia-1",
+        "gemini-1",
+        "openrouter-2",
+        "openrouter-1",
+    ),
+    "deep": (
+        "groq-1",
+        "nvidia-1",
+        "gemini-1",
+        "cloudflare-1",
+        "openrouter-1",
+        "groq-2",
+        "nvidia-2",
+        "gemini-2",
+        "cloudflare-2",
+        "openrouter-2",
+    ),
+    "code": (
+        "groq-1",
+        "nvidia-1",
+        "cloudflare-1",
+        "openrouter-1",
+        "groq-2",
+        "nvidia-2",
+        "cloudflare-2",
+        "gemini-1",
+        "gemini-2",
+        "openrouter-2",
+    ),
+    "vision": (
+        "gemini-1",
+        "gemini-2",
+        "openrouter-2",
+        "openrouter-1",
+    ),
+}
+_MULTIMODAL_SLOTS: frozenset[str] = frozenset(
+    {"gemini-1", "gemini-2", "openrouter-1", "openrouter-2"}
+)
+
+
+def _has_image_attachment(request: ChatCompletionRequest) -> bool:
+    for msg in request.messages:
+        if isinstance(msg.content, list):
+            for part in msg.content:
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    return True
+    return False
+
+
 class CompletionService:
     """OpenAI isteğini upstream'e taşıyan ana servis."""
 
@@ -272,6 +335,7 @@ class CompletionService:
         health: UpstreamHealth | None = None,
         lanes: LaneSet | None = None,
         fleet: FleetRouter | None = None,
+        web_search: WebSearchRouter | None = None,
     ) -> None:
         self.settings = settings
         self.upstream = upstream
@@ -279,6 +343,7 @@ class CompletionService:
         self.sessions = sessions
         self.recaptcha = recaptcha
         self.fleet = fleet
+        self.web_search = web_search
         self.accounts = accounts if accounts is not None else AccountPool(settings)
         #: Hesap başına bir hat: sıra + sağlık kaydı (bkz. `app/services/lanes.py`).
         #: Tek hesapta tek hat vardır; bütün tamamlamalar o sıradan geçer.
@@ -796,8 +861,34 @@ class CompletionService:
             if turn.ticket is not None:
                 turn.ticket.touched = True
 
+        effective_request = request
+        entry = self.registry.resolve(request.model)
+        if entry.id == "web":
+            if self.web_search is None or not self.web_search.enabled:
+                raise UpstreamUnavailableError(
+                    "Web search model is not configured (set EXA_API_KEY, "
+                    "TAVILY_API_KEY, or SERPER_API_KEY)."
+                )
+            query = extract_search_query(request)
+            if query:
+                search_provider, results = await self.web_search.search(query)
+                effective_request = inject_web_context(
+                    request, query, results, provider_name=search_provider
+                )
+
+        preferred_order = _TASK_PREFERRED_ORDER.get(entry.id)
+        allowed_names: frozenset[str] | None = None
+        if entry.id == "vision" or _has_image_attachment(effective_request):
+            allowed_names = _MULTIMODAL_SLOTS
+            if preferred_order is None:
+                preferred_order = _TASK_PREFERRED_ORDER["vision"]
+
         assert self.fleet is not None  # `_uses_fleet` bunu daraltmaz.
-        async for event in self.fleet.stream(request):
+        async for event in self.fleet.stream(
+            effective_request,
+            preferred_order=preferred_order,
+            allowed_names=allowed_names,
+        ):
             yield event
 
     async def _target_events(

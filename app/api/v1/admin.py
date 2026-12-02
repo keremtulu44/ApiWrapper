@@ -258,12 +258,20 @@ async def provider_status(request: Request) -> dict[str, Any]:
     """Anahtarları göstermeden filo sırası, sağlık ve sayaçları döndürür."""
     settings = request.app.state.settings
     fleet = getattr(request.app.state, "fleet", None)
+    web_search = getattr(request.app.state, "web_search", None)
+    ask_budget = getattr(request.app.state, "ask_budget", None)
     active = {item["name"]: item for item in (fleet.snapshot() if fleet else [])}
     configured = {
         "groq-1": bool(settings.groq_api_key and settings.groq_model),
-        "groq-2": bool(settings.groq_api_key_2 and settings.groq_model),
+        "groq-2": bool(
+            settings.groq_api_key_2
+            and (settings.groq_model_2.strip() or settings.groq_model)
+        ),
         "nvidia-1": bool(settings.nvidia_api_key and settings.nvidia_model),
-        "nvidia-2": bool(settings.nvidia_api_key_2 and settings.nvidia_model),
+        "nvidia-2": bool(
+            settings.nvidia_api_key_2
+            and (settings.nvidia_model_2.strip() or settings.nvidia_model)
+        ),
         "cloudflare-1": bool(
             settings.cloudflare_api_key
             and settings.cloudflare_account_id
@@ -272,13 +280,45 @@ async def provider_status(request: Request) -> dict[str, Any]:
         "cloudflare-2": bool(
             settings.cloudflare_api_key_2
             and settings.cloudflare_account_id_2
-            and settings.cloudflare_model
+            and (settings.cloudflare_model_2.strip() or settings.cloudflare_model)
         ),
         "gemini-1": bool(settings.gemini_api_key and settings.gemini_model),
-        "gemini-2": bool(settings.gemini_api_key_2 and settings.gemini_model),
+        "gemini-2": bool(
+            settings.gemini_api_key_2
+            and (settings.gemini_model_2.strip() or settings.gemini_model)
+        ),
+        "openrouter-1": bool(
+            settings.openrouter_api_key and settings.openrouter_model
+        ),
+        "openrouter-2": bool(
+            settings.openrouter_api_key_2
+            and (settings.openrouter_model_2.strip() or settings.openrouter_model)
+        ),
+    }
+    models_by_slot = {
+        "groq-1": settings.groq_model or None,
+        "groq-2": (settings.groq_model_2.strip() or settings.groq_model) or None,
+        "nvidia-1": settings.nvidia_model or None,
+        "nvidia-2": (settings.nvidia_model_2.strip() or settings.nvidia_model) or None,
+        "cloudflare-1": settings.cloudflare_model or None,
+        "cloudflare-2": (
+            settings.cloudflare_model_2.strip() or settings.cloudflare_model
+        )
+        or None,
+        "gemini-1": settings.gemini_model or None,
+        "gemini-2": (settings.gemini_model_2.strip() or settings.gemini_model) or None,
+        "openrouter-1": settings.openrouter_model or None,
+        "openrouter-2": (
+            settings.openrouter_model_2.strip() or settings.openrouter_model
+        )
+        or None,
     }
     providers: list[dict[str, Any]] = []
-    for name in settings.provider_order:
+    order = list(settings.provider_order)
+    for slot_name in ("openrouter-1", "openrouter-2"):
+        if configured[slot_name] and slot_name not in order:
+            order.append(slot_name)
+    for name in order:
         if name not in configured or any(item["name"] == name for item in providers):
             continue
         providers.append(
@@ -286,6 +326,7 @@ async def provider_status(request: Request) -> dict[str, Any]:
                 name,
                 {
                     "name": name,
+                    "model": models_by_slot.get(name),
                     "configured": configured[name],
                     "available": False,
                     "reason": "not_configured",
@@ -297,6 +338,11 @@ async def provider_status(request: Request) -> dict[str, Any]:
         "target_fallback": False,
         "strategy": "round_robin_with_cooldown",
         "providers": providers,
+        "web_search": {
+            "enabled": bool(web_search and web_search.enabled),
+            "providers": web_search.snapshot() if web_search else [],
+        },
+        "ask_budget": ask_budget.snapshot() if ask_budget else None,
     }
 
 
@@ -323,6 +369,7 @@ async def effective_config(request: Request) -> dict[str, Any]:
                 "nvidia": settings.nvidia_rpm_per_slot,
                 "cloudflare": settings.cloudflare_rpm_per_slot,
                 "gemini": settings.gemini_rpm_per_slot,
+                "openrouter": settings.openrouter_rpm_per_slot,
             },
             "max_output_tokens": settings.fleet_max_output_tokens,
             # Sağlayıcı tavanı ortak zarftan küçükse gerçek değer buradadır
@@ -332,12 +379,23 @@ async def effective_config(request: Request) -> dict[str, Any]:
                 "nvidia": output_cap(settings, "nvidia"),
                 "cloudflare": output_cap(settings, "cloudflare"),
                 "gemini": output_cap(settings, "gemini"),
+                "openrouter": output_cap(settings, "openrouter"),
             },
             "configured_slots": {
                 "groq": int(bool(settings.groq_api_key and settings.groq_model))
-                + int(bool(settings.groq_api_key_2 and settings.groq_model)),
+                + int(
+                    bool(
+                        settings.groq_api_key_2
+                        and (settings.groq_model_2.strip() or settings.groq_model)
+                    )
+                ),
                 "nvidia": int(bool(settings.nvidia_api_key and settings.nvidia_model))
-                + int(bool(settings.nvidia_api_key_2 and settings.nvidia_model)),
+                + int(
+                    bool(
+                        settings.nvidia_api_key_2
+                        and (settings.nvidia_model_2.strip() or settings.nvidia_model)
+                    )
+                ),
                 "cloudflare": int(
                     bool(
                         settings.cloudflare_api_key
@@ -349,11 +407,31 @@ async def effective_config(request: Request) -> dict[str, Any]:
                     bool(
                         settings.cloudflare_api_key_2
                         and settings.cloudflare_account_id_2
-                        and settings.cloudflare_model
+                        and (
+                            settings.cloudflare_model_2.strip()
+                            or settings.cloudflare_model
+                        )
                     )
                 ),
                 "gemini": int(bool(settings.gemini_api_key and settings.gemini_model))
-                + int(bool(settings.gemini_api_key_2 and settings.gemini_model)),
+                + int(
+                    bool(
+                        settings.gemini_api_key_2
+                        and (settings.gemini_model_2.strip() or settings.gemini_model)
+                    )
+                ),
+                "openrouter": int(
+                    bool(settings.openrouter_api_key and settings.openrouter_model)
+                )
+                + int(
+                    bool(
+                        settings.openrouter_api_key_2
+                        and (
+                            settings.openrouter_model_2.strip()
+                            or settings.openrouter_model
+                        )
+                    )
+                ),
             },
         },
         "quota": {

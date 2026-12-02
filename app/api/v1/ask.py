@@ -159,6 +159,8 @@ class AskRequest(BaseModel):
     system: str | None = None
     #: İsteğe bağlı model adı; verilmezse `ASK_DEFAULT_MODEL`, o da boşsa varsayılan.
     model: str | None = None
+    #: İsteğe bağlı çıktı token sınırı (verilmezse `ASK_MAX_OUTPUT_TOKENS` veya filo zarfı).
+    max_tokens: int | None = None
     #: `prompt` yerine OpenAI biçiminde mesaj listesi.
     messages: list[ChatMessage] | None = None
 
@@ -191,7 +193,15 @@ def build_chat_request(body: AskRequest, settings: Settings) -> ChatCompletionRe
     if system:
         messages.insert(0, ChatMessage(role="system", content=system))
     model = (body.model or settings.ask_default_model or "").strip()
-    return ChatCompletionRequest(model=model, messages=messages, stream=False)
+    max_tokens = body.max_tokens
+    if max_tokens is None and settings.ask_max_output_tokens > 0:
+        max_tokens = settings.ask_max_output_tokens
+    return ChatCompletionRequest(
+        model=model,
+        messages=messages,
+        max_tokens=max_tokens,
+        stream=False,
+    )
 
 
 class AskRunner:
@@ -583,6 +593,30 @@ async def ask(
         chat_request = build_chat_request(body, settings)
         service.registry.resolve(chat_request.model)
         validate_request(chat_request, settings)
+        ask_budget = getattr(request.app.state, "ask_budget", None)
+        if ask_budget is not None:
+            reached_80 = ask_budget.check_and_record(chat_request)
+            if reached_80:
+                alerter: TelegramAlerter | None = getattr(
+                    request.app.state, "alerter", None
+                )
+                tasks: TaskRegistry | None = getattr(request.app.state, "tasks", None)
+                if (
+                    alerter is not None
+                    and tasks is not None
+                    and not source_is_quiet(request.headers.get(SOURCE_HEADER))
+                ):
+                    tasks.spawn(
+                        alerter.notify_event(
+                            "ask_budget_80pct",
+                            (
+                                f"⚠️ Dış /v1/ask günlük kotası %80'e ulaştı: "
+                                f"{ask_budget.used_today}/{ask_budget.daily_limit} mesaj "
+                                f"({ask_budget.chars_today} karakter)."
+                            ),
+                        ),
+                        name="ask-budget-alert",
+                    )
     except APIWrapperError as exc:
         report_rejected(request, exc)
         raise

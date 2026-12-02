@@ -18,6 +18,7 @@ PROVIDER_OUTPUT_CEILING: dict[str, int] = {
     "nvidia": 4_096,  # llama-3.3-70b-instruct: max_tokens 1..4096
     "cloudflare": 131_072,  # glm-4.7-flash: 131.072 bağlam
     "gemini": 65_536,  # gemini-3.8-flash / 2.5-flash: 65.536 çıktı
+    "openrouter": 32_768,  # OpenRouter :free modeller için güvenli tavan
 }
 
 
@@ -32,8 +33,13 @@ def _cloudflare_url(settings: Settings, account_id: str) -> str:
     return settings.cloudflare_base_url.replace("{account_id}", account_id.strip())
 
 
+def _slot_model(primary: str, secondary: str) -> str:
+    """2. yuvada ayrı model tanımlıysa onu, yoksa 1. yuvanın modelini kullan."""
+    return secondary.strip() or primary.strip()
+
+
 def build_fleet_router(settings: Settings) -> FleetRouter | None:
-    """Ortam ayarlarından dört sağlayıcının ikişer hesap yuvasını kur."""
+    """Ortam ayarlarından sağlayıcıların ikişer hesap yuvasını kur."""
     if not settings.fleet_enabled:
         return None
 
@@ -51,7 +57,7 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             name="groq-2",
             base_url=settings.groq_base_url,
             api_key=settings.groq_api_key_2,
-            model=settings.groq_model,
+            model=_slot_model(settings.groq_model, settings.groq_model_2),
             timeout=timeout,
             max_output_tokens=output_cap(settings, "groq"),
         ),
@@ -67,7 +73,7 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             name="nvidia-2",
             base_url=settings.nvidia_base_url,
             api_key=settings.nvidia_api_key_2,
-            model=settings.nvidia_model,
+            model=_slot_model(settings.nvidia_model, settings.nvidia_model_2),
             timeout=timeout,
             max_output_tokens=output_cap(settings, "nvidia"),
         ),
@@ -83,7 +89,7 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             name="cloudflare-2",
             base_url=_cloudflare_url(settings, settings.cloudflare_account_id_2),
             api_key=settings.cloudflare_api_key_2,
-            model=settings.cloudflare_model,
+            model=_slot_model(settings.cloudflare_model, settings.cloudflare_model_2),
             timeout=timeout,
             max_output_tokens=output_cap(settings, "cloudflare"),
         ),
@@ -99,9 +105,25 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             name="gemini-2",
             base_url=settings.gemini_base_url,
             api_key=settings.gemini_api_key_2,
-            model=settings.gemini_model,
+            model=_slot_model(settings.gemini_model, settings.gemini_model_2),
             timeout=timeout,
             max_output_tokens=output_cap(settings, "gemini"),
+        ),
+        OpenAICompatProvider(
+            name="openrouter-1",
+            base_url=settings.openrouter_base_url,
+            api_key=settings.openrouter_api_key,
+            model=settings.openrouter_model,
+            timeout=timeout,
+            max_output_tokens=output_cap(settings, "openrouter"),
+        ),
+        OpenAICompatProvider(
+            name="openrouter-2",
+            base_url=settings.openrouter_base_url,
+            api_key=settings.openrouter_api_key_2,
+            model=_slot_model(settings.openrouter_model, settings.openrouter_model_2),
+            timeout=timeout,
+            max_output_tokens=output_cap(settings, "openrouter"),
         ),
     ]
     configured: list[BaseProvider] = [
@@ -114,6 +136,10 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             and not provider.base_url.endswith("/accounts//ai/v1")
         )
     ]
+    effective_order = list(settings.provider_order)
+    for provider in configured:
+        if provider.name.startswith("openrouter-") and provider.name not in effective_order:
+            effective_order.append(provider.name)
     rpm_limits = {
         **{f"groq-{slot}": settings.groq_rpm_per_slot for slot in (1, 2)},
         **{f"nvidia-{slot}": settings.nvidia_rpm_per_slot for slot in (1, 2)},
@@ -122,10 +148,11 @@ def build_fleet_router(settings: Settings) -> FleetRouter | None:
             for slot in (1, 2)
         },
         **{f"gemini-{slot}": settings.gemini_rpm_per_slot for slot in (1, 2)},
+        **{f"openrouter-{slot}": settings.openrouter_rpm_per_slot for slot in (1, 2)},
     }
     return FleetRouter(
         configured,
-        settings.provider_order,
+        effective_order,
         rpm_per_slot=settings.fleet_rpm_per_slot,
         rpm_limits=rpm_limits,
     )

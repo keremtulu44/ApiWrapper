@@ -14,12 +14,15 @@ bu modda wrapper'a hiçbir istek gönderilmez.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json
+import os
 import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Literal
 
 import httpx
@@ -39,15 +42,63 @@ from app.autopilot.orchestrator import (
 from app.core.diagnostics import format_failure
 from app.core.logging import configure_logging, get_logger
 from app.services.request_queue import SOURCE_HEADER
+from app.services.url_reader import UrlReadError, fetch_url_text
+from app.telegram.briefing import BriefingStore
+from app.telegram.notes import NoteStore
 
 logger = get_logger(__name__)
 
+_MAX_CHAT_HISTORY_MESSAGES = 12
+_MAX_CHAT_HISTORY_CHARS = 10_000
+
+_PROMPT_MODES: dict[str, str] = {
+    "/kisalt": (
+        "Verilen metni ana fikri ve kritik sayıları kaybetmeden "
+        "en fazla 5 kısa, net Türkçe madde halinde özetle."
+    ),
+    "/cevir": (
+        "Verilen metni doğal, akıcı Türkçeye çevir "
+        "(metin zaten Türkçeyse İngilizceye çevir); yalnız çeviriyi yaz."
+    ),
+    "/hizli": (
+        "Doğrudan, kısa ve öz Türkçe yanıt ver; gereksiz giriş, "
+        "tekrar veya dolgu cümlesi yazma."
+    ),
+    "/derin": (
+        "Konuyu teknik, yapılandırılmış ve kapsamlı biçimde analiz et; "
+        "riskleri, alternatifleri ve somut adımları net başlıklarla yaz."
+    ),
+    "/kod": (
+        "Temiz, üretime hazır, hatasız kod yaz veya incele; "
+        "edge case'leri ve varsa kısa kullanım örneğini ekle."
+    ),
+}
+
+_PROMPT_MODE_MODELS: dict[str, str] = {
+    "/kisalt": "fast",
+    "/cevir": "fast",
+    "/hizli": "fast",
+    "/derin": "deep",
+    "/kod": "code",
+}
+
 _HELP = (
     "ApiWrapper botu aktif.\n"
-    "Normal metin gönderin; /v1/chat/completions üzerinden tek turluk yanıt üretilir.\n\n"
-    "🌐 Ücretsiz Sağlayıcı Filosu:\n"
-    "• /saglayicilar — Groq/NVIDIA/Cloudflare/Gemini sağlık, sayaç ve cooldown durumu\n"
-    "• Normal mesajlar ve otopilot Max filoya gider; hedef-site fallback yoktur.\n\n"
+    "Normal metin, fotoğraf, sesli not veya .txt/.log/.md dosyası gönderin; "
+    "ücretsiz filo üzerinden yanıt üretilir (son 6 tur bağlamı hatırlanır).\n\n"
+    "🌐 API Deposu & Ücretsiz Filo:\n"
+    "• /depo — Canlı API Deposu komuta kartı (tek dokunuş butonlar)\n"
+    "• /saglayicilar — Tüm sağlayıcı yuvalarının aktif modeli, sağlığı ve cooldown durumu\n"
+    "• /web <soru> — Canlı web aramalı (Exa/Tavily/Serper) güncel durum/haber yanıtı\n"
+    "• /oku <url> [soru] — Web sayfası/makale/GitHub metnini çekip özetle veya sor\n"
+    "• /takip — Otomatik sabah/akşam /web brifingi (ekle/liste/sil/saat/simdi)\n"
+    "• /not — Kişisel not kasası (ekle/liste/ara/sor/sil)\n"
+    "• /kisalt <metin> · /cevir <metin> — Hızlı özet ve çeviri şablonları\n"
+    "• /hizli <soru> · /derin <soru> · /kod <soru> — Görev bazlı model profili\n"
+    "• /yeni — Telegram sohbet hafızasını sıfırla (yeni konu başlat)\n"
+    "• /kullanim — Günlük filo tüketimi ve /v1/ask dış istek kotası özeti\n"
+    "• Fotoğraf -> multimodal (vision) analizi · Sesli not -> Groq Whisper çözümü.\n"
+    "• Normal mesajlar ve /v1/ask ücretsiz filoya gider; hedef-site fallback yoktur.\n\n"
     "🤖 Otopilot (Model A — Agent Mode Proje):\n"
     "• /agent_curl (veya /curl) — Agent Mode '/input' cURL'ünü yapıştır (+ /bitir)\n"
     "• /agent_test — Bellekteki Agent cURL oturumunun canlı sağlığını tekrar test et\n"
@@ -63,7 +114,7 @@ _HELP = (
     "• /projeler (veya /durum) — Çalışan, sırada bekleyen ve biten projeleri listele\n"
     "• /durum <run_id> — Seçilen projenin tur/hafıza detayını ve Agent linkini gör\n"
     "• /rapor [run_id] — Akşam planını ve Agent sabah teslim özetini gör\n"
-    "• /durdur [run_id | hepsi] — Çalışan/bekleyen projeyi durdur (`hepsi` anında keser)\n"
+    "• /durdur [run_id | hepsi] — Çalışan/bekleyen projeyi durdur (hepsi anında keser)\n"
     "• /temizle [hepsi | bitenler | run_id] — Otopilot işlemlerini durdurup bellekten sil\n"
     "• /sessiz [dk | hepsi] · /sesli · /bildirim — Otopilot bildirim profili\n"
     "• /iptal — Açık cURL/fikir girişini temizle\n\n"
@@ -137,28 +188,26 @@ _CURL_SESSION_TTL_SECONDS = 1800.0
 _MAX_CURL_CHUNKS = 25
 _MAX_CURL_BUFFER_CHARS = 250_000
 
-_TELEGRAM_COMMAND_MENU: tuple[dict[str, str], ...] = (
-    {"command": "start", "description": "Yardım ve erişim durumunu göster"},
-    {"command": "ping", "description": "ApiWrapper bağlantısını kontrol et"},
-    {"command": "saglayicilar", "description": "Ücretsiz filo sağlık ve kotaları"},
-    {"command": "agent_curl", "description": "Agent Mode oturum cURL'ünü yükle"},
-    {"command": "agent_test", "description": "Agent oturumunu canlı doğrula"},
-    {"command": "proje", "description": "Yeni otopilot projesi başlat"},
-    {"command": "menu", "description": "Otopilot kontrol paneli (kart + butonlar)"},
-    {"command": "projeler", "description": "Otopilot projelerini listele"},
-    {"command": "durum", "description": "Aktif proje durumunu göster"},
-    {"command": "rapor", "description": "Proje teslim raporunu göster"},
-    {"command": "sessiz", "description": "Otopilot bildirimlerini sustur"},
-    {"command": "sesli", "description": "Otopilot bildirimlerini tam aç"},
-    {"command": "durdur", "description": "Aktif projeyi durdur"},
-    {"command": "temizle", "description": "Tamamlanan proje kayıtlarını temizle"},
-)
-
 _KNOWN_BOT_COMMANDS: frozenset[str] = frozenset(
     {
         "/start",
         "/help",
+        "/depo",
+        "/hub",
         "/ping",
+        "/web",
+        "/oku",
+        "/takip",
+        "/not",
+        "/kisalt",
+        "/cevir",
+        "/hizli",
+        "/derin",
+        "/kod",
+        "/yeni",
+        "/sifirla_sohbet",
+        "/kullanim",
+        "/kota",
         "/iptal",
         "/cancel",
         "/curl",
@@ -197,7 +246,21 @@ _KNOWN_BOT_COMMANDS: frozenset[str] = frozenset(
     }
 )
 _LONG_ARG_COMMANDS: frozenset[str] = frozenset(
-    {"/agent_curl", "/curl", "/proje", "/baslat"}
+    {
+        "/agent_curl",
+        "/curl",
+        "/proje",
+        "/baslat",
+        "/web",
+        "/oku",
+        "/takip",
+        "/not",
+        "/kisalt",
+        "/cevir",
+        "/hizli",
+        "/derin",
+        "/kod",
+    }
 )
 _CMD_PREFIX_RE = re.compile(r"^\s*(/[^\s@]+)(?:@\S+)?(?:[ \t]+|\r?\n|$)")
 
@@ -399,31 +462,45 @@ def _extract_raw_command_body(raw_text: str) -> str:
 
 
 #: Telegram'ın sol altındaki **komut menüsü** (☰ / "/" düğmesi).
-#: Bot ayağa kalkarken `setMyCommands` ile Telegram'a kaydedilir; böylece yeni
-#: komutlar yazılmadan da görünür. Bot API komut adlarında yalnız `a-z0-9_`
-#: kabul ettiği için `baslangic` gibi Türkçe karaktersiz adlar kullanılır.
+#: `configure_polling()` ve `sync_command_menu()` aynı kaynaktan beslenir;
+#: biri diğerini ezmez. Bot API komut adlarında yalnız `a-z0-9_` kabul eder.
 _MENU_COMMANDS: tuple[tuple[str, str], ...] = (
-    ("start", "Yardım ve komut listesini göster"),
-    ("help", "Yardım ve komut listesini göster"),
+    ("start", "Yardım ve komut kartını göster"),
+    ("depo", "API Deposu canlı durum & tek dokunuş kartı"),
+    ("saglayicilar", "Ücretsiz filo sağlık, model ve cooldown durumu"),
+    ("web", "Canlı web aramalı güncel durum/haber sorgusu"),
+    ("oku", "Web sayfası veya GitHub bağlantısını oku/özetle"),
+    ("takip", "Otomatik sabah/akşam web brifingi yönet"),
+    ("not", "Kişisel not kasası (ekle/liste/ara/sor/sil)"),
+    ("kullanim", "Günlük filo ve /v1/ask kullanım özeti"),
+    ("hizli", "Kısa ve doğrudan yanıt modu (fast)"),
+    ("derin", "Kapsamlı teknik analiz modu (deep)"),
+    ("kod", "Kod yazma ve inceleme modu (code)"),
+    ("kisalt", "Metni kısa maddeler halinde özetle"),
+    ("cevir", "Metni Türkçe/İngilizce doğal çevir"),
+    ("yeni", "Sohbet hafızasını temizle ve yeni konu aç"),
+    ("ping", "Wrapper sağlığını kontrol et"),
+    ("help", "Tüm komut listesini göster"),
     ("menu", "Otopilot kontrol paneli (kart + butonlar)"),
     ("projeler", "Otopilot projelerini listele"),
     ("durum", "Proje detayı: ilerleme, tur, hedef, kanıt"),
-    ("sessiz", "Otopilot bildirimlerini sustur: /sessiz 60 · /sessiz hepsi"),
-    ("sesli", "Otopilot bildirimlerini tam aç (/sesli)"),
-    ("bildirim", "Bildirim profilini göster"),
-    ("curl", "Agent Mode cURL'ünü yapıştır (proje başlatmak için)"),
+    ("proje", "Yeni otopilot projesi başlat"),
+    ("agent_curl", "Agent Mode oturum cURL'ünü yükle"),
+    ("agent_test", "Agent oturumunu canlı doğrula"),
+    ("curl", "Agent Mode cURL'ünü yapıştır (kısa komut)"),
     ("bitir", "Yapıştırılan cURL parçalarını birleştir ve doğrula"),
     ("tur", "Tur emniyet zarfı: /tur oto veya /tur 24"),
     ("sure", "Çalışma süresi (saat): /sure 24"),
-    ("baslangic", "Planlı başlangıç: /baslangic 2026-12-02 09:00"),
+    ("baslangic", "Planlı başlangıç: /baslangic YYYY-AA-GG SS:DD"),
     ("gece", "Yalnız 22:00-07:00 arasında çalıştır"),
     ("simdi", "Bekleyen projeyi şimdi başlat"),
     ("devam", "Yarıda kalan projeyi kaldığı yerden sürdür"),
     ("rapor", "Plan ve teslim raporunu göster"),
     ("durdur", "Projeyi durdur"),
     ("temizle", "Otopilot kayıtlarını temizle"),
-    ("hesaplar", "Max hesaplarının durumunu göster"),
-    ("ping", "Wrapper sağlığını kontrol et"),
+    ("sessiz", "Otopilot bildirimlerini sustur"),
+    ("sesli", "Otopilot bildirimlerini tam aç"),
+    ("bildirim", "Bildirim profilini göster"),
 )
 
 #: Bot API sınırı: açıklama en fazla 256 karakter, tek seferde 100 komut.
@@ -445,6 +522,9 @@ def _menu_command_payload() -> list[dict[str, str]]:
             }
         )
     return payload
+
+
+_TELEGRAM_COMMAND_MENU: tuple[dict[str, str], ...] = tuple(_menu_command_payload())
 
 
 @dataclass(slots=True)
@@ -516,6 +596,7 @@ class TelegramSettings(BaseSettings):
     telegram_poll_timeout: int = Field(default=30, ge=1, le=50)
     telegram_request_timeout: float = Field(default=180.0, gt=0)
     telegram_max_reply_chars: int = Field(default=12000, ge=1000, le=50000)
+    autopilot_state_dir: str = ""
 
     @field_validator("wrapper_base_url")
     @classmethod
@@ -616,11 +697,29 @@ class TelegramBot:
         settings: TelegramSettings,
         telegram: httpx.AsyncClient,
         wrapper: httpx.AsyncClient,
+        *,
+        briefings: BriefingStore | None = None,
+        notes: NoteStore | None = None,
     ) -> None:
         self.settings = settings
         self.telegram = telegram
         self.wrapper = wrapper
         self._sessions: dict[int, _ChatAutopilotSession] = {}
+        self._history: dict[int, list[dict[str, str]]] = {}
+        state_dir = (
+            self.settings.autopilot_state_dir.strip()
+            or os.environ.get("AUTOPILOT_STATE_DIR", "").strip()
+        )
+        if briefings is not None:
+            self.briefings = briefings
+        else:
+            brief_file = (Path(state_dir) / "briefings.json") if state_dir else None
+            self.briefings = BriefingStore(state_file=brief_file)
+        if notes is not None:
+            self.notes = notes
+        else:
+            notes_file = (Path(state_dir) / "notes.json") if state_dir else None
+            self.notes = NoteStore(state_file=notes_file)
 
     def _session(self, chat_id: int) -> _ChatAutopilotSession:
         sess = self._sessions.get(chat_id)
@@ -708,7 +807,9 @@ class TelegramBot:
             return None
         if (
             file_name
-            and not file_name.endswith((".txt", ".curl", ".sh", ".cmd", ".bat"))
+            and not file_name.endswith(
+                (".txt", ".md", ".log", ".csv", ".json", ".curl", ".sh", ".cmd", ".bat")
+            )
             and not mime_type.startswith("text/")
         ):
             return None
@@ -737,6 +838,164 @@ class TelegramBot:
                 "telegram_document_fetch_failed", error_type=type(exc).__name__
             )
             return None
+
+    async def _download_audio_file(
+        self, audio: dict[str, Any]
+    ) -> tuple[bytes, str, str] | None:
+        """Telegram sesli notunu (`voice`/`audio`) indirir."""
+        file_id = audio.get("file_id")
+        file_size = int(audio.get("file_size") or 0)
+        if not isinstance(file_id, str) or not file_id.strip():
+            return None
+        if file_size > 20 * 1024 * 1024:
+            return None
+        file_name = str(audio.get("file_name") or "").strip() or "voice.ogg"
+        mime_type = str(audio.get("mime_type") or "").strip() or "audio/ogg"
+        try:
+            meta_resp = await self.telegram.get(
+                f"{self.telegram_api_url}/getFile",
+                params={"file_id": file_id.strip()},
+            )
+            if meta_resp.status_code != 200:
+                return None
+            result = meta_resp.json().get("result") or {}
+            file_path = str(result.get("file_path") or "").strip()
+            if not file_path:
+                return None
+            token = self.settings.telegram_bot_token.strip()
+            file_resp = await self.telegram.get(
+                f"https://api.telegram.org/file/bot{token}/{file_path}"
+            )
+            if file_resp.status_code != 200:
+                return None
+            return file_resp.content, file_name, mime_type
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("telegram_audio_fetch_failed", error_type=type(exc).__name__)
+            return None
+
+    async def _handle_voice_message(
+        self, chat_id: int, audio: dict[str, Any], caption: str
+    ) -> None:
+        """Sesli notu Groq Whisper ile metne döker ve isteğe/özete çevirir."""
+        downloaded = await self._download_audio_file(audio)
+        if downloaded is None:
+            await self.send_text(
+                chat_id,
+                "Ses dosyası indirilemedi veya 20 MB sınırını aşıyor.",
+            )
+            return
+        audio_bytes, filename, mime_type = downloaded
+        try:
+            resp = await self.wrapper.post(
+                "/v1/audio/transcriptions",
+                data={"model": "whisper-large-v3-turbo"},
+                files={"file": (filename, audio_bytes, mime_type)},
+            )
+        except httpx.HTTPError as exc:
+            logger.warning("telegram_audio_wrapper_failed", error_type=type(exc).__name__)
+            await self.send_text(
+                chat_id, "Ses çözümleme servisine ulaşılamadı."
+            )
+            return
+        if resp.status_code != 200:
+            code = wrapper_error_code(resp)
+            await self.send_text(chat_id, format_failure(resp.status_code, code or None))
+            return
+        try:
+            transcript = str(resp.json().get("text") or "").strip()
+        except (ValueError, AttributeError):
+            await self.send_text(chat_id, "Ses çözümleme yanıtı okunamadı.")
+            return
+        if not transcript:
+            await self.send_text(chat_id, "Ses kaydında çözümlenecek konuşma bulunamadı.")
+            return
+
+        if caption:
+            prompt = f"{caption}\n\n[Sesli Not Metni]\n{transcript}"
+            await self.ask_wrapper(chat_id, prompt)
+            return
+
+        summary_prompt = (
+            "Aşağıdaki sesli not metnini kısaca özetle ve varsa somut "
+            "yapılacak maddeleri çıkar:\n\n"
+            f"{transcript}"
+        )
+        await self.send_text(chat_id, f"🎙️ Çözümlenen metin:\n{transcript}")
+        await self.ask_wrapper(
+            chat_id,
+            summary_prompt,
+            model="fast",
+            system=_PROMPT_MODES["/hizli"],
+        )
+
+    async def _download_photo_as_data_url(
+        self, photos: list[Any]
+    ) -> str | None:
+        """Telegram fotoğraf listesindeki en net görseli `data:` URL olarak indirir."""
+        candidates = [
+            p
+            for p in photos
+            if isinstance(p, dict) and isinstance(p.get("file_id"), str)
+        ]
+        if not candidates:
+            return None
+        best = max(candidates, key=lambda p: int(p.get("file_size") or 0))
+        file_id = str(best.get("file_id") or "").strip()
+        file_size = int(best.get("file_size") or 0)
+        if not file_id or file_size > 10 * 1024 * 1024:
+            return None
+        try:
+            meta_resp = await self.telegram.get(
+                f"{self.telegram_api_url}/getFile",
+                params={"file_id": file_id},
+            )
+            if meta_resp.status_code != 200:
+                return None
+            result = meta_resp.json().get("result") or {}
+            file_path = str(result.get("file_path") or "").strip()
+            if not file_path:
+                return None
+            token = self.settings.telegram_bot_token.strip()
+            file_resp = await self.telegram.get(
+                f"https://api.telegram.org/file/bot{token}/{file_path}"
+            )
+            if file_resp.status_code != 200 or not file_resp.content:
+                return None
+            lower = file_path.lower()
+            mime = "image/png" if lower.endswith(".png") else "image/jpeg"
+            if lower.endswith(".webp"):
+                mime = "image/webp"
+            b64 = base64.b64encode(file_resp.content[: 10 * 1024 * 1024]).decode("ascii")
+            return f"data:{mime};base64,{b64}"
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("telegram_photo_fetch_failed", error_type=type(exc).__name__)
+            return None
+
+    async def _handle_photo_message(
+        self, chat_id: int, photos: list[Any], caption: str
+    ) -> None:
+        """Fotoğraf/ekran görüntüsünü multimodal (`model="vision"`) yuvalara gönderir."""
+        data_url = await self._download_photo_as_data_url(photos)
+        if data_url is None:
+            await self.send_text(
+                chat_id,
+                "Fotoğraf indirilemedi veya 10 MB sınırını aşıyor.",
+            )
+            return
+        question = caption or (
+            "Bu görseli incele: varsa metin, hata mesajı, sayısal veri veya grafiği "
+            "net Türkçe maddeler halinde açıkla ve özetle."
+        )
+        content_parts: list[dict[str, Any]] = [
+            {"type": "text", "text": question},
+            {"type": "image_url", "image_url": {"url": data_url}},
+        ]
+        await self.ask_wrapper(
+            chat_id,
+            question,
+            model="vision",
+            user_content=content_parts,
+        )
 
     # --------------------------------------------------- buton (callback) akışı
     async def _answer_callback(
@@ -805,9 +1064,9 @@ class TelegramBot:
                 await _ack("Devam için taze Agent cURL gerekir.")
                 await self.send_text(
                     chat_id,
-                    "▶️ Bu koşuyu sürdürmek için taze Agent cURL'ü `/devam "
-                    f"{run_id}` ile birlikte gönderin:\n"
-                    f"`/devam {run_id}` yazıp altına cURL'ü yapıştırın "
+                    f"▶️ Bu koşuyu sürdürmek için taze Agent cURL'ü /devam {run_id} "
+                    "ile birlikte gönderin:\n"
+                    f"/devam {run_id} yazıp altına cURL'ü yapıştırın "
                     "(veya önce /curl ile yükleyip sonra /devam yazın).",
                 )
             elif action == "simdi" and run_id:
@@ -819,6 +1078,32 @@ class TelegramBot:
             elif action == "projeler":
                 await _ack()
                 await self._list_projects(chat_id)
+            elif action == "depo":
+                await _ack("Komuta kartı güncelleniyor…")
+                await self._show_hub_card(chat_id)
+            elif action == "saglayicilar":
+                await _ack("Filo durumu çekiliyor…")
+                await self._show_provider_status(chat_id)
+            elif action == "kullanim":
+                await _ack("Kullanım özeti hazırlanıyor…")
+                await self._show_usage_summary(chat_id)
+            elif action == "takip":
+                await _ack()
+                await self._handle_briefing_command(chat_id, "liste")
+            elif action == "takip_simdi":
+                await _ack("Web brifingi hazırlanıyor…")
+                await self._handle_briefing_command(chat_id, "simdi")
+            elif action == "not":
+                await _ack()
+                await self._handle_notes_command(chat_id, "liste")
+            elif action == "yeni":
+                self._history.pop(chat_id, None)
+                await _ack("Sohbet hafızası temizlendi.")
+                await self.send_text(
+                    chat_id,
+                    "🧹 Sohbet hafızası sıfırlandı. Yeni bir konuyla devam edebilirsiniz.",
+                    reply_markup=self._hub_quick_keyboard(),
+                )
             elif action in {"sessiz", "sesli"}:
                 await _ack()
                 await self._handle_notification_mode(
@@ -960,12 +1245,13 @@ class TelegramBot:
 
         await self.send_text(
             chat_id,
-            "🎛️ **OTOPİLOT KONTROL PANELİ**\n"
+            "🎛️ OTOPİLOT KONTROL PANELİ\n"
             f"Çalışan: {active_count} · Kayıtlı: {len(runs)}\n"
             "Karttaki butonlarla tek dokunuşta yönetin.",
             reply_markup={"inline_keyboard": [[
                 {"text": "📋 Tüm liste", "callback_data": "r:projeler:-"},
                 {"text": "🔔 / 🌙", "callback_data": "r:sessiz:-"},
+                {"text": "🏠 Depo", "callback_data": "r:depo:-"},
             ]]},
         )
         live = [
@@ -992,7 +1278,14 @@ class TelegramBot:
 
         raw_text = message.get("text")
         document = message.get("document")
-        if not isinstance(raw_text, str) and not isinstance(document, dict):
+        voice = message.get("voice") or message.get("audio")
+        photo = message.get("photo")
+        if (
+            not isinstance(raw_text, str)
+            and not isinstance(document, dict)
+            and not isinstance(voice, dict)
+            and not isinstance(photo, list)
+        ):
             return
 
         allowed = self.settings.allowed_chat_ids
@@ -1008,6 +1301,16 @@ class TelegramBot:
             return
         if chat_id not in allowed:
             logger.warning("telegram_message_ignored", reason="chat_not_allowed")
+            return
+
+        if not isinstance(raw_text, str) and isinstance(voice, dict):
+            caption = str(message.get("caption") or "").strip()
+            await self._handle_voice_message(chat_id, voice, caption)
+            return
+
+        if not isinstance(raw_text, str) and isinstance(photo, list):
+            caption = str(message.get("caption") or "").strip()
+            await self._handle_photo_message(chat_id, photo, caption)
             return
 
         if not isinstance(raw_text, str) and isinstance(document, dict):
@@ -1045,7 +1348,14 @@ class TelegramBot:
                 # Menü kaydı düşmüşse (bot yeniden deploy edildi vb.) burada tazelenir;
                 # başarısızlık yardım yanıtını engellemez.
                 await self.sync_command_menu()
-                await self.send_text(chat_id, _HELP)
+                await self.send_text(
+                    chat_id,
+                    _HELP,
+                    reply_markup=self._hub_quick_keyboard(),
+                )
+                return
+            if command in {"/depo", "/hub"}:
+                await self._show_hub_card(chat_id)
                 return
             if command == "/ping":
                 await self.ping(chat_id)
@@ -1059,6 +1369,50 @@ class TelegramBot:
                 return
             if command == "/saglayicilar":
                 await self._show_provider_status(chat_id)
+                return
+            if command in {"/kullanim", "/kota"}:
+                await self._show_usage_summary(chat_id)
+                return
+            if command == "/web":
+                if not arg:
+                    await self.send_text(
+                        chat_id,
+                        "Kullanım: /web <güncel durum veya haber sorusu>\n"
+                        "Örnek: /web Şu an Bitcoin ve altın piyasasında durum nasıl?",
+                    )
+                    return
+                await self.ask_wrapper(chat_id, arg, model="web")
+                return
+            if command == "/takip":
+                await self._handle_briefing_command(chat_id, arg)
+                return
+            if command == "/oku":
+                await self._handle_read_url_command(chat_id, arg)
+                return
+            if command == "/not":
+                await self._handle_notes_command(chat_id, arg)
+                return
+            if command in {"/yeni", "/sifirla_sohbet"}:
+                self._history.pop(chat_id, None)
+                await self.send_text(
+                    chat_id,
+                    "🧹 Sohbet hafızası sıfırlandı. Yeni bir konuyla devam edebilirsiniz.",
+                )
+                return
+            if command in _PROMPT_MODES:
+                if not arg:
+                    await self.send_text(
+                        chat_id,
+                        f"Kullanım: {command} <metin veya soru> "
+                        "(ya da .txt/.log dosyasının açıklamasına yazın).",
+                    )
+                    return
+                await self.ask_wrapper(
+                    chat_id,
+                    arg,
+                    model=_PROMPT_MODE_MODELS.get(command),
+                    system=_PROMPT_MODES[command],
+                )
                 return
             if command == "/upstream_curl":
                 await self._handle_upstream_curl_command(
@@ -1167,7 +1521,7 @@ class TelegramBot:
             await self._start_autopilot_with_idea(chat_id, sess, text)
             return
 
-        await self.ask_wrapper(chat_id, text)
+        await self.ask_wrapper(chat_id, text, use_history=True)
 
     # ------------------------------------------------- Canlı Max Yuva & Agent cURL akışı
     async def _handle_upstream_curl_command(
@@ -1282,6 +1636,82 @@ class TelegramBot:
             "Agent Mode projelerinde kullanabilirsiniz.",
         )
 
+    @staticmethod
+    def _hub_quick_keyboard() -> dict[str, Any]:
+        """API Deposu kartları için tek dokunuş inline buton seti."""
+        return {
+            "inline_keyboard": [
+                [
+                    {"text": "🌐 Filo & Modeller", "callback_data": "r:saglayicilar:-"},
+                    {"text": "📊 Kullanım & Kota", "callback_data": "r:kullanim:-"},
+                ],
+                [
+                    {"text": "🗞️ Takip Brifing", "callback_data": "r:takip:-"},
+                    {"text": "📒 Not Kasası", "callback_data": "r:not:-"},
+                ],
+                [
+                    {"text": "⚡ Şimdi Brifing", "callback_data": "r:takip_simdi:-"},
+                    {"text": "🧹 Yeni Sohbet", "callback_data": "r:yeni:-"},
+                ],
+            ]
+        }
+
+    async def _show_hub_card(self, chat_id: int) -> None:
+        """`/depo`: API Deposu canlı durum + hızlı işlem butonları kartı."""
+        lines = ["🏠 API DEPOSU KOMUTA KARTI"]
+        try:
+            response = await self.wrapper.get("/v1/admin/providers")
+        except httpx.HTTPError:
+            response = None
+        if response is not None and response.status_code == 200:
+            try:
+                data = response.json()
+            except (ValueError, AttributeError):
+                data = {}
+            providers = [p for p in (data.get("providers") or []) if isinstance(p, dict)]
+            configured = [p for p in providers if p.get("configured")]
+            ready = [p for p in configured if p.get("available")]
+            lines.append(
+                f"• LLM Filosu: {len(ready)}/{len(configured)} yuva hazır "
+                f"(toplam {len(providers)} yuva)"
+            )
+            web_info = data.get("web_search")
+            if isinstance(web_info, dict) and web_info.get("enabled"):
+                w_names = ", ".join(
+                    str(p.get("name") or "")
+                    for p in (web_info.get("providers") or [])
+                    if isinstance(p, dict) and p.get("name")
+                )
+                lines.append(f"• Web Arama (/web): aktif ({w_names})")
+            else:
+                lines.append("• Web Arama (/web): kapalı")
+            ask_budget = data.get("ask_budget")
+            if isinstance(ask_budget, dict):
+                used = int(ask_budget.get("used_today") or 0)
+                limit = ask_budget.get("daily_limit")
+                limit_txt = f"{used}/{limit}" if limit else f"{used} (sınırsız)"
+                lines.append(f"• Dış /v1/ask kotası: {limit_txt}")
+        else:
+            lines.append("• Wrapper durumu şu an okunamadı (/ping ile kontrol edin).")
+
+        cfg = self.briefings.get(chat_id)
+        notes_count = len(self.notes.list_notes(chat_id))
+        hist_turns = len(self._history.get(chat_id) or []) // 2
+        times_txt = ", ".join(cfg.times) if cfg.times else "kapalı"
+        lines.extend(
+            [
+                f"• Takip brifingi (/takip): {len(cfg.topics)} konu · TR {times_txt}",
+                f"• Not kasası (/not): {notes_count} kayıt · Sohbet hafızası: {hist_turns}/6 tur",
+                "",
+                "Hızlı komutlar: /web <soru> · /oku <url> · /hizli · /derin · /kod",
+            ]
+        )
+        await self.send_text(
+            chat_id,
+            "\n".join(lines),
+            reply_markup=self._hub_quick_keyboard(),
+        )
+
     async def _show_provider_status(self, chat_id: int) -> None:
         """Ücretsiz filo durumunu secret göstermeden okunur biçimde sun."""
         try:
@@ -1304,21 +1734,119 @@ class TelegramBot:
             if not isinstance(item, dict):
                 continue
             name = str(item.get("name") or "?").upper()
+            model_id = str(item.get("model") or "").strip()
+            model_tag = f" ({model_id})" if model_id else ""
             if not item.get("configured"):
-                lines.append(f"• {name}: yapılandırılmadı")
+                lines.append(f"• {name}{model_tag}: yapılandırılmadı")
                 continue
             if item.get("available"):
                 status = "hazır"
             else:
                 wait = float(item.get("cooldown_remaining_seconds") or 0.0)
                 status = f"cooldown {int(wait + 0.999)} sn" if wait > 0 else "kullanılamıyor"
+            attempts = int(item.get("daily_attempts") or 0)
+            successes = int(item.get("successes") or 0)
+            failures = int(item.get("failures") or 0)
             lines.append(
-                f"• {name}: {status} · bugün {int(item.get('daily_attempts') or 0)} deneme · "
-                f"başarı {int(item.get('successes') or 0)} · hata {int(item.get('failures') or 0)}"
+                f"• {name}{model_tag}: {status} · bugün {attempts} deneme · "
+                f"başarı {successes} · hata {failures}"
             )
         if len(lines) == 1:
             lines.append("• Yapılandırılmış sağlayıcı yok.")
-        await self.send_text(chat_id, "\n".join(lines))
+        web_info = data.get("web_search")
+        if isinstance(web_info, dict):
+            web_providers = web_info.get("providers") or []
+            if web_info.get("enabled") and isinstance(web_providers, list):
+                names = ", ".join(
+                    str(p.get("name") or "")
+                    for p in web_providers
+                    if isinstance(p, dict) and p.get("name")
+                )
+                lines.append(f"\n🔎 Web arama (/web): aktif ({names})")
+            else:
+                lines.append("\n🔎 Web arama (/web): kapalı (EXA/TAVILY/SERPER anahtarı yok)")
+        await self.send_text(
+            chat_id,
+            "\n".join(lines),
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "🔄 Yenile", "callback_data": "r:saglayicilar:-"},
+                        {"text": "📊 Kullanım", "callback_data": "r:kullanim:-"},
+                    ],
+                    [
+                        {"text": "🏠 Komuta Kartı", "callback_data": "r:depo:-"},
+                    ],
+                ]
+            },
+        )
+
+    async def _show_usage_summary(self, chat_id: int) -> None:
+        """Günlük API deposu tüketimi ve `/v1/ask` dış istek kotası özeti."""
+        try:
+            response = await self.wrapper.get("/v1/admin/providers")
+        except httpx.HTTPError as exc:
+            logger.warning("telegram_usage_summary_failed", error_type=type(exc).__name__)
+            await self.send_text(chat_id, "Kullanım özetine ulaşılamadı.")
+            return
+        if response.status_code != 200:
+            await self.send_text(chat_id, f"Kullanım özeti HTTP {response.status_code} döndürdü.")
+            return
+        try:
+            data = response.json()
+        except (ValueError, AttributeError):
+            await self.send_text(chat_id, "Kullanım yanıtı okunamadı.")
+            return
+        providers = [p for p in (data.get("providers") or []) if isinstance(p, dict)]
+        configured = [p for p in providers if p.get("configured")]
+        total_today = sum(int(p.get("daily_attempts") or 0) for p in configured)
+        lines = [
+            "📊 API Deposu Günlük Kullanım Özeti (UTC)",
+            (
+                f"• Aktif LLM yuvası: {len(configured)}/{len(providers)} · "
+                f"Bugün toplam deneme: {total_today}"
+            ),
+        ]
+        for p in configured:
+            model_id = str(p.get("model") or "-")
+            attempts = int(p.get("daily_attempts") or 0)
+            successes = int(p.get("successes") or 0)
+            failures = int(p.get("failures") or 0)
+            lines.append(
+                f"  - {str(p.get('name') or '?').upper()} [{model_id}]: "
+                f"bugün {attempts} · toplam {successes} ok / {failures} hata"
+            )
+        ask_budget = data.get("ask_budget")
+        if isinstance(ask_budget, dict):
+            used = int(ask_budget.get("used_today") or 0)
+            limit = ask_budget.get("daily_limit")
+            max_chars = ask_budget.get("max_prompt_chars")
+            chars_today = int(ask_budget.get("chars_today") or 0)
+            limit_txt = f"{used}/{limit}" if limit else f"{used} (sınırsız)"
+            char_txt = f" · max {max_chars} krk/mesaj" if max_chars else ""
+            lines.append(
+                f"\n📥 Dış /v1/ask trafiği: {limit_txt} mesaj · {chars_today} karakter{char_txt}"
+            )
+        web_info = data.get("web_search")
+        if isinstance(web_info, dict) and web_info.get("enabled"):
+            web_list = [w for w in (web_info.get("providers") or []) if isinstance(w, dict)]
+            web_today = sum(int(w.get("daily_attempts") or 0) for w in web_list)
+            lines.append(f"🔎 Web arama (/web): bugün {web_today} sorgu")
+        await self.send_text(
+            chat_id,
+            "\n".join(lines),
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": "🔄 Yenile", "callback_data": "r:kullanim:-"},
+                        {"text": "🌐 Filo Sağlık", "callback_data": "r:saglayicilar:-"},
+                    ],
+                    [
+                        {"text": "🏠 Komuta Kartı", "callback_data": "r:depo:-"},
+                    ],
+                ]
+            },
+        )
 
     async def _show_accounts_status(self, chat_id: int) -> None:
         try:
@@ -1640,9 +2168,9 @@ class TelegramBot:
             f"• Tur Planı: {turn_label}\n"
             f"• Çalışma Zamanı: {schedule_label}"
             f"{warn_block}\n\n"
-            "✏️ Şimdi yaptırmak istediğiniz **proje fikrini** yazıp gönderin\n"
+            "✏️ Şimdi yaptırmak istediğiniz proje fikrini yazıp gönderin\n"
             "🔄 (Yarıda kalan aynı projeyi sürdürmek için fikir yazmadan "
-            "`/devam` veya hemen başlatmak için `/devam simdi` yazabilirsiniz).",
+            "/devam veya hemen başlatmak için /devam simdi yazabilirsiniz).",
             disable_preview=True,
         )
 
@@ -2763,10 +3291,54 @@ class TelegramBot:
             + (" (hazır değil)" if response.status_code != 200 else " (çalışıyor)"),
         )
 
-    async def ask_wrapper(self, chat_id: int, prompt: str) -> None:
+    def _history_for_prompt(self, chat_id: int) -> list[dict[str, str]]:
+        items = self._history.get(chat_id) or []
+        if not items:
+            return []
+        selected: list[dict[str, str]] = []
+        total_chars = 0
+        for msg in reversed(items[-_MAX_CHAT_HISTORY_MESSAGES:]):
+            msg_len = len(msg.get("content") or "")
+            if total_chars + msg_len > _MAX_CHAT_HISTORY_CHARS:
+                break
+            selected.append(msg)
+            total_chars += msg_len
+        selected.reverse()
+        return selected
+
+    def _record_history(self, chat_id: int, prompt: str, reply: str) -> None:
+        if not prompt.strip() or not reply.strip():
+            return
+        hist = self._history.setdefault(chat_id, [])
+        hist.append({"role": "user", "content": prompt[:4000]})
+        hist.append({"role": "assistant", "content": reply[:4000]})
+        if len(hist) > _MAX_CHAT_HISTORY_MESSAGES:
+            del hist[:-_MAX_CHAT_HISTORY_MESSAGES]
+
+    async def ask_wrapper(
+        self,
+        chat_id: int,
+        prompt: str,
+        *,
+        model: str | None = None,
+        system: str | None = None,
+        use_history: bool = False,
+        user_content: str | list[dict[str, Any]] | None = None,
+    ) -> None:
+        messages: list[dict[str, Any]] = []
+        if system and system.strip():
+            messages.append({"role": "system", "content": system.strip()})
+        if use_history:
+            messages.extend(self._history_for_prompt(chat_id))
+        messages.append(
+            {
+                "role": "user",
+                "content": user_content if user_content is not None else prompt,
+            }
+        )
         payload = {
-            "model": self.settings.telegram_model,
-            "messages": [{"role": "user", "content": prompt}],
+            "model": model or self.settings.telegram_model,
+            "messages": messages,
             "stream": False,
         }
         try:
@@ -2800,7 +3372,248 @@ class TelegramBot:
         if not isinstance(content, str):
             await self.send_text(chat_id, "Wrapper metin yerine beklenmeyen içerik döndürdü.")
             return
+        if use_history and user_content is None:
+            self._record_history(chat_id, prompt, content)
         await self.send_text(chat_id, content)
+
+    async def _handle_read_url_command(self, chat_id: int, arg: str) -> None:
+        """`/oku <url> [soru]`: SSRF korumalı web sayfası okuyucu + özet/soru-cevap."""
+        tokens = arg.strip().split(maxsplit=1)
+        if not tokens or not tokens[0]:
+            await self.send_text(
+                chat_id,
+                "Kullanım: /oku <https://adres> [isteğe bağlı soru]\n"
+                "Örnek: /oku https://github.com/fastapi/fastapi Ana yenilikler neler?",
+            )
+            return
+        url = tokens[0].strip()
+        question = (
+            tokens[1].strip()
+            if len(tokens) > 1 and tokens[1].strip()
+            else "Bu sayfanın ana fikrini ve önemli noktalarını kısa, net Türkçe maddelerle özetle."
+        )
+        try:
+            page = await fetch_url_text(url)
+        except UrlReadError as exc:
+            await self.send_text(chat_id, f"⚠️ Sayfa okunamadı: {exc}")
+            return
+
+        header = f"Başlık: {page.title}\n" if page.title else ""
+        trunc = "\n[Not: uzun sayfa kısaltıldı]" if page.truncated else ""
+        prompt = (
+            f"Kaynak URL: {page.url}\n{header}\n"
+            f"İstek: {question}\n\n"
+            f"--- SAYFA İÇERİĞİ ---\n{page.text}{trunc}"
+        )
+        await self.ask_wrapper(
+            chat_id,
+            prompt,
+            model="deep" if len(page.text) > 6000 else "fast",
+            system=(
+                "Yalnız aşağıda verilen sayfa içeriğine dayanarak yanıt ver; "
+                "sayfada olmayan bilgi uydurma."
+            ),
+        )
+
+    async def _handle_notes_command(self, chat_id: int, arg: str) -> None:
+        """`/not`: kişisel bilgi/not kasası yönetimi ve notlar üzerinden soru-cevap."""
+        tokens = arg.strip().split(maxsplit=1)
+        sub = tokens[0].lower() if tokens else "liste"
+        rest = tokens[1].strip() if len(tokens) > 1 else ""
+
+        if sub in {"liste", "list"}:
+            notes = self.notes.list_notes(chat_id)
+            notes_markup = {
+                "inline_keyboard": [
+                    [
+                        {"text": "🔄 Yenile", "callback_data": "r:not:-"},
+                        {"text": "🏠 Komuta Kartı", "callback_data": "r:depo:-"},
+                    ]
+                ]
+            }
+            if not notes:
+                await self.send_text(
+                    chat_id,
+                    "📒 Henüz kayıtlı not yok.\n"
+                    "Komutlar: /not ekle <metin> · /not ara <kelime> · "
+                    "/not sor <soru> · /not sil <no|hepsi>",
+                    reply_markup=notes_markup,
+                )
+                return
+            lines = [f"📒 Kişisel Not Kasası ({len(notes)} kayıt):"]
+            for idx, item in enumerate(notes, start=1):
+                lines.append(f"{idx}. {item.text} ({item.created_at})")
+            lines.append(
+                "\nKomutlar: /not ekle <metin> · /not ara <kelime> · "
+                "/not sor <soru> · /not sil <no|hepsi>"
+            )
+            await self.send_text(chat_id, "\n".join(lines), reply_markup=notes_markup)
+            return
+
+        if sub in {"ekle", "add"}:
+            ok, msg = self.notes.add_note(chat_id, rest)
+            if ok:
+                count = len(self.notes.list_notes(chat_id))
+                await self.send_text(
+                    chat_id, f"📝 Not kaydedildi (#{count}): {msg}"
+                )
+            else:
+                await self.send_text(chat_id, msg)
+            return
+
+        if sub in {"ara", "search", "bul"}:
+            matches = self.notes.search_notes(chat_id, rest)
+            if not matches:
+                await self.send_text(chat_id, "🔎 Eşleşen not bulunamadı.")
+                return
+            lines = [f"🔎 Bulunan notlar ({len(matches)}):"]
+            for idx, item in matches[:15]:
+                lines.append(f"{idx}. {item.text}")
+            await self.send_text(chat_id, "\n".join(lines))
+            return
+
+        if sub in {"sor", "ask"}:
+            if not rest:
+                await self.send_text(chat_id, "Kullanım: /not sor <sorunuz>")
+                return
+            context = self.notes.build_qa_context(chat_id)
+            if not context:
+                await self.send_text(
+                    chat_id, "Önce /not ekle <metin> ile en az bir not ekleyin."
+                )
+                return
+            prompt = f"Soru: {rest}\n\n--- KAYITLI NOTLARIM ---\n{context}"
+            await self.ask_wrapper(
+                chat_id,
+                prompt,
+                model="fast",
+                system=(
+                    "Yalnız kullanıcının aşağıda verdiği kayıtlı notlara dayanarak "
+                    "kısa ve net yanıt ver; notlarda yoksa açıkça belirt."
+                ),
+            )
+            return
+
+        if sub in {"sil", "del", "remove"}:
+            _ok, msg = self.notes.remove_note(chat_id, rest)
+            await self.send_text(chat_id, msg)
+            return
+
+        # `/not <doğrudan metin>` yazılırsa hızlıca not ekle
+        ok, msg = self.notes.add_note(chat_id, arg)
+        if ok:
+            count = len(self.notes.list_notes(chat_id))
+            await self.send_text(chat_id, f"📝 Not kaydedildi (#{count}): {msg}")
+        else:
+            await self.send_text(chat_id, msg)
+
+    async def _handle_briefing_command(self, chat_id: int, arg: str) -> None:
+        """`/takip`: sabah/akşam otomatik `/web` brifingi yönetimi."""
+        tokens = arg.strip().split(maxsplit=1)
+        sub = tokens[0].lower() if tokens else "liste"
+        rest = tokens[1].strip() if len(tokens) > 1 else ""
+
+        if sub in {"liste", "list", "durum"}:
+            cfg = self.briefings.get(chat_id)
+            times_txt = ", ".join(cfg.times) if cfg.times else "kapalı"
+            lines = [
+                f"🗞️ Otomatik /web Brifingi (TR saati: {times_txt})",
+            ]
+            if not cfg.topics:
+                lines.append("• Henüz takip konusu yok.")
+            else:
+                for idx, topic in enumerate(cfg.topics, start=1):
+                    lines.append(f"{idx}. {topic}")
+            lines.append(
+                "\nKomutlar: /takip ekle <konu> · /takip sil <no|hepsi> · "
+                "/takip saat 09:00,20:00 · /takip simdi"
+            )
+            await self.send_text(
+                chat_id,
+                "\n".join(lines),
+                reply_markup={
+                    "inline_keyboard": [
+                        [
+                            {"text": "⚡ Şimdi Brifing", "callback_data": "r:takip_simdi:-"},
+                            {"text": "🔄 Yenile", "callback_data": "r:takip:-"},
+                        ],
+                        [
+                            {"text": "🏠 Komuta Kartı", "callback_data": "r:depo:-"},
+                        ],
+                    ]
+                },
+            )
+            return
+
+        if sub in {"ekle", "add"}:
+            ok, msg = self.briefings.add_topic(chat_id, rest)
+            if ok:
+                cfg = self.briefings.get(chat_id)
+                times_txt = ", ".join(cfg.times) if cfg.times else "kapalı"
+                await self.send_text(
+                    chat_id,
+                    f"✅ Takip konusu eklendi: {msg}\n"
+                    f"Toplam: {len(cfg.topics)} · Saatler (TR): {times_txt}",
+                )
+            else:
+                await self.send_text(chat_id, msg)
+            return
+
+        if sub in {"sil", "kaldir", "kaldır", "del", "remove"}:
+            _ok, msg = self.briefings.remove_topic(chat_id, rest)
+            await self.send_text(chat_id, msg)
+            return
+
+        if sub in {"saat", "saatler", "zaman", "time"}:
+            if not rest:
+                await self.send_text(
+                    chat_id,
+                    "Kullanım: /takip saat 09:00,20:00 veya /takip saat kapali",
+                )
+                return
+            try:
+                parsed = self.briefings.set_times(chat_id, rest)
+            except ValueError as exc:
+                await self.send_text(chat_id, str(exc))
+                return
+            if parsed:
+                await self.send_text(
+                    chat_id, f"⏰ Brifing saatleri (TR) güncellendi: {', '.join(parsed)}"
+                )
+            else:
+                await self.send_text(chat_id, "⏸️ Otomatik brifing zamanlaması kapatıldı.")
+            return
+
+        if sub in {"simdi", "şimdi", "calistir", "çalıştır", "now"}:
+            cfg = self.briefings.get(chat_id)
+            if not cfg.topics:
+                await self.send_text(
+                    chat_id,
+                    "Önce /takip ekle <konu> ile en az bir konu ekleyin.",
+                )
+                return
+            prompt = self.briefings.build_briefing_prompt(cfg.topics, label="Anlık")
+            await self.ask_wrapper(chat_id, prompt, model="web")
+            return
+
+        # Kullanıcı `/takip <konu>` gibi kısaca yazdıysa doğrudan ekleme say.
+        ok, msg = self.briefings.add_topic(chat_id, arg)
+        if ok:
+            await self.send_text(chat_id, f"✅ Takip konusu eklendi: {msg}")
+        else:
+            await self.send_text(chat_id, msg)
+
+    async def maybe_run_due_briefings(self, now: datetime | None = None) -> int:
+        """Zamanı gelen otomatik `/web` brifinglerini çalıştırır."""
+        due = self.briefings.due_chats(now=now)
+        sent_count = 0
+        for chat_id, hhmm, topics in due:
+            if not self._chat_allowed(chat_id):
+                continue
+            prompt = self.briefings.build_briefing_prompt(topics, label=f"{hhmm} TR")
+            await self.ask_wrapper(chat_id, prompt, model="web")
+            sent_count += 1
+        return sent_count
 
     async def configure_polling(self) -> None:
         """Webhook çakışmasını kaldır ve güvenli komut menüsünü Telegram'a yaz."""
@@ -2899,6 +3712,7 @@ class TelegramBot:
         while True:
             try:
                 offset = await self.poll_once(offset)
+                await self.maybe_run_due_briefings()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

@@ -4,15 +4,19 @@ Bu dosya **kilitli listedir**: filo dört sağlayıcıdan birer hesap kullanır 
 hesapta tek bir model sabittir. Model kimlikleri Render panelindeki env
 değerlerinden gelir; burada yazan değerler o env'lerin **beklenen** içeriğidir.
 
-| Yuva | Sağlayıcı | Model kimliği (`*_MODEL`) | Rol |
-|---|---|---|---|
-| `groq-1/2` | Groq | `openai/gpt-oss-120b` | Hızlı ve güçlü reasoning; günlük ana taşıyıcı |
-| `nvidia-1/2` | NVIDIA NIM | `meta/llama-3.3-70b-instruct` | Kararlı genel sohbet, talimat, kod |
-| `cloudflare-1/2` | Cloudflare Workers AI | `@cf/zai-org/glm-4.7-flash` | Kota verimli, çok dilli, tool calling |
-| `gemini-1/2` | Google Gemini | `gemini-3.8-flash` | Uzun bağlam (1M) ve multimodal giriş |
+| Yuva | Sağlayıcı | 1. Yuva Modeli (`*_MODEL`) | 2. Yuva Modeli (`*_MODEL_2`, boşsa 1. ile aynı) | Rol |
+|---|---|---|---|---|
+| `groq-1/2` | Groq | `openai/gpt-oss-120b` | `qwen/qwen3.8-27b` veya `openai/gpt-oss-20b` | Hızlı ve güçlü reasoning; günlük ana taşıyıcı |
+| `nvidia-1/2` | NVIDIA NIM | `deepseek-ai/deepseek-v4.1-flash` veya `meta/llama-3.3-70b-instruct` | `meta/llama-3.3-70b-instruct` | Kararlı sohbet, talimat, kod (`4096` çıkış tavanı) |
+| `cloudflare-1/2` | Cloudflare Workers AI | `@cf/zai-org/glm-4.7-flash` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Kota verimli (10K neuron/gün/hesap) |
+| `gemini-1/2` | Google Gemini | `gemini-3.8-flash` | `gemini-3.5-flash-lite` | Uzun bağlam (1M) + 2. hesapta yüksek RPD (500/gün) |
+| `openrouter-1/2` *(opsiyonel)* | OpenRouter `:free` | `nvidia/nemotron-3-ultra-550b-a55b:free` | `google/gemma-4-31b-it:free` | Kartsız ek yedek (50 RPD/anahtar, 20 RPM) |
+| `web` *(sanal model)* | Exa + Tavily + Serper | Arama sonucu → `fleet` özeti | `EXA_API_KEY_2`, `TAVILY_API_KEY_2` | Canlı haber / güncel durum araması (`/web`, `/takip`) |
+| `fast` / `deep` / `code` / `vision` | Görev profilleri | En uygun yuva sırası seçilir | Otomatik failover korunur | Hız, derin analiz, kod ve görsel (`image_url`) işleri |
 
-> İki yuva **aynı** model kimliğini kullanır (`_2` yalnız ikinci hesaptır). Model
-> kimliği değişirse iki hesap için tek env güncellemesi yeterlidir.
+> `*_MODEL_2` boş bırakılırsa 2. yuva otomatik olarak 1. yuvanın modelini
+> paylaşır; iki hesap arasında model çeşitliliği veya kota bölüşümü istendiğinde
+> `*_MODEL_2` ile ayrı model atanabilir.
 
 ## 1. Token sınırları (resmî doküman)
 
@@ -92,5 +96,6 @@ failover'ı boşa harcatırdı). Artık çıktı tavanı sağlayıcı başına h
 
 | Tarih | Değişiklik |
 |---|---|
+| 2026-12-02 | `*_MODEL_2` ile 2. yuva model ayrımı, opsiyonel `openrouter-1/2` (`:free`) desteği ve Exa/Tavily/Serper tabanlı `model="web"` eklendi |
 | 2026-12-01 | Dosya açıldı; dört modelin bağlam/çıktı sınırları resmî dokümandan doğrulandı, NVIDIA 4.096 tavanı koda işlendi, Gemini kimliği `gemini-3.8-flash` olarak kaydedildi |
 | 2026-11-30 | Filo ilk kez dört sağlayıcı + ikişer hesap olarak kuruldu (`FREE_FLEET_ARASTIRMA_2026_11_30.md`) |

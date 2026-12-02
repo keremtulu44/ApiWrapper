@@ -9,7 +9,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 UnsupportedParamPolicy = Literal["ignore", "hint", "error"]
@@ -85,6 +85,7 @@ class Settings(BaseSettings):
     nvidia_rpm_per_slot: int = 5
     cloudflare_rpm_per_slot: int = 10
     gemini_rpm_per_slot: int = 5
+    openrouter_rpm_per_slot: int = 10
     #: Dört seçili modelin ortak, güvenli çıktı zarfı. İstemcinin daha yüksek
     #: isteği sağlayıcıya gitmeden kırpılır; böylece failover 400 ile bozulmaz.
     fleet_max_output_tokens: int = 8192
@@ -92,12 +93,14 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_api_key_2: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
-    groq_model: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
+    groq_model_2: str = "qwen/qwen3.8-27b"
 
     nvidia_api_key: str = ""
     nvidia_api_key_2: str = ""
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
-    nvidia_model: str = ""
+    nvidia_model: str = "deepseek-ai/deepseek-v4.1-flash"
+    nvidia_model_2: str = "meta/llama-3.3-70b-instruct"
 
     cloudflare_api_key: str = ""
     cloudflare_account_id: str = ""
@@ -106,12 +109,41 @@ class Settings(BaseSettings):
     cloudflare_base_url: str = (
         "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
     )
-    cloudflare_model: str = ""
+    cloudflare_model: str = "@cf/zai-org/glm-4.7-flash"
+    cloudflare_model_2: str = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
     gemini_api_key: str = ""
     gemini_api_key_2: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
-    gemini_model: str = ""
+    gemini_model: str = "gemini-3.8-flash"
+    gemini_model_2: str = "gemini-3.5-flash-lite"
+
+    openrouter_api_key: str = ""
+    openrouter_api_key_2: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
+    openrouter_model_2: str = "google/gemma-4-31b-it:free"
+
+    # ------------------------------------------------------------ web search
+    #: `model="web"` (ve Telegram `/web`) için ücretsiz gerçek zamanlı web arama.
+    #: En az bir sağlayıcı anahtarı verildiğinde aktifleşir; sonuçlar mevcut
+    #: ücretsiz LLM filosuna kompakt bağlam olarak verilir.
+    exa_api_key: str = ""
+    exa_api_key_2: str = ""
+    tavily_api_key: str = ""
+    tavily_api_key_2: str = ""
+    serper_api_key: str = ""
+    web_search_order: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: [
+            "exa-1",
+            "tavily-1",
+            "exa-2",
+            "tavily-2",
+            "serper-1",
+        ]
+    )
+    web_search_max_results: int = 5
+    web_search_timeout_seconds: float = 12.0
 
     # -------------------------------------------------------------- upstream
     #: Tarayıcıdan kopyalanan tam cURL. Render gibi ortamlarda secret olarak
@@ -364,6 +396,16 @@ class Settings(BaseSettings):
     #: uçlarında geçersizdir. `API_KEYS` içindeki anahtarlar `/v1/ask`'te de
     #: çalışmaya devam eder. Boş = ek anahtar yok.
     ask_api_keys: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    #: `/v1/ask` isteği başına izin verilen en fazla karakter sayısı (0 = yalnız
+    #: küresel `MAX_PROMPT_CHARS`). Örn. 7500 -> dışarıdan gelen dev metinleri
+    #: sağlayıcıya göndermeden reddeder.
+    ask_max_prompt_chars: int = 0
+    #: `/v1/ask` ucuna UTC gün başına izin verilen en fazla istek sayısı
+    #: (0 = sınırsız). Örn. 15 -> günde 15 mesaj üstü erken 429 alır.
+    ask_daily_limit: int = 0
+    #: `/v1/ask` yanıtı için opsiyonel çıktı token üst sınırı (0 = genel filo zarfı).
+    #: Dış projede thinking/çıktı israfını kısmak için örn. `1500` veya `2048` verilebilir.
+    ask_max_output_tokens: int = 0
 
     # ---------------------------------------------------------------- alerts
     #: Telegram üzerinden arıza bildirimi. Bot token'ı ve bildirim sohbeti
@@ -559,6 +601,7 @@ class Settings(BaseSettings):
         "ask_api_keys",
         "cors_origins",
         "provider_order",
+        "web_search_order",
         "upstream_token_cookie_names",
         "upstream_token_cookie_names_2",
         "upstream_token_cookie_names_3",
@@ -581,6 +624,23 @@ class Settings(BaseSettings):
                 if isinstance(parsed, list):
                     return [str(item).strip() for item in parsed if str(item).strip()]
             return [item.strip() for item in text.split(",") if item.strip()]
+        return v
+
+    @field_validator(
+        "groq_model",
+        "nvidia_model",
+        "cloudflare_model",
+        "gemini_model",
+        "openrouter_model",
+        mode="before",
+    )
+    @classmethod
+    def _default_if_blank_primary_model(
+        cls, v: object, info: ValidationInfo
+    ) -> object:
+        """Render'da boş bırakılan `sync: false` model alanını sistem varsayılanına düşürür."""
+        if isinstance(v, str) and not v.strip() and info.field_name:
+            return cls.model_fields[info.field_name].default
         return v
 
     @field_validator(
