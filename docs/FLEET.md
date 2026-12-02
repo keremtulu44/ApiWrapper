@@ -45,15 +45,45 @@ GEMINI_API_KEY_2=...
 GEMINI_MODEL=...
 ```
 
-Önerilen dengeli model seti, aynı modeli dört kez çoğaltmak yerine farklı güçlü
-yönleri birleştirir:
+Önerilen dengeli model seti (1. ve 2. hesaplar farklı veya aynı modelle çalıştırılabilir):
 
 ```env
 GROQ_MODEL=openai/gpt-oss-120b
-NVIDIA_MODEL=meta/llama-3.3-70b-instruct
+GROQ_MODEL_2=qwen/qwen3.8-27b
+NVIDIA_MODEL=deepseek-ai/deepseek-v4.1-flash
+NVIDIA_MODEL_2=meta/llama-3.3-70b-instruct
 CLOUDFLARE_MODEL=@cf/zai-org/glm-4.7-flash
+CLOUDFLARE_MODEL_2=@cf/meta/llama-3.3-70b-instruct-fp8-fast
 GEMINI_MODEL=gemini-3.8-flash
+GEMINI_MODEL_2=gemini-3.5-flash-lite
+# Opsiyonel 5. sağlayıcı (OpenRouter :free):
+OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free
+OPENROUTER_MODEL_2=google/gemma-4-31b-it:free
 ```
+
+Canlı haber/durum araması (`model="web"` ve Telegram `/web <soru>`):
+
+```env
+EXA_API_KEY=...
+EXA_API_KEY_2=...
+TAVILY_API_KEY=...
+TAVILY_API_KEY_2=...
+SERPER_API_KEY=...
+```
+
+Dış sistem `/v1/ask` kota/karakter koruması (varsayılan `0` = kapalı):
+
+```env
+ASK_DAILY_LIMIT=15
+ASK_MAX_PROMPT_CHARS=7500
+ASK_MAX_OUTPUT_TOKENS=1500
+```
+
+Ek yetenekler:
+- Görev-bazlı sanal modeller (`config/models.yaml`): `fleet` (dengeli), `web` (canlı arama), `fast` (`/hizli`), `deep` (`/derin`), `code` (`/kod`), `vision` (multimodal `image_url` / Telegram fotoğraf analizi).
+- `POST /v1/audio/transcriptions`: Groq Whisper (`whisper-large-v3-turbo`, `groq-1` → `groq-2` failover); Telegram sesli notları otomatik yazıya dökülüp özetlenir.
+- Telegram komuta merkezi: `/depo` canlı komuta kartı (inline butonlar), son 6 tur kayan sohbet hafızası (`/yeni` ile sıfırlama), `/kisalt`, `/cevir`, `/hizli`, `/derin`, `/kod`, `/oku <url>`, `/not`, `/takip`, `/web`, `/kullanim`, fotoğraf ve `.txt/.log/.md/.csv` analizi.
+- Kalıcılık: `AUTOPILOT_STATE_DIR` tanımlıysa `/v1/ask` günlük kotası (`ask_budget.json`), `/takip` (`briefings.json`) ve `/not` (`notes.json`) restart sonrası korunur.
 
 Ortak 8.192 çıktı-token ve 240.000 karakter prompt zarfı, model sınırı
 farklarının failover sırasında 400 üretmesini önler. Sağlayıcı kendi tavanını

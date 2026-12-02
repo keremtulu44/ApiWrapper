@@ -1488,14 +1488,15 @@ async def test_sure_and_baslangic_are_real_commands_not_chat_messages() -> None:
         ) as wrapper,
     ):
         bot = TelegramBot(make_settings(), telegram, wrapper)
+        future_date = "2027-12-02"
         await bot.handle_message({"chat": {"id": 42}, "text": "/sure 24"})
         await bot.handle_message(
-            {"chat": {"id": 42}, "text": "/baslangic 2026-12-02 09:00"}
+            {"chat": {"id": 42}, "text": f"/baslangic {future_date} 09:00"}
         )
 
         session = bot._session(42)
         assert session.duration_hours == 24
-        assert session.scheduled_start_at.startswith("2026-12-02T09:00")
+        assert session.scheduled_start_at.startswith(f"{future_date}T09:00")
 
     # Komutlar dil modeline sohbet mesajı olarak GİTMEMELİ.
     assert chat_calls == []

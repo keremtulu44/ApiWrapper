@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -90,13 +90,38 @@ class FleetRouter:
             return 300.0
         return 30.0
 
-    def _ordered_available(self) -> tuple[list[BaseProvider], float | None]:
-        if not self.providers:
+    def _ordered_available(
+        self,
+        *,
+        preferred_order: Sequence[str] | None = None,
+        allowed_names: Collection[str] | None = None,
+    ) -> tuple[list[BaseProvider], float | None]:
+        candidates = self.providers
+        if allowed_names is not None:
+            allowed = set(allowed_names)
+            candidates = [p for p in candidates if p.name in allowed]
+        if not candidates:
             return [], None
+
         now = time.monotonic()
-        start = self._cursor % len(self.providers)
-        self._cursor = (self._cursor + 1) % len(self.providers)
-        rotated = self.providers[start:] + self.providers[:start]
+        if preferred_order:
+            by_name = {p.name: p for p in candidates}
+            ordered: list[BaseProvider] = []
+            seen: set[str] = set()
+            for name in preferred_order:
+                prov = by_name.get(name)
+                if prov is not None and name not in seen:
+                    ordered.append(prov)
+                    seen.add(name)
+            for prov in candidates:
+                if prov.name not in seen:
+                    ordered.append(prov)
+            rotated = ordered
+        else:
+            start = self._cursor % len(candidates)
+            self._cursor = (self._cursor + 1) % len(candidates)
+            rotated = candidates[start:] + candidates[:start]
+
         available: list[BaseProvider] = []
         waits: list[float] = []
         for provider in rotated:
@@ -158,8 +183,17 @@ class FleetRouter:
             cooldown_seconds=round(cooldown, 1),
         )
 
-    async def stream(self, request: ChatCompletionRequest) -> AsyncIterator[StreamEvent]:
-        providers, earliest_retry = self._ordered_available()
+    async def stream(
+        self,
+        request: ChatCompletionRequest,
+        *,
+        preferred_order: Sequence[str] | None = None,
+        allowed_names: Collection[str] | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        providers, earliest_retry = self._ordered_available(
+            preferred_order=preferred_order,
+            allowed_names=allowed_names,
+        )
         if not providers:
             if earliest_retry is not None:
                 retry = max(1, int(earliest_retry + 0.999))
@@ -212,6 +246,8 @@ class FleetRouter:
             result.append(
                 {
                     "name": provider.name,
+                    "model": getattr(provider, "model", None),
+                    "output_cap": getattr(provider, "output_cap", None),
                     "configured": True,
                     "available": remaining <= 0,
                     "cooldown_remaining_seconds": round(remaining, 1),

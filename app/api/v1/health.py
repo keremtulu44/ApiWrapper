@@ -93,6 +93,13 @@ def _deployment_issues(
                     (settings.gemini_api_key.strip() or settings.gemini_api_key_2.strip())
                     and settings.gemini_model.strip()
                 ),
+                bool(
+                    (
+                        settings.openrouter_api_key.strip()
+                        or settings.openrouter_api_key_2.strip()
+                    )
+                    and settings.openrouter_model.strip()
+                ),
             )
         )
         if not settings.fleet_enabled:
@@ -203,6 +210,7 @@ async def index(settings: Settings = Depends(get_settings_dep)) -> dict[str, Any
         "endpoints": [
             "/v1/chat/completions",
             "/v1/completions",
+            "/v1/audio/transcriptions",
             "/v1/ask",
             "/v1/models",
             "/health",

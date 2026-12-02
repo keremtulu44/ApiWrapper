@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Yapılandırılmış ücretsiz provider yuvalarını küçük canlı istekle doğrula.
+"""Yapılandırılmış ücretsiz LLM, web arama ve Whisper yuvalarını canlı doğrula.
 
 Secret yazdırmaz. Kullanım: Render Shell veya aynı env'lere sahip yerel kabukta
 `python scripts/verify_fleet.py`. Her çağrı az miktarda gerçek kota tüketir.
@@ -14,13 +14,14 @@ from app.core.config import Settings
 from app.providers import build_fleet_router
 from app.schemas.openai import ChatCompletionRequest, ChatMessage
 from app.schemas.upstream import EventType
+from app.services.web_search import build_web_search_router
 
 
 async def main() -> int:
     settings = Settings()
     router = build_fleet_router(settings)
     if router is None or not router.providers:
-        print("HATA: yapılandırılmış provider yok", file=sys.stderr)
+        print("HATA: yapılandırılmış LLM provider yok", file=sys.stderr)
         return 2
 
     request = ChatCompletionRequest(
@@ -34,6 +35,7 @@ async def main() -> int:
     try:
         for provider in router.providers:
             text: list[str] = []
+            model_name = getattr(provider, "model", "?")
             try:
                 async for event in provider.stream(request):
                     if event.type is EventType.TEXT:
@@ -41,17 +43,47 @@ async def main() -> int:
                 answer = "".join(text).strip().replace("\n", " ")[:80]
                 if not answer:
                     raise RuntimeError("boş yanıt")
-                print(f"OK   {provider.name}: {answer}")
+                print(f"OK   {provider.name} ({model_name}): {answer}")
             except Exception as exc:  # operatör aracı: bütün yuvaları denemeye devam et
                 failed += 1
                 status = getattr(exc, "status_code", None)
                 print(
-                    f"HATA {provider.name}: {type(exc).__name__}"
+                    f"HATA {provider.name} ({model_name}): {type(exc).__name__}"
                     + (f" HTTP {status}" if status else ""),
                     file=sys.stderr,
                 )
     finally:
         await router.shutdown()
+
+    web_router = build_web_search_router(settings)
+    if web_router.enabled:
+        try:
+            for search_provider in web_router.providers:
+                try:
+                    results = await search_provider.search("Python FastAPI", max_results=1)
+                    print(
+                        f"OK   web:{search_provider.name}: {len(results)} sonuç"
+                    )
+                except Exception as exc:
+                    failed += 1
+                    status = getattr(exc, "status_code", None)
+                    print(
+                        f"HATA web:{search_provider.name}: {type(exc).__name__}"
+                        + (f" HTTP {status}" if status else ""),
+                        file=sys.stderr,
+                    )
+        finally:
+            await web_router.shutdown()
+    else:
+        print("BILGI web arama: yapılandırılmadı (EXA/TAVILY/SERPER anahtarı yok)")
+
+    whisper_slots = sum(
+        [
+            bool(settings.groq_api_key.strip()),
+            bool(settings.groq_api_key_2.strip()),
+        ]
+    )
+    print(f"BILGI whisper (/v1/audio/transcriptions): {whisper_slots} Groq yuvası hazır")
     return 1 if failed else 0
 
 

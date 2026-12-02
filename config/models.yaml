@@ -11,8 +11,39 @@ models:
   - id: fleet
     upstream_id: fleet
     owned_by: apiwrapper
-    description: Groq, NVIDIA ve Cloudflare arasında dengeli ücretsiz filo.
+    description: Groq, NVIDIA, Cloudflare, Gemini ve OpenRouter arasında dengeli ücretsiz filo.
     aliases:
       - max
       - max-auto
       - free
+  - id: web
+    upstream_id: web
+    owned_by: apiwrapper
+    description: Gerçek zamanlı ücretsiz web arama (Exa/Tavily/Serper) + ücretsiz filo özeti.
+    aliases:
+      - web-search
+      - research
+  - id: fast
+    upstream_id: fast
+    owned_by: apiwrapper
+    description: Hızlı ve düşük maliyetli yanıt önceliği (Groq, Cloudflare, Gemini Lite, NIM).
+    aliases:
+      - hizli
+  - id: deep
+    upstream_id: deep
+    owned_by: apiwrapper
+    description: Derin akıl yürütme ve uzun bağlam önceliği (120B, DeepSeek/Nemotron, Gemini 3.8).
+    aliases:
+      - derin
+  - id: code
+    upstream_id: code
+    owned_by: apiwrapper
+    description: Kod yazma ve teknik inceleme önceliği.
+    aliases:
+      - kod
+  - id: vision
+    upstream_id: vision
+    owned_by: apiwrapper
+    description: Görsel / ekran görüntüsü analizi (yalnız multimodal Gemini / OpenRouter yuvaları).
+    aliases:
+      - gorsel

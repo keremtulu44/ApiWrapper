@@ -211,3 +211,49 @@ def test_writable_state_dir_is_accepted(tmp_path):
     issues = _deployment_issues(settings, ModelRegistry([]), AccountPool(settings))
     assert "autopilot_state_dir_not_writable" not in issues
     assert target.is_dir()  # kalıcılık klasörü hazır
+
+
+def test_openrouter_only_fleet_satisfies_readyz():
+    from app.api.v1.health import _deployment_issues
+
+    settings = make_settings(
+        fleet_enabled=True,
+        openrouter_api_key="sk-or-v1-test",
+    )
+    issues = _deployment_issues(settings, ModelRegistry([]), AccountPool(settings))
+    assert "no_upstream_or_fleet_provider_configured" not in issues
+
+
+def test_render_blueprint_includes_extended_fleet_and_web_env_vars():
+    data = yaml.safe_load(Path("render.yaml").read_text(encoding="utf-8"))
+    service = data["services"][0]
+    env = {item["key"]: item for item in service["envVars"]}
+    for key in (
+        "OPENROUTER_API_KEY",
+        "OPENROUTER_API_KEY_2",
+        "OPENROUTER_MODEL",
+        "OPENROUTER_MODEL_2",
+        "EXA_API_KEY",
+        "TAVILY_API_KEY",
+        "SERPER_API_KEY",
+        "ASK_DAILY_LIMIT",
+        "ASK_MAX_PROMPT_CHARS",
+        "ASK_MAX_OUTPUT_TOKENS",
+        "AUTOPILOT_STATE_DIR",
+    ):
+        assert env[key]["sync"] is False
+        assert "value" not in env[key]
+
+
+def test_briefing_tr_tz_falls_back_when_zoneinfo_missing(monkeypatch):
+    from datetime import timedelta
+    from zoneinfo import ZoneInfoNotFoundError
+
+    from app.telegram import briefing
+
+    def _missing(_name: str):
+        raise ZoneInfoNotFoundError("Europe/Istanbul")
+
+    monkeypatch.setattr(briefing, "ZoneInfo", _missing)
+    tz = briefing._load_tr_tz()
+    assert tz.utcoffset(None) == timedelta(hours=3)

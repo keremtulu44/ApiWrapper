@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
-from app.api.v1 import admin, ask, autopilot, chat, health, models
+from app.api.v1 import admin, ask, audio, autopilot, chat, health, models
 from app.autopilot.curl_parse import normalize_windows_cmd_curl_for_upstream
 from app.autopilot.upstream_slots import UpstreamSlotRuntimeManager
 from app.core.config import MAX_ACCOUNT_SLOTS, Settings, get_settings
@@ -26,12 +26,14 @@ from app.core.middleware import (
 from app.providers import build_fleet_router
 from app.services.account import build_account_pool
 from app.services.alerting import build_alerter
+from app.services.ask_budget import AskBudgetTracker
 from app.services.completion_service import CompletionService
 from app.services.keepalive import run_upstream_keepalive
 from app.services.lanes import LaneSet
 from app.services.model_registry import ModelEntry, ModelRegistry
 from app.services.recaptcha import create_recaptcha_provider
 from app.services.session_manager import SessionManager
+from app.services.web_search import build_web_search_router
 from app.telegram.bot import TelegramSettings, run_from_settings
 from app.upstream.browser_login import SessionKeeper, login_configured, run_session_keeper
 from app.upstream.client import UpstreamClient
@@ -147,6 +149,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("upstream_curl_model_loaded", model=entry.id)
     accounts = build_account_pool(settings)
     fleet = build_fleet_router(settings)
+    web_search = build_web_search_router(settings)
+    state_dir = settings.autopilot_state_dir.strip()
+    ask_budget_file = (Path(state_dir) / "ask_budget.json") if state_dir else None
+    ask_budget = AskBudgetTracker(
+        daily_limit=max(0, int(settings.ask_daily_limit)),
+        max_prompt_chars=max(0, int(settings.ask_max_prompt_chars)),
+        state_file=ask_budget_file,
+    )
     # Hesap başına bir hat: kendi sırası ve kendi sağlık kaydı. İstekler hatlar
     # arasında eşit bölünür; tek hesapta tek hat vardır ve bütün tamamlamalar o
     # sıradan geçer (bkz. `app/services/lanes.py`).
@@ -165,6 +175,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.accounts = accounts
     app.state.lanes = lanes
     app.state.fleet = fleet
+    app.state.web_search = web_search
+    app.state.ask_budget = ask_budget
     #: Hesap rotasyon motoru (kapalıysa `None`): `/v1/admin/accounts` ve
     #: Telegram `/hesaplar` buradan "hangi kural işliyor" bilgisini okur.
     app.state.rotation = lanes.rotation
@@ -183,6 +195,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         accounts=accounts,
         lanes=lanes,
         fleet=fleet,
+        web_search=web_search,
     )
 
     telegram_task: asyncio.Task[None] | None = None
@@ -255,6 +268,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if fleet is not None:
             with contextlib.suppress(Exception):
                 await fleet.shutdown()
+        with contextlib.suppress(Exception):
+            await web_search.shutdown()
         with contextlib.suppress(Exception):
             await upstream.shutdown()
         await sessions.clear()
@@ -354,12 +369,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(chat.router, prefix="/v1")
+    app.include_router(audio.router, prefix="/v1")
     app.include_router(ask.router, prefix="/v1")
     app.include_router(models.router, prefix="/v1")
     app.include_router(admin.router, prefix="/v1")
     app.include_router(autopilot.router, prefix="/v1")
     # OpenAI SDK `base_url` bazen `/v1` olmadan verilir; aksi halde /chat/completions 404 olur.
     app.include_router(chat.router, include_in_schema=False)
+    app.include_router(audio.router, include_in_schema=False)
     app.include_router(ask.router, include_in_schema=False)
     app.include_router(models.router, include_in_schema=False)
 

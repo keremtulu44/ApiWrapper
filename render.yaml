@@ -60,6 +60,8 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
       # 2. hesaplar
       - key: GROQ_API_KEY_2
         sync: false
@@ -71,14 +73,48 @@ services:
         sync: false
       - key: GEMINI_API_KEY_2
         sync: false
-      # İki hesap aynı doğrulanmış model kimliğini kullanır.
+      - key: OPENROUTER_API_KEY_2
+        sync: false
+      # Modeller sistemden sabit varsayılan gelir; panelden ezmek için doldurulabilir.
       - key: GROQ_MODEL
+        sync: false
+      - key: GROQ_MODEL_2
         sync: false
       - key: NVIDIA_MODEL
         sync: false
+      - key: NVIDIA_MODEL_2
+        sync: false
       - key: CLOUDFLARE_MODEL
         sync: false
+      - key: CLOUDFLARE_MODEL_2
+        sync: false
       - key: GEMINI_MODEL
+        sync: false
+      - key: GEMINI_MODEL_2
+        sync: false
+      - key: OPENROUTER_MODEL
+        sync: false
+      - key: OPENROUTER_MODEL_2
+        sync: false
+
+      # Canlı web arama (`model="web"`, `/web`, `/takip`)
+      - key: EXA_API_KEY
+        sync: false
+      - key: EXA_API_KEY_2
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: TAVILY_API_KEY_2
+        sync: false
+      - key: SERPER_API_KEY
+        sync: false
+
+      # Dış sistem `/v1/ask` günlük kota ve karakter koruması (0 = sınırsız)
+      - key: ASK_DAILY_LIMIT
+        sync: false
+      - key: ASK_MAX_PROMPT_CHARS
+        sync: false
+      - key: ASK_MAX_OUTPUT_TOKENS
         sync: false
 
       # Gömülü Telegram botu ve arıza bildirim hedefi.
@@ -90,3 +126,5 @@ services:
         sync: false
       - key: TELEGRAM_MODEL
         value: fleet
+      - key: AUTOPILOT_STATE_DIR
+        sync: false
