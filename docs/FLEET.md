@@ -124,9 +124,11 @@ yuvalarını sırayla küçük gerçek isteklerle sınayın:
 ```
 
 Her yuva doğrudan sınanır; başka bir sağlayıcının failover ile cevap vermesi
-başarılı test gibi gösterilmez. Her yapılandırılmış LLM yuvası için küçük bir
-chat çağrısı, her web yuvası için bir arama isteği gönderilir ve ilgili kota
-kullanılır. LLM yoklaması reasoning modellerin görünür yanıt üretebilmesi için
+başarılı test gibi gösterilmez. LLM testinde yapılandırılmış tüm key yuvaları,
+`PROVIDER_ORDER` dışında kalsalar bile yoklanır; `aktif filoda değil` etiketi bu
+yuvanın normal trafiğe dahil olmadığını belirtir. Her yapılandırılmış LLM yuvası
+için küçük bir chat çağrısı, her web yuvası için bir arama isteği gönderilir ve
+ilgili kota kullanılır. LLM yoklaması reasoning modellerin görünür yanıt üretebilmesi için
 128 token sınırındadır. HTTP 200 gelip metin yoksa API erişimi ile yanıt üretimi
 ayrı gösterilir (⚠️); bu durum tek başına model yuvasının kapalı olduğu anlamına
 gelmez. API anahtarları yalnızca mevcut environment ayarlarından okunur;

@@ -13,7 +13,7 @@ from app.core.errors import InvalidRequestError
 from app.core.logging import mask_value
 from app.core.metrics import metrics
 from app.core.security import api_key_dependency
-from app.providers import output_cap
+from app.providers import build_fleet_router, output_cap
 from app.schemas.openai import ChatCompletionRequest, ChatMessage
 from app.schemas.upstream import EventType
 from app.services.account import AccountPool
@@ -33,6 +33,19 @@ from app.upstream.client import UpstreamClient
 from app.upstream.headers import build_authorization
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(api_key_dependency)])
+
+_ALL_LLM_PROVIDER_SLOTS = (
+    "groq-1",
+    "groq-2",
+    "nvidia-1",
+    "nvidia-2",
+    "cloudflare-1",
+    "cloudflare-2",
+    "gemini-1",
+    "gemini-2",
+    "openrouter-1",
+    "openrouter-2",
+)
 
 
 def get_accounts(request: Request) -> AccountPool:
@@ -362,10 +375,27 @@ async def test_provider_slots(
     different provider answered. No key is returned. Each probe is a real request
     and may consume quota.
     """
-    fleet = getattr(request.app.state, "fleet", None)
+    settings = request.app.state.settings
+    active_fleet = getattr(request.app.state, "fleet", None)
+    active_names = {p.name for p in getattr(active_fleet, "providers", []) or []}
     web_search = getattr(request.app.state, "web_search", None)
-    llm_providers = list(getattr(fleet, "providers", []) or [])
     web_providers = list(getattr(web_search, "providers", []) or [])
+
+    # Probe every key-backed LLM slot, even if an explicit PROVIDER_ORDER omitted
+    # it from normal traffic. Keep the live router untouched and report whether
+    # each tested slot currently participates in routing.
+    probe_fleet = None
+    llm_providers = []
+    if group != "web":
+        probe_order = list(settings.provider_order)
+        for slot in _ALL_LLM_PROVIDER_SLOTS:
+            if slot not in probe_order:
+                probe_order.append(slot)
+        probe_settings = settings.model_copy(
+            update={"fleet_enabled": True, "provider_order": probe_order}
+        )
+        probe_fleet = build_fleet_router(probe_settings)
+        llm_providers = list(getattr(probe_fleet, "providers", []) or [])
 
     if group == "llm":
         web_providers = []
@@ -376,6 +406,8 @@ async def test_provider_slots(
         llm_providers = [p for p in llm_providers if p.name == clean_name]
         web_providers = [p for p in web_providers if p.name == clean_name]
         if not llm_providers and not web_providers:
+            if probe_fleet is not None:
+                await probe_fleet.shutdown()
             raise InvalidRequestError(
                 f"Provider slot '{clean_name}' is not configured for group '{group}'.",
                 param="name",
@@ -413,6 +445,7 @@ async def test_provider_slots(
                         "kind": "llm",
                         "name": provider.name,
                         "model": getattr(provider, "model", None),
+                        "routed": provider.name in active_names,
                         "ok": True,
                         "reachable": True,
                         "status_code": 200,
@@ -427,6 +460,7 @@ async def test_provider_slots(
                         "kind": "llm",
                         "name": provider.name,
                         "model": getattr(provider, "model", None),
+                        "routed": provider.name in active_names,
                         "ok": False,
                         "reachable": True,
                         "status_code": 200,
@@ -450,6 +484,7 @@ async def test_provider_slots(
                     "kind": "llm",
                     "name": provider.name,
                     "model": getattr(provider, "model", None),
+                    "routed": provider.name in active_names,
                     "ok": False,
                     "reachable": False,
                     "status_code": status_code,
@@ -458,6 +493,9 @@ async def test_provider_slots(
                     "detail": detail,
                 }
             )
+
+    if probe_fleet is not None:
+        await probe_fleet.shutdown()
 
     for provider in web_providers:
         started = time.monotonic()

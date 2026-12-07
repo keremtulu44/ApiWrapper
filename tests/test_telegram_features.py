@@ -289,6 +289,7 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
                             "model": "openai/gpt-oss-120b",
                             "ok": True,
                             "reachable": True,
+                            "routed": True,
                             "elapsed_ms": 321,
                             "detail": "OK",
                         },
@@ -298,6 +299,7 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
                             "model": "@cf/zai-org/glm-4.7-flash",
                             "ok": False,
                             "reachable": True,
+                            "routed": False,
                             "status_code": 200,
                             "error_type": "empty_response",
                             "finish_reason": "length",
@@ -375,6 +377,11 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
         assert probe_requests == [{"group": "all", "name": "groq-1"}]
         assert any("✅ GROQ-1" in str(m.get("text") or "") for m in sent)
         assert any("⚠️ CLOUDFLARE-1" in str(m.get("text") or "") for m in sent)
+        assert any(
+            "CLOUDFLARE-1" in str(m.get("text") or "")
+            and "aktif filoda değil" in str(m.get("text") or "")
+            for m in sent
+        )
         assert any(
             "API erişilebilir ama görünür metin yok" in str(m.get("text") or "")
             for m in sent
