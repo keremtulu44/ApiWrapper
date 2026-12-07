@@ -15,9 +15,9 @@ from app.providers.router import FleetRouter
 #: Kaynaklar ve doğrulama tarihleri: `docs/MODELS.md`.
 PROVIDER_OUTPUT_CEILING: dict[str, int] = {
     "groq": 65_536,  # gpt-oss-120b: 131.072 bağlam / 65.536 tamamlama
-    "nvidia": 4_096,  # llama-3.3-70b-instruct: max_tokens 1..4096
+    "nvidia": 4_096,  # Muhafazakâr NIM çıktı tavanı; model/hesap limitini aşmamak için
     "cloudflare": 131_072,  # glm-4.7-flash: 131.072 bağlam
-    "gemini": 65_536,  # gemini-3.8-flash / 2.5-flash: 65.536 çıktı
+    "gemini": 65_536,  # Gemini Flash-Lite ailesi: sağlayıcı tavanı
     "openrouter": 32_768,  # OpenRouter :free modeller için güvenli tavan
 }
 

@@ -7,9 +7,9 @@ değerlerinden gelir; burada yazan değerler o env'lerin **beklenen** içeriğid
 | Yuva | Sağlayıcı | 1. Yuva Modeli (`*_MODEL`) | 2. Yuva Modeli (`*_MODEL_2`, boşsa 1. ile aynı) | Rol |
 |---|---|---|---|---|
 | `groq-1/2` | Groq | `openai/gpt-oss-120b` | `openai/gpt-oss-20b` | Hızlı ve güçlü reasoning; günlük ana taşıyıcı (`30 RPM · 1.000 RPD · 8K TPM · 200K TPD`/hesap) |
-| `nvidia-1/2` | NVIDIA NIM | `meta/llama-3.3-70b-instruct` | `deepseek-ai/deepseek-v4-flash` | Kararlı sohbet, kod & 1M bağlam MoE (`4096` çıkış tavanı) |
+| `nvidia-1/2` | NVIDIA NIM | `nvidia/llama-3.3-nemotron-super-49b-v1` | `nvidia/llama-3.3-nemotron-super-49b-v1` | Güncel canlı testte HTTP 410 veren kimliklerden, NVIDIA'nın resmi örneklerinde gösterilen NIM kimliğine geçiş; hesap erişimi `/testapi` ile doğrulanmalı |
 | `cloudflare-1/2` | Cloudflare Workers AI | `@cf/zai-org/glm-4.7-flash` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Kota verimli (`10.000 neuron/gün/hesap`, 131K / 24K bağlam) |
-| `gemini-1/2` | Google Gemini | `gemini-3.8-flash` | `gemini-3.5-flash-lite` | Uzun bağlam (1M) + multimodal (`text/image/audio`) — proje bazlı ücretsiz kota |
+| `gemini-1/2` | Google Gemini | `gemini-3.5-flash-lite` | `gemini-3.5-flash-lite` | Gemini-2'de canlı `/testapi` ile başarılı olduğu görülen kimlik; proje bazlı kota ve birinci anahtar erişimi ayrıca doğrulanmalı |
 | `openrouter-1/2` *(opsiyonel)* | OpenRouter `:free` | `nvidia/nemotron-3-ultra-550b-a55b:free` | `google/gemma-4-31b-it:free` | Kartsız ek yedek (50 RPD/anahtar, 20 RPM) |
 | `web` *(sanal model)* | Exa + Tavily + Serper | Arama sonucu → `fleet` özeti | `EXA_API_KEY_2`, `TAVILY_API_KEY_2` | Canlı haber / güncel durum araması (`/web`, `/takip`) |
 | `fast` / `deep` / `code` / `vision` | Görev profilleri | En uygun yuva sırası seçilir | Otomatik failover korunur | Hız, derin analiz, kod ve görsel (`image_url`) işleri |
@@ -23,9 +23,9 @@ değerlerinden gelir; burada yazan değerler o env'lerin **beklenen** içeriğid
 | Model | Bağlam (giriş) | En fazla çıkış | Giriş türleri | Öne çıkan yetenekler |
 |---|---|---|---|---|
 | `openai/gpt-oss-120b` | 131.072 | **65.536** | metin | reasoning (dahili), JSON mode, function calling, ~500 tok/sn |
-| `meta/llama-3.3-70b-instruct` | 131.072 (NIM kartı) / 128K (Meta) | **4.096** (`max_tokens` 1..4096, varsayılan 1024) | metin | function calling; **structured output yok**, reasoning yok |
+| `nvidia/llama-3.3-nemotron-super-49b-v1` | Resmî model kartı / NIM hesabı esas alınır | Kod tavanı 4.096 (muhafazakâr) | metin | NVIDIA resmi örneklerinde yer alan NIM; bu deploy anahtarında erişim canlı probe ile teyit edilmelidir |
 | `@cf/zai-org/glm-4.7-flash` | 131.072 | 131.072 (üst sınır = bağlam; pratikte `max_completion_tokens` ile) | metin | reasoning, multi-turn tool calling, JSON şema, 100+ dil, zero data retention |
-| `gemini-3.8-flash` | 1.048.576 | **65.536** | metin, görsel, video, ses, PDF | thinking, function calling, structured output, code execution, context caching |
+| `gemini-3.5-flash-lite` | Güncel model/project dokümanı esas alınır | Kod tavanı 65.536 | Metin (bu servis yolunda) | Gemini-2 hesabında canlı `/testapi` başarılı; Gemini-1 anahtarında ayrıca doğrulanmalı |
 
 Kaynaklar (son doğrulama 2026-12-01):
 
@@ -35,14 +35,12 @@ Kaynaklar (son doğrulama 2026-12-01):
   `openai/gpt-oss-120b`: **30 RPM, 1.000 RPD, 8.000 TPM, 200.000 TPD**.
 - NVIDIA NIM referansı: <https://docs.api.nvidia.com/nim/reference/meta-llama-3_3-70b-instruct-infer>
   — `max_tokens`: **1..4096**, varsayılan 1024.
-- NVIDIA model kartı: <https://build.nvidia.com/meta/llama-3_3-70b-instruct>
-  — 131K bağlam, metin→metin, function calling var, structured output yok.
+- NVIDIA Nemotron Super 49B resmi örneği: <https://build.nvidia.com/nvidia/llama-3_3-nemotron-super-49b-v1>
+  — model/NIM kimliğinin kaynağı; bu uygulamanın NVIDIA anahtarlarıyla canlı erişim doğrulanmış değildir.
 - Cloudflare model sayfası: <https://developers.cloudflare.com/workers-ai/models/glm-4.7-flash/>
   — 131.072 bağlam; function calling, reasoning, zero data retention; 1M giriş
   0,0605 $ / 1M çıkış 0,40 $.
-- Gemini 3.8 Flash: <https://aistudio.google.com/docs/models/gemini-3.8-flash>
-  — 1.048.576 giriş / 65.536 çıkış; ücretsiz katman **var** (veri ürün geliştirmede
-  kullanılır).
+- Gemini model kataloğu: <https://ai.google.dev/gemini-api/docs/models> — kullanılabilirlik ve kota proje/model bazında değişir; `gemini-3.5-flash-lite` başarıyla görülen Gemini-2 canlı `/testapi` sonucuna dayanır.
 - Gemini hız sınırları: <https://aistudio.google.com/docs/rate-limits> — limitler
   proje bazındadır ve **model bazında AI Studio'da** görünür; RPD gece yarısı
   Pasifik'te sıfırlanır.
@@ -81,11 +79,7 @@ failover'ı boşa harcatırdı). Artık çıktı tavanı sağlayıcı başına h
 
 1. **Sabit liste:** Yukarıdaki dört kimlik dışında model eklenmez; filo `fleet`
    adı altında sunulur, istemci sağlayıcı seçmez.
-2. **Gemini kimliği güncellendi:** Eski kayıt `gemini-2.5-flash` idi. Google 2.5
-   ailesine erişimi "daha önce kullanan hesaplar" ile sınırlandırdığı için yeni
-   hesapta `model_not_found` riski var; yerine ücretsiz katmanı açık olan
-   `gemini-3.8-flash` yazıldı. Panelde eski değer duruyorsa Render → Environment →
-   `GEMINI_MODEL` güncellenmeli (değişiklik **restart** demektir).
+2. **Başarısız canlı kimlikler değiştirildi:** Kullanıcının `/testapi` çıktısında `meta/llama-3.3-70b-instruct` ve `deepseek-ai/deepseek-v4-flash` HTTP 410, `gemini-2.5-flash` HTTP 404 verdi. Gemini için `gemini-3.5-flash-lite` seçildi; aynı botun Gemini-2 yuvasında bu model başarılıydı. NVIDIA için resmi NIM örneklerinde yer alan `nvidia/llama-3.3-nemotron-super-49b-v1` seçildi; bu checkout'ta NVIDIA anahtarları olmadığından canlı erişim kanıtlanmış değildir. Render'da `sync: false` env override varsa kod varsayılanı onu ezmez: `NVIDIA_MODEL`, `NVIDIA_MODEL_2`, `GEMINI_MODEL` ve `GEMINI_MODEL_2` değerlerini Environment panelinde güncelleyip servisi yeniden başlatın; ardından Telegram `/testapi` ile kontrol edin.
 3. **NVIDIA çıktısı 4.096:** Uzun yanıt isteyen istemci bu yuvada 4K'da kesilir;
    kesme olmaması için sıralamada Groq/Gemini önde (mevcut varsayılan sıra böyle).
 4. **Yeniden doğrulama:** Model kimlikleri sağlayıcı panelinde kayabilir. Kontrol:
@@ -97,5 +91,6 @@ failover'ı boşa harcatırdı). Artık çıktı tavanı sağlayıcı başına h
 | Tarih | Değişiklik |
 |---|---|
 | 2026-12-02 | `*_MODEL_2` ile 2. yuva model ayrımı, opsiyonel `openrouter-1/2` (`:free`) desteği ve Exa/Tavily/Serper tabanlı `model="web"` eklendi |
+| 2026-12-07 | `/testapi` çıktısındaki NVIDIA 410 ve Gemini 404 modelleri değiştirildi; Gemini-2'de başarılı `gemini-3.5-flash-lite` esas alındı. NVIDIA için resmi Nemotron NIM kimliği seçildi; kullanıcı anahtarıyla test edilmesi henüz gerekiyor. |
 | 2026-12-01 | Dosya açıldı; dört modelin bağlam/çıktı sınırları resmî dokümandan doğrulandı, NVIDIA 4.096 tavanı koda işlendi, Gemini kimliği `gemini-3.8-flash` olarak kaydedildi |
 | 2026-11-30 | Filo ilk kez dört sağlayıcı + ikişer hesap olarak kuruldu (`FREE_FLEET_ARASTIRMA_2026_11_30.md`) |

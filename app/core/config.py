@@ -99,8 +99,8 @@ class Settings(BaseSettings):
     nvidia_api_key: str = ""
     nvidia_api_key_2: str = ""
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
-    nvidia_model: str = "meta/llama-3.3-70b-instruct"
-    nvidia_model_2: str = "deepseek-ai/deepseek-v4-flash"
+    nvidia_model: str = "nvidia/llama-3.3-nemotron-super-49b-v1"
+    nvidia_model_2: str = "nvidia/llama-3.3-nemotron-super-49b-v1"
 
     cloudflare_api_key: str = ""
     cloudflare_account_id: str = ""
@@ -115,7 +115,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_api_key_2: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
-    gemini_model: str = "gemini-3.8-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_model_2: str = "gemini-3.5-flash-lite"
 
     openrouter_api_key: str = ""
