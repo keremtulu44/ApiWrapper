@@ -312,10 +312,16 @@ def test_admin_provider_status_lists_all_eight_slots() -> None:
     assert all(item["configured"] for item in providers)
 
 
-def test_admin_provider_probe_tests_each_slot_without_exposing_keys() -> None:
+def test_admin_provider_probe_tests_each_slot_without_exposing_keys(monkeypatch) -> None:
     from types import SimpleNamespace
 
-    app = create_app(make_settings(groq_api_key="never-return-this", groq_model="model"))
+    app = create_app(
+        make_settings(
+            groq_api_key="never-return-this",
+            groq_model="model",
+            provider_order="groq-1",
+        )
+    )
     llm = FakeProvider("groq-1", [StreamEvent(EventType.TEXT, text="OK")])
     llm.model = "test-model"
     empty = FakeProvider(
@@ -331,8 +337,14 @@ def test_admin_provider_probe_tests_each_slot_without_exposing_keys() -> None:
         async def search(self, _query: str) -> list[str]:
             return ["result"]
 
+    def test_router(settings: Settings) -> FleetRouter:
+        assert "groq-2" in settings.provider_order
+        assert "cloudflare-1" in settings.provider_order
+        return FleetRouter([llm, empty], ["groq-1", "cloudflare-1"])
+
+    monkeypatch.setattr("app.api.v1.admin.build_fleet_router", test_router)
     with TestClient(app) as client:
-        app.state.fleet = FleetRouter([llm, empty], ["groq-1", "cloudflare-1"])
+        app.state.fleet = FleetRouter([llm], ["groq-1"])
         app.state.web_search = SimpleNamespace(providers=[FakeSearch()])
         response = client.post(
             "/v1/admin/providers/test",
@@ -348,7 +360,9 @@ def test_admin_provider_probe_tests_each_slot_without_exposing_keys() -> None:
             "cloudflare-1",
             "exa-1",
         ]
+        assert data["results"][0]["routed"] is True
         empty_result = data["results"][1]
+        assert empty_result["routed"] is False
         assert empty_result["ok"] is False
         assert empty_result["reachable"] is True
         assert empty_result["status_code"] == 200

@@ -1788,16 +1788,24 @@ class TelegramBot:
             elapsed = float(item.get("elapsed_ms") or 0) / 1000
             model = str(item.get("model") or "").strip()
             model_tag = f" · {model}" if model else ""
+            route_tag = (
+                " · aktif filoda değil"
+                if kind == "llm" and item.get("routed") is False
+                else ""
+            )
             if item.get("ok"):
                 if kind == "web":
                     detail = f"{int(item.get('result_count') or 0)} sonuç"
                 else:
                     detail = " ".join(str(item.get("detail") or "OK").split())[:80]
-                lines.append(f"✅ {name}{model_tag} · {elapsed:.1f} sn · {detail}")
+                lines.append(
+                    f"✅ {name}{model_tag}{route_tag} · {elapsed:.1f} sn · {detail}"
+                )
             elif item.get("reachable"):
                 finish = str(item.get("finish_reason") or "unknown")
                 lines.append(
-                    f"⚠️ {name}{model_tag} · HTTP 200, API erişilebilir ama görünür metin yok "
+                    f"⚠️ {name}{model_tag}{route_tag} · HTTP 200, "
+                    "API erişilebilir ama görünür metin yok "
                     f"(finish={finish})"
                 )
             else:
@@ -1805,7 +1813,8 @@ class TelegramBot:
                 code = f"HTTP {status}" if status else str(item.get("error_type") or "hata")
                 detail = " ".join(str(item.get("detail") or "").split())[:140]
                 lines.append(
-                    f"❌ {name}{model_tag} · {code}" + (f" · {detail}" if detail else "")
+                    f"❌ {name}{model_tag}{route_tag} · {code}"
+                    + (f" · {detail}" if detail else "")
                 )
 
         lines.append(
