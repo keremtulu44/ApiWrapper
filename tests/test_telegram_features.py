@@ -239,7 +239,17 @@ def test_unified_telegram_command_menu_matches_known_commands() -> None:
 
     assert list(_TELEGRAM_COMMAND_MENU) == _menu_command_payload()
     names = {item["command"] for item in _TELEGRAM_COMMAND_MENU}
-    for required in ("start", "depo", "saglayicilar", "web", "oku", "takip", "not", "kullanim"):
+    for required in (
+        "start",
+        "depo",
+        "saglayicilar",
+        "testapi",
+        "web",
+        "oku",
+        "takip",
+        "not",
+        "kullanim",
+    ):
         assert required in names
     assert "hesaplar" not in names
     for name in names:
@@ -252,6 +262,7 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
 
     sent: list[dict[str, object]] = []
     acks: list[dict[str, object]] = []
+    probe_requests: list[dict[str, str]] = []
 
     def telegram_handler(req: httpx.Request) -> httpx.Response:
         body = json.loads(req.content)
@@ -262,6 +273,26 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
         return httpx.Response(200, json={"ok": True, "result": True})
 
     def wrapper_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/v1/admin/providers/test":
+            probe_requests.append(dict(req.url.params))
+            return httpx.Response(
+                200,
+                json={
+                    "tested": 1,
+                    "passed": 1,
+                    "failed": 0,
+                    "results": [
+                        {
+                            "kind": "llm",
+                            "name": "groq-1",
+                            "model": "openai/gpt-oss-120b",
+                            "ok": True,
+                            "elapsed_ms": 321,
+                            "detail": "OK",
+                        }
+                    ],
+                },
+            )
         if req.url.path == "/v1/admin/providers":
             return httpx.Response(
                 200,
@@ -274,8 +305,8 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
                             "available": True,
                             "cooldown_seconds": 0,
                             "daily_attempts": 3,
-                            "successes": 3,
-                            "failures": 0,
+                            "successes": 66,
+                            "failures": 8,
                         }
                     ],
                     "web_search": {
@@ -327,6 +358,10 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
         assert "reply_markup" in depo_msg
         assert "**" not in str(depo_msg["text"])
 
+        await bot.handle_message({"chat": {"id": 42}, "text": "/testapi groq 1"})
+        assert probe_requests == [{"group": "all", "name": "groq-1"}]
+        assert any("✅ GROQ-1" in str(m.get("text") or "") for m in sent)
+
         for cb_id, cb_data in (
             ("c1", "r:saglayicilar:-"),
             ("c2", "r:kullanim:-"),
@@ -347,6 +382,7 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
     assert len(acks) == 7
     texts = [str(m.get("text") or "") for m in sent]
     assert any("Ücretsiz sağlayıcı filosu" in t for t in texts)
+    assert any("bugün 3 deneme · toplam başarı 66 · toplam hata 8" in t for t in texts)
     assert any("API Deposu Günlük Kullanım Özeti" in t for t in texts)
     assert any("Otomatik /web Brifingi" in t for t in texts)
     assert any("Kişisel Not Kasası" in t for t in texts)

@@ -89,6 +89,7 @@ _HELP = (
     "🌐 API Deposu & Ücretsiz Filo:\n"
     "• /depo — Canlı API Deposu komuta kartı (tek dokunuş butonlar)\n"
     "• /saglayicilar — Tüm sağlayıcı yuvalarının aktif modeli, sağlığı ve cooldown durumu\n"
+    "• /testapi [all|llm|web|groq-1|exa-2] — API yuvalarını tek tek canlı test et (kota harcar)\n"
     "• /web <soru> — Canlı web aramalı (Exa/Tavily/Serper) güncel durum/haber yanıtı\n"
     "• /oku <url> [soru] — Web sayfası/makale/GitHub metnini çekip özetle veya sor\n"
     "• /takip — Otomatik sabah/akşam /web brifingi (ekle/liste/sil/saat/simdi)\n"
@@ -214,6 +215,7 @@ _KNOWN_BOT_COMMANDS: frozenset[str] = frozenset(
         "/agent_curl",
         "/agent_test",
         "/saglayicilar",
+        "/testapi",
         "/bitir",
         "/curl_bitir",
         "/curlbitir",
@@ -468,6 +470,7 @@ _MENU_COMMANDS: tuple[tuple[str, str], ...] = (
     ("start", "Yardım ve komut kartını göster"),
     ("depo", "API Deposu canlı durum & tek dokunuş kartı"),
     ("saglayicilar", "Ücretsiz filo sağlık, model ve cooldown durumu"),
+    ("testapi", "Yapılandırılmış API yuvalarını tek tek canlı test et (kota harcar)"),
     ("web", "Canlı web aramalı güncel durum/haber sorgusu"),
     ("oku", "Web sayfası veya GitHub bağlantısını oku/özetle"),
     ("takip", "Otomatik sabah/akşam web brifingi yönet"),
@@ -1370,6 +1373,9 @@ class TelegramBot:
             if command == "/saglayicilar":
                 await self._show_provider_status(chat_id)
                 return
+            if command == "/testapi":
+                await self._test_provider_slots(chat_id, arg)
+                return
             if command in {"/kullanim", "/kota"}:
                 await self._show_usage_summary(chat_id)
                 return
@@ -1712,6 +1718,95 @@ class TelegramBot:
             reply_markup=self._hub_quick_keyboard(),
         )
 
+    async def _test_provider_slots(self, chat_id: int, arg: str) -> None:
+        """Configured API slots, individually and sequentially test."""
+        selector = " ".join(arg.lower().split())
+        parts = selector.split()
+        if len(parts) == 2 and parts[1] in {"1", "2"}:
+            selector = f"{parts[0]}-{parts[1]}"
+        if selector in {"", "all", "hepsi", "tumu", "tümü"}:
+            params = {"group": "all"}
+            label = "tüm yapılandırılmış yuvalar"
+        elif selector in {"llm", "web"}:
+            params = {"group": selector}
+            label = "LLM yuvaları" if selector == "llm" else "web arama yuvaları"
+        else:
+            params = {"group": "all", "name": selector}
+            label = selector.upper()
+
+        await self.send_text(
+            chat_id,
+            f"🧪 {label} canlı test ediliyor. Her yuva için küçük bir istek gönderilir; "
+            "kota kullanır.",
+        )
+        try:
+            response = await self.wrapper.post("/v1/admin/providers/test", params=params)
+        except httpx.TimeoutException:
+            await self.send_text(
+                chat_id,
+                "API test zaman aşımına uğradı; /saglayicilar ile durumu kontrol edin.",
+            )
+            return
+        except httpx.HTTPError as exc:
+            logger.warning("telegram_provider_test_failed", error_type=type(exc).__name__)
+            await self.send_text(chat_id, "API test uç noktasına ulaşılamadı.")
+            return
+
+        if response.status_code != 200:
+            message = ""
+            try:
+                payload = response.json()
+                error = payload.get("error") if isinstance(payload, dict) else None
+                if isinstance(error, dict):
+                    message = " ".join(str(error.get("message") or "").split())[:180]
+            except (ValueError, TypeError):
+                pass
+            await self.send_text(
+                chat_id,
+                f"API testi başlatılamadı (HTTP {response.status_code}). "
+                + (message or "Komut ve yuva adını kontrol edin."),
+            )
+            return
+
+        try:
+            data = response.json()
+            results = data.get("results") or []
+        except (ValueError, AttributeError):
+            await self.send_text(chat_id, "API test yanıtı okunamadı.")
+            return
+
+        if not results:
+            await self.send_text(chat_id, "Test edilecek yapılandırılmış API yuvası bulunamadı.")
+            return
+
+        lines = ["🧪 API test sonuçları (her yuva ayrı test edildi)"]
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "?").upper()
+            kind = str(item.get("kind") or "")
+            elapsed = float(item.get("elapsed_ms") or 0) / 1000
+            model = str(item.get("model") or "").strip()
+            model_tag = f" · {model}" if model else ""
+            if item.get("ok"):
+                if kind == "web":
+                    detail = f"{int(item.get('result_count') or 0)} sonuç"
+                else:
+                    detail = " ".join(str(item.get("detail") or "OK").split())[:80]
+                lines.append(f"✅ {name}{model_tag} · {elapsed:.1f} sn · {detail}")
+            else:
+                status = item.get("status_code")
+                code = f"HTTP {status}" if status else str(item.get("error_type") or "hata")
+                detail = " ".join(str(item.get("detail") or "").split())[:140]
+                lines.append(
+                    f"❌ {name}{model_tag} · {code}" + (f" · {detail}" if detail else "")
+                )
+
+        lines.append(
+            f"Özet: {int(data.get('passed') or 0)}/{int(data.get('tested') or 0)} başarılı"
+        )
+        await self.send_text(chat_id, "\n".join(lines))
+
     async def _show_provider_status(self, chat_id: int) -> None:
         """Ücretsiz filo durumunu secret göstermeden okunur biçimde sun."""
         try:
@@ -1749,7 +1844,7 @@ class TelegramBot:
             failures = int(item.get("failures") or 0)
             lines.append(
                 f"• {name}{model_tag}: {status} · bugün {attempts} deneme · "
-                f"başarı {successes} · hata {failures}"
+                f"toplam başarı {successes} · toplam hata {failures}"
             )
         if len(lines) == 1:
             lines.append("• Yapılandırılmış sağlayıcı yok.")

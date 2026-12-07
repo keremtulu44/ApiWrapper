@@ -9,12 +9,19 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from pathlib import Path
 
-from app.core.config import Settings
-from app.providers import build_fleet_router
-from app.schemas.openai import ChatCompletionRequest, ChatMessage
-from app.schemas.upstream import EventType
-from app.services.web_search import build_web_search_router
+# Allow the documented `python scripts/verify_fleet.py` invocation directly
+# from a source checkout, without requiring an editable package install.
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.core.config import Settings  # noqa: E402
+from app.providers import build_fleet_router  # noqa: E402
+from app.schemas.openai import ChatCompletionRequest, ChatMessage  # noqa: E402
+from app.schemas.upstream import EventType  # noqa: E402
+from app.services.web_search import build_web_search_router  # noqa: E402
 
 
 async def main() -> int:
@@ -62,9 +69,7 @@ async def main() -> int:
             for search_provider in web_router.providers:
                 try:
                     results = await search_provider.search("Python FastAPI")
-                    print(
-                        f"OK   web:{search_provider.name}: {len(results)} sonuç"
-                    )
+                    print(f"OK   web:{search_provider.name}: {len(results)} sonuç")
                 except Exception as exc:
                     failed += 1
                     status = getattr(exc, "status_code", None)

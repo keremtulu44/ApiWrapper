@@ -111,8 +111,26 @@ düşmez.
 
 ## Canlı doğrulama
 
-Secret'ların bulunduğu Render Shell'de, her yapılandırılmış yuvayı tek tek küçük
-bir gerçek istekle sınayın:
+Telegram botunda deploy edilmiş sürümden, tüm yapılandırılmış LLM ve web arama
+yuvalarını sırayla küçük gerçek isteklerle sınayın:
+
+```text
+/testapi          # tüm LLM + web yuvaları
+/testapi llm      # tüm LLM yuvaları (iki key/slot dahil)
+/testapi web      # tüm web arama yuvaları
+/testapi groq-1   # tek yuva
+/testapi groq 2   # aynı şekilde ikinci yuva
+/testapi exa-2    # tek web arama yuvası
+```
+
+Her yuva doğrudan sınanır; başka bir sağlayıcının failover ile cevap vermesi
+başarılı test gibi gösterilmez. Her yapılandırılmış LLM yuvası için küçük bir
+chat çağrısı, her web yuvası için bir arama isteği gönderilir ve ilgili kota
+kullanılır. API anahtarları yalnızca mevcut environment ayarlarından okunur;
+Telegram'a anahtar gönderilmez. Komut `/v1/admin/providers/test` yönetim ucunu
+kullandığından Telegram'ın kullandığı `WRAPPER_API_KEY` yetkisi gerekir.
+
+Shell'de doğrulama gerekiyorsa:
 
 ```bash
 python scripts/verify_fleet.py
