@@ -386,34 +386,59 @@ async def test_provider_slots(
         model="fleet",
         messages=[ChatMessage(role="user", content="Reply with exactly: OK")],
         stream=True,
-        max_tokens=8,
+        # Reasoning models may spend several tokens internally; 8 tokens can end
+        # before any user-visible text appears and falsely label a live model down.
+        max_tokens=128,
         temperature=0,
     )
 
     for provider in llm_providers:
         started = time.monotonic()
         try:
-            async def collect_text(provider=provider) -> str:
+            async def collect_text(provider=provider) -> tuple[str, list[str]]:
                 chunks: list[str] = []
+                finish_reasons: list[str] = []
                 async for event in provider.stream(probe_request):
                     if event.type is EventType.TEXT and event.text:
                         chunks.append(event.text)
-                return "".join(chunks).strip().replace("\n", " ")[:80]
+                    elif event.type is EventType.FINISH and event.finish_reason:
+                        finish_reasons.append(event.finish_reason)
+                answer = "".join(chunks).strip().replace("\n", " ")[:80]
+                return answer, finish_reasons
 
-            answer = await asyncio.wait_for(collect_text(), timeout=12.0)
-            if not answer:
-                raise RuntimeError("provider returned an empty response")
-            results.append(
-                {
-                    "kind": "llm",
-                    "name": provider.name,
-                    "model": getattr(provider, "model", None),
-                    "ok": True,
-                    "status_code": 200,
-                    "elapsed_ms": round((time.monotonic() - started) * 1000),
-                    "detail": answer,
-                }
-            )
+            answer, finish_reasons = await asyncio.wait_for(collect_text(), timeout=12.0)
+            if answer:
+                results.append(
+                    {
+                        "kind": "llm",
+                        "name": provider.name,
+                        "model": getattr(provider, "model", None),
+                        "ok": True,
+                        "reachable": True,
+                        "status_code": 200,
+                        "elapsed_ms": round((time.monotonic() - started) * 1000),
+                        "detail": answer,
+                    }
+                )
+            else:
+                finish = finish_reasons[-1] if finish_reasons else "unknown"
+                results.append(
+                    {
+                        "kind": "llm",
+                        "name": provider.name,
+                        "model": getattr(provider, "model", None),
+                        "ok": False,
+                        "reachable": True,
+                        "status_code": 200,
+                        "elapsed_ms": round((time.monotonic() - started) * 1000),
+                        "error_type": "empty_response",
+                        "finish_reason": finish,
+                        "detail": (
+                            "HTTP 200, but no visible assistant text; "
+                            "could be a reasoning-token cap or stream-format issue."
+                        ),
+                    }
+                )
         except Exception as exc:
             status_code = getattr(exc, "status_code", None)
             detail = " ".join(str(exc).split())[:180] or type(exc).__name__
@@ -426,6 +451,7 @@ async def test_provider_slots(
                     "name": provider.name,
                     "model": getattr(provider, "model", None),
                     "ok": False,
+                    "reachable": False,
                     "status_code": status_code,
                     "elapsed_ms": round((time.monotonic() - started) * 1000),
                     "error_type": type(exc).__name__,
@@ -442,6 +468,7 @@ async def test_provider_slots(
                     "kind": "web",
                     "name": provider.name,
                     "ok": True,
+                    "reachable": True,
                     "status_code": 200,
                     "elapsed_ms": round((time.monotonic() - started) * 1000),
                     "result_count": len(found),
@@ -458,6 +485,7 @@ async def test_provider_slots(
                     "kind": "web",
                     "name": provider.name,
                     "ok": False,
+                    "reachable": False,
                     "status_code": status_code,
                     "elapsed_ms": round((time.monotonic() - started) * 1000),
                     "error_type": type(exc).__name__,
@@ -471,6 +499,7 @@ async def test_provider_slots(
         "tested": len(results),
         "passed": sum(bool(item["ok"]) for item in results),
         "failed": sum(not bool(item["ok"]) for item in results),
+        "reachable": sum(bool(item.get("reachable")) for item in results),
         "results": results,
         "note": "One direct request per configured slot; provider quota may be consumed.",
     }

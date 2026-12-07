@@ -278,18 +278,31 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
             return httpx.Response(
                 200,
                 json={
-                    "tested": 1,
+                    "tested": 2,
                     "passed": 1,
-                    "failed": 0,
+                    "failed": 1,
+                    "reachable": 2,
                     "results": [
                         {
                             "kind": "llm",
                             "name": "groq-1",
                             "model": "openai/gpt-oss-120b",
                             "ok": True,
+                            "reachable": True,
                             "elapsed_ms": 321,
                             "detail": "OK",
-                        }
+                        },
+                        {
+                            "kind": "llm",
+                            "name": "cloudflare-1",
+                            "model": "@cf/zai-org/glm-4.7-flash",
+                            "ok": False,
+                            "reachable": True,
+                            "status_code": 200,
+                            "error_type": "empty_response",
+                            "finish_reason": "length",
+                            "elapsed_ms": 400,
+                        },
                     ],
                 },
             )
@@ -361,6 +374,11 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
         await bot.handle_message({"chat": {"id": 42}, "text": "/testapi groq 1"})
         assert probe_requests == [{"group": "all", "name": "groq-1"}]
         assert any("✅ GROQ-1" in str(m.get("text") or "") for m in sent)
+        assert any("⚠️ CLOUDFLARE-1" in str(m.get("text") or "") for m in sent)
+        assert any(
+            "API erişilebilir ama görünür metin yok" in str(m.get("text") or "")
+            for m in sent
+        )
 
         for cb_id, cb_data in (
             ("c1", "r:saglayicilar:-"),

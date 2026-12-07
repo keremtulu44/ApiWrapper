@@ -1794,6 +1794,12 @@ class TelegramBot:
                 else:
                     detail = " ".join(str(item.get("detail") or "OK").split())[:80]
                 lines.append(f"✅ {name}{model_tag} · {elapsed:.1f} sn · {detail}")
+            elif item.get("reachable"):
+                finish = str(item.get("finish_reason") or "unknown")
+                lines.append(
+                    f"⚠️ {name}{model_tag} · HTTP 200, API erişilebilir ama görünür metin yok "
+                    f"(finish={finish})"
+                )
             else:
                 status = item.get("status_code")
                 code = f"HTTP {status}" if status else str(item.get("error_type") or "hata")
@@ -1803,7 +1809,9 @@ class TelegramBot:
                 )
 
         lines.append(
-            f"Özet: {int(data.get('passed') or 0)}/{int(data.get('tested') or 0)} başarılı"
+            f"Özet: yanıt üreten {int(data.get('passed') or 0)}/"
+            f"{int(data.get('tested') or 0)} · HTTP 200 {int(data.get('reachable') or 0)}/"
+            f"{int(data.get('tested') or 0)}"
         )
         await self.send_text(chat_id, "\n".join(lines))
 
