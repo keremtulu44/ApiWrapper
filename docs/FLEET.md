@@ -126,7 +126,10 @@ yuvalarını sırayla küçük gerçek isteklerle sınayın:
 Her yuva doğrudan sınanır; başka bir sağlayıcının failover ile cevap vermesi
 başarılı test gibi gösterilmez. Her yapılandırılmış LLM yuvası için küçük bir
 chat çağrısı, her web yuvası için bir arama isteği gönderilir ve ilgili kota
-kullanılır. API anahtarları yalnızca mevcut environment ayarlarından okunur;
+kullanılır. LLM yoklaması reasoning modellerin görünür yanıt üretebilmesi için
+128 token sınırındadır. HTTP 200 gelip metin yoksa API erişimi ile yanıt üretimi
+ayrı gösterilir (⚠️); bu durum tek başına model yuvasının kapalı olduğu anlamına
+gelmez. API anahtarları yalnızca mevcut environment ayarlarından okunur;
 Telegram'a anahtar gönderilmez. Komut `/v1/admin/providers/test` yönetim ucunu
 kullandığından Telegram'ın kullandığı `WRAPPER_API_KEY` yetkisi gerekir.
 

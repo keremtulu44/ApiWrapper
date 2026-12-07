@@ -318,6 +318,11 @@ def test_admin_provider_probe_tests_each_slot_without_exposing_keys() -> None:
     app = create_app(make_settings(groq_api_key="never-return-this", groq_model="model"))
     llm = FakeProvider("groq-1", [StreamEvent(EventType.TEXT, text="OK")])
     llm.model = "test-model"
+    empty = FakeProvider(
+        "cloudflare-1",
+        [StreamEvent(EventType.FINISH, finish_reason="length")],
+    )
+    empty.model = "reasoning-model"
 
     class FakeSearch:
         name = "exa-1"
@@ -327,7 +332,7 @@ def test_admin_provider_probe_tests_each_slot_without_exposing_keys() -> None:
             return ["result"]
 
     with TestClient(app) as client:
-        app.state.fleet = FleetRouter([llm], ["groq-1"])
+        app.state.fleet = FleetRouter([llm, empty], ["groq-1", "cloudflare-1"])
         app.state.web_search = SimpleNamespace(providers=[FakeSearch()])
         response = client.post(
             "/v1/admin/providers/test",
@@ -335,9 +340,19 @@ def test_admin_provider_probe_tests_each_slot_without_exposing_keys() -> None:
         )
         assert response.status_code == 200
         data = response.json()
-        assert data["tested"] == 2
+        assert data["tested"] == 3
         assert data["passed"] == 2
-        assert [item["name"] for item in data["results"]] == ["groq-1", "exa-1"]
+        assert data["reachable"] == 3
+        assert [item["name"] for item in data["results"]] == [
+            "groq-1",
+            "cloudflare-1",
+            "exa-1",
+        ]
+        empty_result = data["results"][1]
+        assert empty_result["ok"] is False
+        assert empty_result["reachable"] is True
+        assert empty_result["status_code"] == 200
+        assert empty_result["finish_reason"] == "length"
         assert "never-return-this" not in response.text
         assert "search-secret" not in response.text
 
