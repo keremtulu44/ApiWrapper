@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+import asyncio
+import time
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request
 
@@ -12,6 +14,8 @@ from app.core.logging import mask_value
 from app.core.metrics import metrics
 from app.core.security import api_key_dependency
 from app.providers import output_cap
+from app.schemas.openai import ChatCompletionRequest, ChatMessage
+from app.schemas.upstream import EventType
 from app.services.account import AccountPool
 from app.services.recaptcha.base import RecaptchaProvider
 from app.services.session_manager import SessionManager
@@ -343,6 +347,132 @@ async def provider_status(request: Request) -> dict[str, Any]:
             "providers": web_search.snapshot() if web_search else [],
         },
         "ask_budget": ask_budget.snapshot() if ask_budget else None,
+    }
+
+
+@router.post("/providers/test", summary="Probe configured provider slots")
+async def test_provider_slots(
+    request: Request,
+    group: Literal["all", "llm", "web"] = "all",
+    name: str | None = None,
+) -> dict[str, Any]:
+    """Run small, direct health probes against configured slots, one at a time.
+
+    Each result belongs to the named slot; a failed slot cannot pass because a
+    different provider answered. No key is returned. Each probe is a real request
+    and may consume quota.
+    """
+    fleet = getattr(request.app.state, "fleet", None)
+    web_search = getattr(request.app.state, "web_search", None)
+    llm_providers = list(getattr(fleet, "providers", []) or [])
+    web_providers = list(getattr(web_search, "providers", []) or [])
+
+    if group == "llm":
+        web_providers = []
+    elif group == "web":
+        llm_providers = []
+    if name:
+        clean_name = name.strip().lower()
+        llm_providers = [p for p in llm_providers if p.name == clean_name]
+        web_providers = [p for p in web_providers if p.name == clean_name]
+        if not llm_providers and not web_providers:
+            raise InvalidRequestError(
+                f"Provider slot '{clean_name}' is not configured for group '{group}'.",
+                param="name",
+            )
+
+    results: list[dict[str, Any]] = []
+    probe_request = ChatCompletionRequest(
+        model="fleet",
+        messages=[ChatMessage(role="user", content="Reply with exactly: OK")],
+        stream=True,
+        max_tokens=8,
+        temperature=0,
+    )
+
+    for provider in llm_providers:
+        started = time.monotonic()
+        try:
+            async def collect_text(provider=provider) -> str:
+                chunks: list[str] = []
+                async for event in provider.stream(probe_request):
+                    if event.type is EventType.TEXT and event.text:
+                        chunks.append(event.text)
+                return "".join(chunks).strip().replace("\n", " ")[:80]
+
+            answer = await asyncio.wait_for(collect_text(), timeout=12.0)
+            if not answer:
+                raise RuntimeError("provider returned an empty response")
+            results.append(
+                {
+                    "kind": "llm",
+                    "name": provider.name,
+                    "model": getattr(provider, "model", None),
+                    "ok": True,
+                    "status_code": 200,
+                    "elapsed_ms": round((time.monotonic() - started) * 1000),
+                    "detail": answer,
+                }
+            )
+        except Exception as exc:
+            status_code = getattr(exc, "status_code", None)
+            detail = " ".join(str(exc).split())[:180] or type(exc).__name__
+            secret = str(getattr(provider, "api_key", "") or "")
+            if secret:
+                detail = detail.replace(secret, "[redacted]")
+            results.append(
+                {
+                    "kind": "llm",
+                    "name": provider.name,
+                    "model": getattr(provider, "model", None),
+                    "ok": False,
+                    "status_code": status_code,
+                    "elapsed_ms": round((time.monotonic() - started) * 1000),
+                    "error_type": type(exc).__name__,
+                    "detail": detail,
+                }
+            )
+
+    for provider in web_providers:
+        started = time.monotonic()
+        try:
+            found = await asyncio.wait_for(provider.search("Python FastAPI"), timeout=8.0)
+            results.append(
+                {
+                    "kind": "web",
+                    "name": provider.name,
+                    "ok": True,
+                    "status_code": 200,
+                    "elapsed_ms": round((time.monotonic() - started) * 1000),
+                    "result_count": len(found),
+                }
+            )
+        except Exception as exc:
+            status_code = getattr(exc, "status_code", None)
+            detail = " ".join(str(exc).split())[:180] or type(exc).__name__
+            secret = str(getattr(provider, "api_key", "") or "")
+            if secret:
+                detail = detail.replace(secret, "[redacted]")
+            results.append(
+                {
+                    "kind": "web",
+                    "name": provider.name,
+                    "ok": False,
+                    "status_code": status_code,
+                    "elapsed_ms": round((time.monotonic() - started) * 1000),
+                    "error_type": type(exc).__name__,
+                    "detail": detail,
+                }
+            )
+
+    return {
+        "group": group,
+        "name": name.strip().lower() if name else None,
+        "tested": len(results),
+        "passed": sum(bool(item["ok"]) for item in results),
+        "failed": sum(not bool(item["ok"]) for item in results),
+        "results": results,
+        "note": "One direct request per configured slot; provider quota may be consumed.",
     }
 
 

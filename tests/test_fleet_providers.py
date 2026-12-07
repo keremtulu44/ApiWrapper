@@ -312,6 +312,52 @@ def test_admin_provider_status_lists_all_eight_slots() -> None:
     assert all(item["configured"] for item in providers)
 
 
+def test_admin_provider_probe_tests_each_slot_without_exposing_keys() -> None:
+    from types import SimpleNamespace
+
+    app = create_app(make_settings(groq_api_key="never-return-this", groq_model="model"))
+    llm = FakeProvider("groq-1", [StreamEvent(EventType.TEXT, text="OK")])
+    llm.model = "test-model"
+
+    class FakeSearch:
+        name = "exa-1"
+        api_key = "search-secret"
+
+        async def search(self, _query: str) -> list[str]:
+            return ["result"]
+
+    with TestClient(app) as client:
+        app.state.fleet = FleetRouter([llm], ["groq-1"])
+        app.state.web_search = SimpleNamespace(providers=[FakeSearch()])
+        response = client.post(
+            "/v1/admin/providers/test",
+            headers={"authorization": f"Bearer {TEST_API_KEY}"},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["tested"] == 2
+        assert data["passed"] == 2
+        assert [item["name"] for item in data["results"]] == ["groq-1", "exa-1"]
+        assert "never-return-this" not in response.text
+        assert "search-secret" not in response.text
+
+        selected = client.post(
+            "/v1/admin/providers/test",
+            params={"group": "llm", "name": "groq-1"},
+            headers={"authorization": f"Bearer {TEST_API_KEY}"},
+        )
+        assert selected.status_code == 200
+        assert selected.json()["tested"] == 1
+        assert selected.json()["results"][0]["name"] == "groq-1"
+
+        unknown = client.post(
+            "/v1/admin/providers/test",
+            params={"name": "gemini-2"},
+            headers={"authorization": f"Bearer {TEST_API_KEY}"},
+        )
+        assert unknown.status_code == 400
+
+
 def test_gemini_builds_two_independent_slots() -> None:
     settings = Settings(
         _env_file=None,
