@@ -50,11 +50,11 @@ GEMINI_MODEL=...
 ```env
 GROQ_MODEL=openai/gpt-oss-120b
 GROQ_MODEL_2=openai/gpt-oss-20b
-NVIDIA_MODEL=meta/llama-3.3-70b-instruct
-NVIDIA_MODEL_2=deepseek-ai/deepseek-v4-flash
+NVIDIA_MODEL=nvidia/llama-3.3-nemotron-super-49b-v1
+NVIDIA_MODEL_2=nvidia/llama-3.3-nemotron-super-49b-v1
 CLOUDFLARE_MODEL=@cf/zai-org/glm-4.7-flash
 CLOUDFLARE_MODEL_2=@cf/meta/llama-3.3-70b-instruct-fp8-fast
-GEMINI_MODEL=gemini-3.8-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 GEMINI_MODEL_2=gemini-3.5-flash-lite
 # Opsiyonel 5. sağlayıcı (OpenRouter :free):
 OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free

@@ -20,6 +20,15 @@ from app.services.completion_service import Admission
 from tests.conftest import TEST_API_KEY, make_settings
 
 
+def test_default_models_replace_live_failed_ids() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.nvidia_model == "nvidia/llama-3.3-nemotron-super-49b-v1"
+    assert settings.nvidia_model_2 == "nvidia/llama-3.3-nemotron-super-49b-v1"
+    assert settings.gemini_model == "gemini-3.5-flash-lite"
+    assert settings.gemini_model_2 == "gemini-3.5-flash-lite"
+
+
 def request() -> ChatCompletionRequest:
     return ChatCompletionRequest(
         model="max",
@@ -418,12 +427,12 @@ def test_provider_output_cap_respects_smaller_provider_ceiling() -> None:
         groq_api_key="g",
         groq_model="openai/gpt-oss-120b",
         nvidia_api_key="n",
-        nvidia_model="meta/llama-3.3-70b-instruct",
+        nvidia_model="nvidia/llama-3.3-nemotron-super-49b-v1",
         cloudflare_api_key="c",
         cloudflare_account_id="acct",
         cloudflare_model="@cf/zai-org/glm-4.7-flash",
         gemini_api_key="gm",
-        gemini_model="gemini-3.8-flash",
+        gemini_model="gemini-3.5-flash-lite",
         fleet_max_output_tokens=8192,
     )
     router = build_fleet_router(settings)

@@ -75,7 +75,8 @@ services:
         sync: false
       - key: OPENROUTER_API_KEY_2
         sync: false
-      # Modeller sistemden sabit varsayılan gelir; panelden ezmek için doldurulabilir.
+      # Modeller sistem varsayılanından gelir; sync:false mevcut Render değerini korur.
+      # Model değişiminde paneldeki NVIDIA_MODEL(_2)/GEMINI_MODEL(_2) da güncellenmelidir.
       - key: GROQ_MODEL
         sync: false
       - key: GROQ_MODEL_2

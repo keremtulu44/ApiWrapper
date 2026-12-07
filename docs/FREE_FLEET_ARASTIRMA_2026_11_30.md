@@ -82,6 +82,18 @@ sınırlandı. Yerel RPM tavanları sırasıyla Groq 10, NVIDIA 5, Cloudflare 10
 Gemini 5'tir; bunlar resmî kota iddiası değil, canlı hesaba özel panel limiti
 ölçülene kadar koruyucu başlangıç değerleridir.
 
+## 2026-12-07 canlı `/testapi` düzeltmesi
+
+Bu tarihli bot çıktısında NVIDIA `meta/llama-3.3-70b-instruct` ve
+`deepseek-ai/deepseek-v4-flash` HTTP 410, Gemini `gemini-2.5-flash` HTTP 404
+verdi. Bu nedenle kod/env örneklerinin güncel seçimleri NVIDIA'da
+`nvidia/llama-3.3-nemotron-super-49b-v1`, Gemini'de
+`gemini-3.5-flash-lite` oldu. Gemini-2 yuvasındaki canlı başarı bu Gemini
+kimliğini destekliyor. NVIDIA kimliği resmi NVIDIA örneklerinde bulunuyor ancak
+kullanıcının NVIDIA anahtarıyla erişim bu checkout'tan doğrulanamadı; botta
+deploy sonrası `/testapi` ile mutlaka sınanmalı. Bu bölüm, yukarıdaki 30 Kasım
+araştırma tablosunun tarihsel snapshot niteliğini değiştirmez.
+
 ## Kod kararları
 
 - Dört sağlayıcının her birinden iki hesap/proje anahtarıyla sekiz bağımsız yuva.
