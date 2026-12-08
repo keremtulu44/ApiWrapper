@@ -66,42 +66,12 @@ def _deployment_issues(
     issues: list[str] = []
     target_disabled = settings.target_agent_only
     if target_disabled:
-        configured_fleet = any(
-            (
-                bool(
-                    (settings.groq_api_key.strip() or settings.groq_api_key_2.strip())
-                    and settings.groq_model.strip()
-                ),
-                bool(
-                    (settings.nvidia_api_key.strip() or settings.nvidia_api_key_2.strip())
-                    and settings.nvidia_model.strip()
-                ),
-                bool(
-                    settings.cloudflare_model.strip()
-                    and (
-                        (
-                            settings.cloudflare_api_key.strip()
-                            and settings.cloudflare_account_id.strip()
-                        )
-                        or (
-                            settings.cloudflare_api_key_2.strip()
-                            and settings.cloudflare_account_id_2.strip()
-                        )
-                    )
-                ),
-                bool(
-                    (settings.gemini_api_key.strip() or settings.gemini_api_key_2.strip())
-                    and settings.gemini_model.strip()
-                ),
-                bool(
-                    (
-                        settings.openrouter_api_key.strip()
-                        or settings.openrouter_api_key_2.strip()
-                    )
-                    and settings.openrouter_model.strip()
-                ),
-            )
-        )
+        # Kurulum ile aynı filtreyi uygula: aktif sıra, ikinci yuva modeli ve
+        # Cloudflare account ID dahil. Ağ çağrısı yapılmaz.
+        from app.providers import build_fleet_router
+
+        fleet = build_fleet_router(settings)
+        configured_fleet = bool(fleet is not None and fleet.enabled)
         if not settings.fleet_enabled:
             issues.append("fleet_disabled")
         if not configured_fleet:

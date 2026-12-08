@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -15,7 +16,7 @@ from app.core.errors import error_payload
 from app.core.logging import get_logger, request_id_ctx
 from app.core.metrics import metrics
 from app.core.rate_limit import TokenBucketLimiter
-from app.core.security import ANONYMOUS, extract_api_key
+from app.core.security import ANONYMOUS, client_fingerprint, extract_api_key
 from app.utils.ids import new_request_id
 
 logger = get_logger(__name__)
@@ -182,8 +183,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if not self.settings.rate_limit_enabled or request.url.path in self.EXEMPT_PATHS:
             return await call_next(request)
 
-        key = extract_api_key(request)
-        if not key:
+        supplied = extract_api_key(request)
+        known = (*self.settings.api_keys, *self.settings.ask_api_keys)
+        if supplied and any(hmac.compare_digest(supplied.encode("utf-8"), allowed.encode("utf-8"))
+            for allowed in known):
+            key = client_fingerprint(supplied)
+        else:
+            # Rastgele sahte anahtarlar ayrı kova yaratıp sınırı aşamaz.
             key = f"ip:{request.client.host}" if request.client else f"ip:{ANONYMOUS}"
 
         allowed, retry_after = await self.limiter.acquire(key)

@@ -153,7 +153,7 @@ async def test_s03_minimal_payload_retry_rescues_422_optional_param_rejection() 
     async def handler(req: httpx.Request) -> httpx.Response:
         body = json.loads(req.content)
         seen.append(body)
-        if "response_format" in body or "temperature" in body:
+        if "temperature" in body:
             return httpx.Response(422, json={"error": "unsupported optional params"})
         return _sse_resp("kurtuldu")
 
@@ -168,7 +168,8 @@ async def test_s03_minimal_payload_retry_rescues_422_optional_param_rejection() 
     events = [e async for e in p.stream(req)]
     assert [e.text for e in events if e.type is EventType.TEXT] == ["kurtuldu"]
     assert len(seen) == 2
-    assert "response_format" not in seen[1] and "temperature" not in seen[1]
+    assert seen[1]["response_format"] == {"type": "json_object"}
+    assert "temperature" not in seen[1]
     await c.aclose()
 
 
@@ -356,9 +357,9 @@ async def test_s08_web_search_total_outage_falls_back_to_llm_fleet() -> None:
     await c_llm.aclose()
 
 
-# 9. Senaryo: Tüm yuvalar cooldown'da iken bile yeni dış istek son çare dışarı çıkar
+# 9. Senaryo: Sağlayıcı hatasında ilk istek içinde katalog yedeği denenir
 @pytest.mark.asyncio
-async def test_s09_all_slots_cooling_down_still_attempts_outside_via_ask() -> None:
+async def test_s09_catalog_failover_responds_on_first_ask() -> None:
     calls = {"n": 0}
 
     async def handler(_req: httpx.Request) -> httpx.Response:
@@ -377,9 +378,11 @@ async def test_s09_all_slots_cooling_down_still_attempts_outside_via_ask() -> No
             headers={"authorization": f"Bearer {TEST_API_KEY}"},
             json={"prompt": "ilk"},
         )
-        assert '"status":"problem"' in r1.text
+        assert '"status":"done"' in r1.text
+        assert "son-care-ok" in r1.text
+        assert calls["n"] == 2
 
-        # Sağlayıcı uzun cooldown'da olmasına rağmen ikinci dış istek içeride reddedilmez!
+        # Sonraki istekte de çalışan alternatif kullanılabilir.
         r2 = client.post(
             "/v1/ask",
             headers={"authorization": f"Bearer {TEST_API_KEY}"},

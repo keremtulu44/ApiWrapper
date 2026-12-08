@@ -30,6 +30,9 @@ services:
         value: "true"
       - key: PROVIDER_ORDER
         value: groq-1,nvidia-1,cloudflare-1,gemini-1,groq-2,nvidia-2,cloudflare-2,gemini-2
+      # İsteğe bağlı override; yoksa uygulama varsayılanı 60 saniyedir.
+      - key: FLEET_TIMEOUT_SECONDS
+        sync: false
       # RPM/token/prompt güvenlik sınırları uygulama kodunda sabittir; operatörün
       # Render Environment ekranına ayrıca değer girmesi gerekmez.
       - key: REQUEST_QUEUE_ENABLED

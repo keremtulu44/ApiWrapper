@@ -1,7 +1,7 @@
-# Sabit model listesi ve sınırları (2026-12-01 doğrulandı)
+# Model listesi ve sınırları
 
-Bu dosya **kilitli listedir**: filo dört sağlayıcıdan birer hesap kullanır ve her
-hesapta tek bir model sabittir. Model kimlikleri Render panelindeki env
+Her yapılandırılmış yuva tek model kullanır; dört ana sağlayıcıda ikişer yuva
+ve isteğe bağlı OpenRouter yuvaları vardır. Model kimlikleri Render panelindeki env
 değerlerinden gelir; burada yazan değerler o env'lerin **beklenen** içeriğidir.
 
 | Yuva | Sağlayıcı | 1. Yuva Modeli (`*_MODEL`) | 2. Yuva Modeli (`*_MODEL_2`, boşsa 1. ile aynı) | Rol |
@@ -9,7 +9,7 @@ değerlerinden gelir; burada yazan değerler o env'lerin **beklenen** içeriğid
 | `groq-1/2` | Groq | `openai/gpt-oss-120b` | `openai/gpt-oss-20b` | Hızlı ve güçlü reasoning; günlük ana taşıyıcı (`30 RPM · 1.000 RPD · 8K TPM · 200K TPD`/hesap) |
 | `nvidia-1/2` | NVIDIA NIM | `nvidia/nemotron-3-ultra-550b-a55b` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Kullanıcının API anahtarıyla çalışan model kataloğundan teyit ettiği güçlü genel model + hızlı yedek |
 | `cloudflare-1/2` | Cloudflare Workers AI | `@cf/zai-org/glm-4.7-flash` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Kota verimli (`10.000 neuron/gün/hesap`, 131K / 24K bağlam) |
-| `gemini-1/2` | Google Gemini | `gemini-3.5-flash-lite` | `gemini-3.5-flash-lite` | Gemini-2'de canlı `/testapi` ile başarılı olduğu görülen kimlik; proje bazlı kota ve birinci anahtar erişimi ayrıca doğrulanmalı |
+| `gemini-1/2` | Google Gemini | `gemini-3.5-flash-lite` | `gemini-3-flash-preview` | Kullanıcı her iki modeli iki anahtarda metin isteğiyle doğruladı; preview değişebilir. |
 | `openrouter-1/2` *(opsiyonel)* | OpenRouter `:free` | `nvidia/nemotron-3-ultra-550b-a55b:free` | `google/gemma-4-31b-it:free` | Kartsız ek yedek (50 RPD/anahtar, 20 RPM) |
 | `web` *(sanal model)* | Exa + Tavily + Serper | Arama sonucu → `fleet` özeti | `EXA_API_KEY_2`, `TAVILY_API_KEY_2` | Canlı haber / güncel durum araması (`/web`, `/takip`) |
 | `fast` / `deep` / `code` / `vision` | Görev profilleri | En uygun yuva sırası seçilir | Otomatik failover korunur | Hız, derin analiz, kod ve görsel (`image_url`) işleri |
@@ -25,7 +25,7 @@ değerlerinden gelir; burada yazan değerler o env'lerin **beklenen** içeriğid
 | `openai/gpt-oss-120b` | 131.072 | **65.536** | metin | reasoning (dahili), JSON mode, function calling, ~500 tok/sn |
 | `nvidia/nemotron-3-ultra-550b-a55b` / `nvidia/nemotron-3.5-lightning-30b-a3b` | NVIDIA kataloğu; kullanıcı bu anahtarla gördüğünü bildirdi | **4.096** (muhafazakâr) | metin | Kullanıcı API anahtarıyla çalıştıklarını bildirdi; uygulama yuvalarında deploy sonrası Telegram `/testapi` ile kontrol edilecek |
 | `@cf/zai-org/glm-4.7-flash` | 131.072 | 131.072 (üst sınır = bağlam; pratikte `max_completion_tokens` ile) | metin | reasoning, multi-turn tool calling, JSON şema, 100+ dil, zero data retention |
-| `gemini-3.5-flash-lite` | Güncel model/project dokümanı esas alınır | Kod tavanı 65.536 | Metin (bu servis yolunda) | Gemini-2 hesabında canlı `/testapi` başarılı; Gemini-1 anahtarında ayrıca doğrulanmalı |
+| `gemini-3.5-flash-lite` | Güncel model/project dokümanı esas alınır | Kod tavanı 65.536 | Metin (bu servis yolunda) | Kullanıcı her iki anahtarla metin yanıtı doğruladı; uygulamada ayrıca test edilmeli |
 
 Kaynaklar (son doğrulama 2026-12-01):
 
@@ -76,9 +76,8 @@ failover'ı boşa harcatırdı). Artık çıktı tavanı sağlayıcı başına h
 
 ## 4. Kararlar ve açık noktalar
 
-1. **Sabit liste:** Yukarıdaki dört kimlik dışında model eklenmez; filo `fleet`
-   adı altında sunulur, istemci sağlayıcı seçmez.
-2. **Başarısız canlı kimlikler değiştirildi:** Kullanıcının `/testapi` çıktısında `meta/llama-3.3-70b-instruct` ve `deepseek-ai/deepseek-v4-flash` HTTP 410, `gemini-2.5-flash` HTTP 404 verdi. Gemini için `gemini-3.5-flash-lite` seçildi; aynı botun Gemini-2 yuvasında bu model başarılıydı. NVIDIA için kullanıcının kendi anahtarıyla çalıştığını belirttiği `nvidia/nemotron-3-ultra-550b-a55b` ve `nvidia/nemotron-3.5-lightning-30b-a3b` seçildi; servis ortamındaki yuvalarda son doğrulama deploy sonrası `/testapi` ile yapılmalıdır. Render'da `sync: false` env override varsa kod varsayılanı onu ezmez: `NVIDIA_MODEL`, `NVIDIA_MODEL_2`, `GEMINI_MODEL` ve `GEMINI_MODEL_2` değerlerini Environment panelinde güncelleyip servisi yeniden başlatın; ardından Telegram `/testapi` ile kontrol edin.
+1. **Seçim:** Yukarıdaki modeller yuva varsayılanlarıdır; ortam değişkenleriyle değiştirilebilir. `fleet` istekleri yuvalar arasında yönlendirilir.
+2. **Önceki test geçmişi:** Kullanıcının `/testapi` çıktısında `meta/llama-3.3-70b-instruct` ve `deepseek-ai/deepseek-v4-flash` HTTP 410, `gemini-2.5-flash` HTTP 404 verdi. Gemini için `gemini-3.5-flash-lite` seçildi; aynı botun Gemini-2 yuvasında bu model başarılıydı. NVIDIA için kullanıcının kendi anahtarıyla çalıştığını belirttiği `nvidia/nemotron-3-ultra-550b-a55b` ve `nvidia/nemotron-3.5-lightning-30b-a3b` seçildi; servis ortamındaki yuvalarda son doğrulama deploy sonrası `/testapi` ile yapılmalıdır. Render'da `sync: false` env override varsa kod varsayılanı onu ezmez: `NVIDIA_MODEL`, `NVIDIA_MODEL_2`, `GEMINI_MODEL` ve `GEMINI_MODEL_2` değerlerini Environment panelinde güncelleyip servisi yeniden başlatın; ardından Telegram `/testapi` ile kontrol edin.
 3. **NVIDIA çıktısı 4.096:** Uzun yanıt isteyen istemci bu yuvada 4K'da kesilir;
    kesme olmaması için sıralamada Groq/Gemini önde (mevcut varsayılan sıra böyle).
 4. **Yeniden doğrulama:** Model kimlikleri sağlayıcı panelinde kayabilir. Kontrol:
@@ -89,6 +88,7 @@ failover'ı boşa harcatırdı). Artık çıktı tavanı sağlayıcı başına h
 
 | Tarih | Değişiklik |
 |---|---|
+| 2026-12-08 | Gemini ikinci yuvası için kullanıcı tarafından iki anahtarda test edilen `gemini-3-flash-preview` seçildi. NVIDIA Ultra ve Lightning doğrulanan güçlü/hızlı adaylar olarak korundu. |
 | 2026-12-02 | `*_MODEL_2` ile 2. yuva model ayrımı, opsiyonel `openrouter-1/2` (`:free`) desteği ve Exa/Tavily/Serper tabanlı `model="web"` eklendi |
 | 2026-12-07 | İlk NVIDIA adayının (`llama-3.3-nemotron-super-49b-v1`) de HTTP 410 verdiği canlı rapor sonrası, kullanıcı tarafından kendi anahtarıyla doğrulanmış `nemotron-3-ultra-550b-a55b` ve `nemotron-3.5-lightning-30b-a3b` NVIDIA yuvalarına atandı. |
 | 2026-12-01 | Dosya açıldı; dört modelin bağlam/çıktı sınırları resmî dokümandan doğrulandı, NVIDIA 4.096 tavanı koda işlendi, Gemini kimliği `gemini-3.8-flash` olarak kaydedildi |

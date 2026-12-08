@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 
 from app.core.errors import InvalidRequestError, UpstreamError, UpstreamUnavailableError
 from app.core.logging import get_logger
-from app.core.security import verify_api_key
+from app.core.security import api_key_dependency
 
 logger = get_logger(__name__)
 
@@ -37,7 +37,7 @@ async def create_transcription(
     model: str = Form(DEFAULT_WHISPER_MODEL),
     language: str | None = Form(None),
     prompt: str | None = Form(None),
-    _api_key: str = Depends(verify_api_key),
+    _api_key: str = Depends(api_key_dependency),
 ) -> dict[str, Any]:
     """Ses dosyasını Groq Whisper (`whisper-large-v3-turbo`) ile metne çevirir."""
     candidates = _groq_keys(request)
@@ -49,9 +49,16 @@ async def create_transcription(
     payload = await file.read()
     if not payload:
         raise InvalidRequestError("Uploaded audio file is empty.", param="file")
-    if len(payload) > MAX_AUDIO_BYTES:
-        raise InvalidRequestError(
-            f"Audio file exceeds {MAX_AUDIO_BYTES} bytes.", param="file"
+    # Genel gövde sınırı multipart başlıklarını da içerir. Form alanlarına pay
+    # bırak; çok büyük multipart zaten BodyLimitMiddleware'de 413 alır.
+    body_limit = max(0, int(request.app.state.settings.max_body_bytes))
+    file_limit = min(MAX_AUDIO_BYTES, max(0, body_limit - 64 * 1024))
+    if len(payload) > file_limit:
+        from app.core.errors import PayloadTooLargeError
+
+        raise PayloadTooLargeError(
+            f"Audio file exceeds {file_limit} bytes (multipart body limit {body_limit}).",
+            param="file",
         )
 
     filename = file.filename or "voice.ogg"

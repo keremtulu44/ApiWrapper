@@ -75,7 +75,8 @@ class Settings(BaseSettings):
             "gemini-2",
         ]
     )
-    fleet_timeout_seconds: float = 300.0
+    # Sağlayıcı başına bağlantı/okuma hareketsizlik sınırı; toplam deadline değildir.
+    fleet_timeout_seconds: float = 60.0
     #: Resmî limitler modele/hesaba göre değişir; canlı panel doğrulanana kadar
     #: hesap yuvası başına muhafazakâr yerel tavan.
     fleet_rpm_per_slot: int = 20
@@ -116,7 +117,7 @@ class Settings(BaseSettings):
     gemini_api_key_2: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     gemini_model: str = "gemini-3.5-flash-lite"
-    gemini_model_2: str = "gemini-3.5-flash-lite"
+    gemini_model_2: str = "gemini-3-flash-preview"
 
     openrouter_api_key: str = ""
     openrouter_api_key_2: str = ""

@@ -34,6 +34,7 @@ from app.core.errors import (
 )
 from app.core.logging import get_logger
 from app.core.metrics import metrics
+from app.providers.catalog import BY_ID
 from app.providers.router import FleetRouter
 from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse
 from app.schemas.upstream import EventType, StreamEvent
@@ -898,10 +899,24 @@ class CompletionService:
             preferred_order = _TASK_PREFERRED_ORDER["vision"]
 
         assert self.fleet is not None  # `_uses_fleet` bunu daraltmaz.
+        selected_model = BY_ID.get(entry.id)
+        # Görsel yeteneği bu metin testleriyle doğrulanmadı; mevcut vision
+        # yönlendirmesini koru, rastgele metin modellerine görsel gönderme.
+        if _has_image_attachment(effective_request):
+            selected_model = None
         async for event in self.fleet.stream(
             effective_request,
             preferred_order=preferred_order,
             allowed_names=allowed_names,
+            **(
+                {"selected_model": selected_model}
+                if selected_model
+                else {"catalog_fallback": True,
+                      "fallback_tier": "fast" if entry.id == "fast" else "strong"}
+                if entry.id in {"fleet", "fast", "deep", "code", "web"}
+                and not _has_image_attachment(effective_request)
+                else {}
+            ),
         ):
             yield event
 
@@ -1035,6 +1050,22 @@ class CompletionService:
                 logger.warning("recaptcha_rejected_retrying")
                 continue
 
+    def validate_client_request(self, request: ChatCompletionRequest) -> None:
+        """Akış başlıkları gönderilmeden ortak doğrulama."""
+        self.registry.resolve(request.model)
+        validate_request(request, self.settings)
+        if self.settings.fleet_enabled and (request.tools or request.tool_choice is not None):
+            raise InvalidRequestError(
+                "Tool calling is not supported by the provider fleet.", param="tools"
+            )
+        if self.settings.fleet_enabled and any(
+            message.tool_calls or message.role in {"tool", "function"}
+            for message in request.messages
+        ):
+            raise InvalidRequestError(
+                "Tool call messages are not supported by the provider fleet.", param="messages"
+            )
+
     # --------------------------------------------------------- non-stream
     async def create_completion(
         self,
@@ -1049,8 +1080,7 @@ class CompletionService:
         """
         admission = admission if admission is not None else Admission()
         # Geçersiz istek sıraya hiç girmesin: ne sırayı ne aralığı harcasın.
-        self.registry.resolve(request.model)
-        validate_request(request, self.settings)
+        self.validate_client_request(request)
         turn = await self._admit(
             admission,
             self._sticky_key(request, client_identity),
@@ -1092,6 +1122,7 @@ class CompletionService:
         stopper = StopSequenceTracker(request.stop_sequences())
 
         parts: list[str] = []
+        actual_model = entry.id
         finish_reason = "stop"
         reported_usage: dict[str, int] = {}
         first_token_at: float | None = None
@@ -1103,6 +1134,8 @@ class CompletionService:
             async for event in self._events(
                 request, client_identity=client_identity, turn=turn
             ):
+                if event.type is EventType.START and isinstance(event.data, dict):
+                    actual_model = str(event.data.get("model") or actual_model)
                 if event.type is EventType.ERROR:
                     # Kota işaretleri `_events` içinde yakalanıp devir denenir;
                     # buraya ulaşan hata olayı gerçek bir upstream hatasıdır.
@@ -1148,7 +1181,7 @@ class CompletionService:
 
         response = make_completion(
             completion_id=completion_id,
-            model=entry.id,
+            model=actual_model,
             content=content,
             usage=usage,
             finish_reason=finish_reason,
@@ -1194,6 +1227,7 @@ class CompletionService:
         finish_reason = "stop"
         reported_usage: dict[str, int] = {}
         completion_text: list[str] = []
+        actual_model = entry.id
         first_token_at: float | None = None
         usage_total_tokens: int | None = None
         scanner = self._new_quota_scanner()
@@ -1226,6 +1260,8 @@ class CompletionService:
                         )
                         return
 
+                    if event.type is EventType.START and isinstance(event.data, dict):
+                        actual_model = str(event.data.get("model") or actual_model)
                     if event.type is EventType.ERROR:
                         # Kota işaretleri `_events` içinde yakalanıp devir
                         # denenir; buraya ulaşan hata gerçek bir upstream
@@ -1246,7 +1282,7 @@ class CompletionService:
                             yield sse_event(
                                 _dump(
                                     make_content_chunk(
-                                        completion_id, entry.id, created, emitted
+                                        completion_id, actual_model, created, emitted
                                     )
                                 )
                             )
@@ -1263,7 +1299,7 @@ class CompletionService:
                 if tail:
                     completion_text.append(tail)
                     yield sse_event(
-                        _dump(make_content_chunk(completion_id, entry.id, created, tail))
+                        _dump(make_content_chunk(completion_id, actual_model, created, tail))
                     )
 
             except Exception as exc:
@@ -1295,7 +1331,7 @@ class CompletionService:
                     self._record_outcome(turn.lane, None)
                 yield sse_event(
                     _dump(
-                        make_finish_chunk(completion_id, entry.id, created, finish_reason)
+                        make_finish_chunk(completion_id, actual_model, created, finish_reason)
                     )
                 )
 
@@ -1309,7 +1345,7 @@ class CompletionService:
                 metrics.inc("apiwrapper_tokens_total", usage.total_tokens, {"model": entry.id})
                 usage_total_tokens = usage.total_tokens
                 yield sse_event(
-                    _dump(make_usage_chunk(completion_id, entry.id, created, usage))
+                    _dump(make_usage_chunk(completion_id, actual_model, created, usage))
                 )
 
             if not stream_failed:

@@ -55,11 +55,25 @@ NVIDIA_MODEL_2=nvidia/nemotron-3.5-lightning-30b-a3b
 CLOUDFLARE_MODEL=@cf/zai-org/glm-4.7-flash
 CLOUDFLARE_MODEL_2=@cf/meta/llama-3.3-70b-instruct-fp8-fast
 GEMINI_MODEL=gemini-3.5-flash-lite
-GEMINI_MODEL_2=gemini-3.5-flash-lite
+GEMINI_MODEL_2=gemini-3-flash-preview
 # Opsiyonel 5. sağlayıcı (OpenRouter :free):
 OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free
 OPENROUTER_MODEL_2=google/gemma-4-31b-it:free
 ```
+
+NVIDIA Ultra genel/derin işler, Lightning hızlı işler için seçilmiştir; her iki
+model kullanıcı tarafından metin isteğiyle doğrulanmıştır. Gemini Flash Lite ve
+Flash Preview da her iki anahtarla metin testinde başarılıdır. Preview sürümü
+sağlayıcı tarafından değiştirilebilir; görsel girdi ve OpenAI uyumlu streaming
+ayrıca uygulama üzerinden doğrulanmalıdır. Süreler tek testten kalıcı hız
+sıralaması olarak yorumlanmaz.
+
+Bu değerler kod varsayılanıdır; mevcut Render Environment değerleri bunları
+ezer. Dağıtımda `NVIDIA_MODEL`, `NVIDIA_MODEL_2`, `GEMINI_MODEL`,
+`GEMINI_MODEL_2` ve `PROVIDER_ORDER` kontrol edilip güncellenmelidir. İkinci
+yuvalar sırada yoksa normal trafiğe katılmaz. Sıra katı ana/yedek değil,
+round-robin ve görev profillerine göre tercih sırasıdır. Her yuvada tek model
+vardır; aynı anahtarda otomatik model alternatifi henüz yoktur.
 
 Canlı haber/durum araması (`model="web"` ve Telegram `/web <soru>`):
 
@@ -101,8 +115,8 @@ düşmez.
 
 ## Hata matrisi
 
-- `400/404/422` gibi kalıcı istek/model hatası: istemciye doğrudan hata; aynı
-  bozuk istek diğer provider'larda kota tüketmez.
+- Sağlayıcıdan gelen `400/404/410/422` dahil HTTP hataları: görünür metinden
+  önce diğer yuva denenir; aynı isteğin diğer sağlayıcılarda kota tüketmesi mümkündür.
 - `401/403`: anahtar/izin hatası, yuva cooldown'a alınır ve sonraki yuva denenir.
 - `408/409/425/429`, `5xx`, bağlantı/okuma/yazma/protokol hatası: sonraki yuva.
 - Bozuk JSON/SSE veya metinsiz bitiş: ilk metinden önceyse sonraki yuva.
@@ -149,3 +163,59 @@ python scripts/generate_architecture.py
 
 Merkez artefakt `architecture.svg`, kaynak ağ `architecture.dot` dosyasıdır.
 Referans araç: [pydeps](https://github.com/thebjorn/pydeps).
+
+## Seçilebilir metin kataloğu
+
+Kullanıcının metin testinde yanıt aldığını bildirdiği genel amaçlı modeller
+`app/providers/catalog.py` içindedir. Yalnız aktif `PROVIDER_ORDER` içindeki,
+anahtarı yapılandırılmış sağlayıcıların katalog modelleri `/v1/models` listesinde
+görünür. Kimlikler sağlayıcı öneklidir; örneğin `groq/openai/gpt-oss-120b` ve
+`cloudflare/@cf/openai/gpt-oss-120b` farklı seçimlerdir. API isteği örneği:
+
+```json
+{"model":"groq/openai/gpt-oss-120b","messages":[{"role":"user","content":"Merhaba"}]}
+```
+
+Seçilen model önce aktif hesaplarında, sonra yaklaşık aynı sınıftaki (`strong`
+veya `fast`), ardından diğer katalog modellerinde denenir. Sınıflar yalnızca
+planlama amaçlıdır, kalite veya hız garantisi değildir. Katalog dışı, güvenlik,
+ses veya yalnız reasoning çıktısı gözlenen özel amaçlı modeller otomatik sohbet
+yedeği değildir. Modellerin hepsi her hesapta veya OpenAI uyumlu streaming
+üzerinden ayrıca doğrulanmış değildir; hatalar yedeklemeye yol açabilir.
+
+Yedekleme sağlayıcı değiştirebilir; dolayısıyla istek metni farklı bir sağlayıcıya
+gönderilebilir. İstemci bunu dikkate almalıdır. Normal (stream olmayan) yanıtta
+`model` yanıtı gerçekten veren katalog kimliğidir. Stream'de ilk boş rol parçası
+istek kimliğini, içerik ve sonraki parçalar gerçekten yanıt veren kimliği taşır.
+Görünür metinden sonra hata olursa başka yanıtla birleştirilmez. Görsel girdiler
+katalogdaki metin testiyle doğrulanmadığından mevcut vision yuvalarını kullanır;
+katalogdan seçilmiş modelin görsel çalışması garanti edilmez.
+
+Hesap başına yerel RPM sınırı ve cooldown ortak tutulur; model bazlı hatalar aynı
+hesabın diğer modellerini kapatmaz. Tüm uygun modeller çalışmazsa, sınıra veya
+istek süresine takılırsa hata dönebilir: kesin yanıt garantisi yoktur. `fleet`, `fast`, `deep`, `code` ve `web` metin istekleri önce yapılandırılmış
+yuvaları kendi rotasyonlarında, tümü başarısız olursa katalogdaki modelleri
+sınıf sırasıyla dener. `vision` ve görsel içeren istekler bu metin kataloğunu
+kullanmaz. `PROVIDER_ORDER` dışında kalan hesaplar yedek olarak da kullanılmaz.
+Dağıtımdan sonra hem model listesi hem gerçek chat/stream akışı doğrulanmalıdır.
+
+
+## Dış istemci anahtarları ve sınırlar
+
+`API_KEYS` sohbet, model listesi, ses, ask, admin ve otopilot uçlarında geçerlidir.
+Bu anahtar yönetici yetkisi de taşır; yalnız güvendiğiniz istemcilerde kullanın ve
+sızarsa değiştirin. `ASK_API_KEYS` ayrıca tanımlanırsa yalnız `/v1/ask` ve
+`/ask` için geçerlidir. Mevcut istemciler için yeni bir chat anahtarı gerekmez.
+
+İstek sınırları `MAX_BODY_BYTES` (tüm HTTP gövdesi) ve `MAX_PROMPT_CHARS` ile
+uygulanır. Ses dosyasının gerçek üst sınırı multipart ek yükü için
+`min(20 MiB, MAX_BODY_BYTES - 64 KiB)` değeridir; varsayılan toplam gövde 4 MiB.
+`ASK_*` kotaları yalnız ask uçlarını sınırlar ve 0 değeri kapalı demektir.
+Tool/function çağrıları filo yolunda henüz desteklenmez; 400 ile açıkça
+reddedilir. `response_format` fallback sırasında sessizce silinmez.
+
+`FLEET_TIMEOUT_SECONDS` varsayılanı 60 saniyedir: HTTP okuma/bağlantı
+hareketsizliği sınırıdır, toplam yanıt süresi değil. `ASK_REQUEST_TIMEOUT_SECONDS`
+varsayılan 180 saniyelik toplam sınırdır; uzun model veya çok sayıda yedekte
+zaman aşımı halen mümkündür. Render'daki mevcut env değerleri kod varsayılanını
+ezer. Rate limit ve filo durumları tek süreçte tutulur, restart'ta sıfırlanır.
