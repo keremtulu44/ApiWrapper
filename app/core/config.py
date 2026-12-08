@@ -99,8 +99,8 @@ class Settings(BaseSettings):
     nvidia_api_key: str = ""
     nvidia_api_key_2: str = ""
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
-    nvidia_model: str = "nvidia/llama-3.3-nemotron-super-49b-v1"
-    nvidia_model_2: str = "nvidia/llama-3.3-nemotron-super-49b-v1"
+    nvidia_model: str = "nvidia/nemotron-3-ultra-550b-a55b"
+    nvidia_model_2: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
 
     cloudflare_api_key: str = ""
     cloudflare_account_id: str = ""

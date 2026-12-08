@@ -74,7 +74,7 @@ tamamlar.
 MODEL SEÇİMİ (bu serviste)
 - Seçilebilir model listesi SUNUCUDAN gelir: GET /models → {"data":[{"id":"fleet",...}]}
 - Bugün TEK model var: `fleet`. Takma adları da geçerlidir: `max`, `max-auto`, `free`.
-- Sağlayıcı adları (openai/gpt-oss-120b, nvidia/llama-3.3-nemotron-super-49b-v1,
+- Sağlayıcı adları (openai/gpt-oss-120b, nvidia/nemotron-3-ultra-550b-a55b,
   @cf/zai-org/glm-4.7-flash, gemini-3.5-flash-lite) DIŞARIYA KAPALIDIR. Bunlardan
   birini `model` alanına yazarsan `model_not_found` alırsın. `fleet` yaz.
 - `fleet` = dört ücretsiz sağlayıcı arasında otomatik dağıtım (429/timeout
