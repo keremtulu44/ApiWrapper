@@ -14,6 +14,8 @@ from app.core.errors import APIWrapperError, UpstreamError
 from app.core.logging import get_logger
 from app.core.metrics import metrics
 from app.providers.base import BaseProvider, ProviderError
+from app.providers.catalog import MODELS, CatalogModel
+from app.providers.openai_compat import OpenAICompatProvider
 from app.schemas.openai import ChatCompletionRequest
 from app.schemas.upstream import EventType, StreamEvent
 
@@ -63,6 +65,7 @@ class FleetRouter:
             for provider in self.providers
         }
         self._cursor = 0
+        self._model_cooldowns: dict[tuple[str, str], float] = {}
 
     @property
     def enabled(self) -> bool:
@@ -226,7 +229,14 @@ class FleetRouter:
         *,
         preferred_order: Sequence[str] | None = None,
         allowed_names: Collection[str] | None = None,
+        selected_model: CatalogModel | None = None,
+        catalog_fallback: bool = False,
+        fallback_tier: str = "strong",
     ) -> AsyncIterator[StreamEvent]:
+        if selected_model is not None:
+            async for event in self._stream_catalog(request, selected_model, allowed_names):
+                yield event
+            return
         providers, earliest_retry = self._ordered_available(
             preferred_order=preferred_order,
             allowed_names=allowed_names,
@@ -237,7 +247,7 @@ class FleetRouter:
                 preferred_order=preferred_order,
                 allowed_names=allowed_names,
             )
-        if not providers:
+        if not providers and not catalog_fallback:
             # Ne olursa olsun yapılandırılmış dış yuva varken isteği içeride öldürme:
             # son çare olarak en erken açılacak/en az hasarlı yuvaları dışarı dene.
             providers = self._last_resort_candidates(
@@ -249,6 +259,16 @@ class FleetRouter:
 
         last_error: ProviderError | None = None
         for provider in providers:
+            if catalog_fallback:
+                state = self._states[provider.name]
+                now = time.monotonic()
+                while state.minute_attempts and now - state.minute_attempts[0] >= 60:
+                    state.minute_attempts.popleft()
+                model_id = f"{provider.name.rsplit('-', 1)[0]}/{getattr(provider, 'model', '')}"
+                if (state.cooldown_until > now
+                        or len(state.minute_attempts) >= self._rpm_limits[provider.name]
+                        or self._model_cooldowns.get((provider.name, model_id), 0) > now):
+                    continue
             visible = False
             pending_ws: list[str] = []
             state = self._record_attempt(provider)
@@ -260,6 +280,10 @@ class FleetRouter:
                                 pending_ws.append(event.text)
                                 continue
                             visible = True
+                            if catalog_fallback and isinstance(provider, OpenAICompatProvider):
+                                model_id = f"{provider.name.rsplit('-', 1)[0]}/{provider.model}"
+                                yield StreamEvent(EventType.START, data={"model": model_id,
+                                                                         "provider": provider.name})
                             if pending_ws:
                                 yield StreamEvent(
                                     EventType.TEXT,
@@ -281,14 +305,108 @@ class FleetRouter:
                 return
             except ProviderError as exc:
                 last_error = exc
-                self._record_failure(provider, state, exc)
+                if catalog_fallback and isinstance(provider, OpenAICompatProvider):
+                    model_id = f"{provider.name.rsplit('-', 1)[0]}/{provider.model}"
+                    self._record_catalog_failure(provider, state, model_id, exc)
+                else:
+                    self._record_failure(provider, state, exc)
                 # İstemciye metin gittikten sonra başka yanıtla karıştırma.
                 if visible or not exc.retryable:
                     raise self._api_error(exc) from exc
 
+        if catalog_fallback:
+            selected = next((m for m in MODELS if m.tier == fallback_tier), MODELS[0])
+            async for event in self._stream_catalog(
+                request, selected, allowed_names, preferred_order=preferred_order
+            ):
+                yield event
+            return
         if last_error is not None:
             raise self._api_error(last_error) from last_error
         raise UpstreamError("No free fleet provider is available.")
+
+    def _record_catalog_failure(
+        self, provider: BaseProvider, state: ProviderState, model_id: str, exc: ProviderError
+    ) -> None:
+        # Auth, rate and transport errors affect the slot. Model errors (including
+        # 403, 404, 410 and empty output) must not suppress its other models.
+        if exc.status_code in {401, 429} or (
+            exc.status_code is None and "network" in str(exc).lower()
+        ):
+            self._record_failure(provider, state, exc)
+            return
+        state.failures += 1
+        state.last_status = exc.status_code
+        state.last_error = f"http_{exc.status_code}" if exc.status_code else "empty"
+        self._model_cooldowns[(provider.name, model_id)] = (
+            time.monotonic() + self._cooldown_seconds(exc)
+        )
+        metrics.inc("apiwrapper_fleet_failures_total",
+                    labels={"provider": provider.name, "reason": state.last_error})
+        logger.warning("fleet_model_failed", provider=provider.name,
+                       model=model_id, status=exc.status_code)
+
+    async def _stream_catalog(
+        self,
+        request: ChatCompletionRequest,
+        selected: CatalogModel,
+        allowed_names: Collection[str] | None,
+        *,
+        preferred_order: Sequence[str] | None = None,
+    ) -> AsyncIterator[StreamEvent]:
+        """Seçilen model, aynı sınıf, ardından diğer onaylı modeller.
+
+        Kota hesap/yuvaya, model hatası model+hesaba bağlı tutulur. Seçim istek
+        içinde taşınır; eşzamanlı isteklerde sağlayıcının varsayılanı değiştirilmez.
+        """
+        providers, _ = self._ordered_available(
+            allowed_names=allowed_names, preferred_order=preferred_order
+        )
+        catalog_providers = [p for p in providers if isinstance(p, OpenAICompatProvider)]
+        models = [selected] + [m for m in MODELS if m != selected and m.tier == selected.tier]
+        models += [m for m in MODELS if m != selected and m.tier != selected.tier]
+        attempts = [(p, m) for m in models for p in catalog_providers
+                    if p.name.rsplit("-", 1)[0] == m.provider]
+        last_error: ProviderError | None = None
+        for provider, model in attempts:
+            state = self._states[provider.name]
+            now = time.monotonic()
+            while state.minute_attempts and now - state.minute_attempts[0] >= 60:
+                state.minute_attempts.popleft()
+            if (state.cooldown_until > now
+                    or len(state.minute_attempts) >= self._rpm_limits[provider.name]
+                    or self._model_cooldowns.get((provider.name, model.id), 0) > now):
+                continue
+            self._record_attempt(provider)
+            visible = False
+            pending_ws: list[str] = []
+            try:
+                async for event in provider.stream_model(request, model.model):
+                    if event.type is EventType.TEXT and event.text:
+                        if not visible:
+                            if not event.text.strip():
+                                pending_ws.append(event.text)
+                                continue
+                            visible = True
+                            yield StreamEvent(EventType.START, data={"model": model.id,
+                                                                     "provider": provider.name})
+                            if pending_ws:
+                                event.text = "".join(pending_ws) + event.text
+                        yield event
+                    elif visible:
+                        yield event
+                if not visible:
+                    raise ProviderError(provider.name, "Provider returned an empty stream.")
+                self._record_success(provider, state)
+                return
+            except ProviderError as exc:
+                last_error = exc
+                self._record_catalog_failure(provider, state, model.id, exc)
+                if visible or not exc.retryable:
+                    raise self._api_error(exc) from exc
+        if last_error:
+            raise self._api_error(last_error) from last_error
+        raise UpstreamError("No configured catalog model is currently available.")
 
     def snapshot(self) -> list[dict[str, object]]:
         now = time.monotonic()

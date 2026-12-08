@@ -55,7 +55,6 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
-from app.adapters.openai_to_upstream import validate_request
 from app.api.deps import get_completion_service
 from app.api.disconnect import wait_for_disconnect
 from app.api.streaming import GuardedStreamingResponse
@@ -604,8 +603,7 @@ async def ask(
     # bunu da "problem" sayar ve düzeltilmezse her soru sessizce yedeğe gider.
     try:
         chat_request = build_chat_request(body, settings)
-        service.registry.resolve(chat_request.model)
-        validate_request(chat_request, settings)
+        service.validate_client_request(chat_request)
         ask_budget = getattr(request.app.state, "ask_budget", None)
         if ask_budget is not None:
             reached_80 = ask_budget.check_and_record(chat_request)

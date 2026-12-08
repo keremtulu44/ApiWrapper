@@ -52,7 +52,7 @@ class OpenAICompatProvider(BaseProvider):
         return any(getattr(request, field, None) is not None for field in self._OPTIONAL_FIELDS)
 
     def _payload(
-        self, request: ChatCompletionRequest, *, minimal: bool = False
+        self, request: ChatCompletionRequest, *, minimal: bool = False, model: str | None = None
     ) -> dict[str, Any]:
         dumped = request.model_dump(exclude_none=True)
         messages = dumped.get("messages") or []
@@ -91,7 +91,7 @@ class OpenAICompatProvider(BaseProvider):
 
         requested_tokens = dumped.get("max_completion_tokens") or dumped.get("max_tokens")
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": model or self.model,
             "messages": clean_messages,
             "max_tokens": min(
                 int(requested_tokens or self._max_output_tokens),
@@ -99,10 +99,12 @@ class OpenAICompatProvider(BaseProvider):
             ),
             "stream": True,
         }
-        if not minimal:
-            for field in self._OPTIONAL_FIELDS:
-                if field in dumped and dumped[field] is not None:
-                    payload[field] = dumped[field]
+        for field in self._OPTIONAL_FIELDS:
+            # Yapılandırılmış çıktı veya tool niyeti sessizce kaldırılamaz.
+            if (not minimal or field in {"response_format", "tools", "tool_choice"}) and (
+                field in dumped and dumped[field] is not None
+            ):
+                payload[field] = dumped[field]
         return payload
 
     @staticmethod
@@ -137,7 +139,7 @@ class OpenAICompatProvider(BaseProvider):
         return events
 
     async def _stream_once(
-        self, request: ChatCompletionRequest, *, minimal: bool = False
+        self, request: ChatCompletionRequest, *, minimal: bool = False, model: str | None = None
     ) -> AsyncIterator[StreamEvent]:
         url = f"{self.base_url}/chat/completions"
         headers = {"authorization": f"Bearer {self.api_key}", "accept": "text/event-stream"}
@@ -146,7 +148,8 @@ class OpenAICompatProvider(BaseProvider):
             self._client = httpx.AsyncClient(timeout=self._timeout)
         try:
             async with self._client.stream(
-                "POST", url, headers=headers, json=self._payload(request, minimal=minimal)
+                "POST", url, headers=headers,
+                json=self._payload(request, minimal=minimal, model=model),
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", errors="replace")[:500]
@@ -243,18 +246,24 @@ class OpenAICompatProvider(BaseProvider):
             ) from exc
 
     async def stream(self, request: ChatCompletionRequest) -> AsyncIterator[StreamEvent]:
+        async for event in self.stream_model(request, self.model):
+            yield event
+
+    async def stream_model(
+        self, request: ChatCompletionRequest, model: str
+    ) -> AsyncIterator[StreamEvent]:
         if not self.configured:
             raise ProviderError(self.name, "Provider is not configured.")
 
         try:
-            async for event in self._stream_once(request, minimal=False):
+            async for event in self._stream_once(request, minimal=False, model=model):
                 yield event
             return
         except ProviderError as exc:
             # Sağlayıcı opsiyonel parametreleri (temperature, response_format, tools vb.)
             # 400/422 ile reddederse, aynı yuvada yalın gövdeyle bir kez daha dene.
             if exc.status_code in {400, 422} and self._has_optional_params(request):
-                async for event in self._stream_once(request, minimal=True):
+                async for event in self._stream_once(request, minimal=True, model=model):
                     yield event
                 return
             raise

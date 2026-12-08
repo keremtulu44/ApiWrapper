@@ -500,8 +500,7 @@ def test_repeated_rejections_are_counted_in_the_next_report():
 
 @respx.mock
 def test_oversized_prompt_is_a_problem_for_the_caller_and_a_note_for_the_operator():
-    """Uzunluk sınırı upstream gövdesi kurulurken denetlenir: akış başlamıştır,
-    karşı sistem `problem` satırı alır. Upstream arızası sayılmaz."""
+    """Uzunluk sınırı artık akış başlamadan HTTP 413 ile reddedilir."""
     route = stream_route().mock(return_value=ok_response())
     for client in make_client(max_prompt_chars=20):
         alerter = attach_alerter(client)
@@ -509,8 +508,8 @@ def test_oversized_prompt_is_a_problem_for_the_caller_and_a_note_for_the_operato
         response, lines = ask(client, {"prompt": "x" * 200})
         drain(client)
 
-        assert response.status_code == 200
-        assert [line["status"] for line in lines] == ["problem"]
+        assert response.status_code == 413
+        assert lines == []
         assert route.call_count == 0
         assert client.app.state.upstream_health.failing is False
         assert alerter.policy.state.active_key is None

@@ -78,7 +78,7 @@ def test_fixed_system_models_work_without_explicit_model_env() -> None:
         "groq-2": "openai/gpt-oss-20b",
         "nvidia-2": "nvidia/nemotron-3.5-lightning-30b-a3b",
         "cloudflare-2": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-        "gemini-2": "gemini-3.5-flash-lite",
+        "gemini-2": "gemini-3-flash-preview",
         "openrouter-1": "nvidia/nemotron-3-ultra-550b-a55b:free",
         "openrouter-2": "google/gemma-4-31b-it:free",
     }

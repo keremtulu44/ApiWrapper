@@ -71,6 +71,16 @@ def validate_request(request: ChatCompletionRequest, settings: Settings) -> None
             "At least one message must contain non-empty content.", param="messages"
         )
 
+    # Aynı koruma hem doğrudan filo hem tarihsel upstream yolu için geçerli.
+    # Görsel data URL'leri text_content içinde yer tutucu olarak sayılır;
+    # ham baytların sınırı BodyLimitMiddleware tarafından uygulanır.
+    prompt = build_prompt(request.messages)
+    if len(prompt) > settings.max_prompt_chars:
+        raise PayloadTooLargeError(
+            f"Prompt too long: {len(prompt)} characters (limit {settings.max_prompt_chars}).",
+            param="messages",
+        )
+
     if settings.unsupported_params == "error":
         offenders = _requested_unsupported(request)
         if offenders:

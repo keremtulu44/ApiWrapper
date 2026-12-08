@@ -26,7 +26,7 @@ def test_default_models_replace_live_failed_ids() -> None:
     assert settings.nvidia_model == "nvidia/nemotron-3-ultra-550b-a55b"
     assert settings.nvidia_model_2 == "nvidia/nemotron-3.5-lightning-30b-a3b"
     assert settings.gemini_model == "gemini-3.5-flash-lite"
-    assert settings.gemini_model_2 == "gemini-3.5-flash-lite"
+    assert settings.gemini_model_2 == "gemini-3-flash-preview"
 
 
 def request() -> ChatCompletionRequest:

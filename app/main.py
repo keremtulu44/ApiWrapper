@@ -24,6 +24,7 @@ from app.core.middleware import (
     RequestIDMiddleware,
 )
 from app.providers import build_fleet_router
+from app.providers.catalog import MODELS
 from app.services.account import build_account_pool
 from app.services.alerting import build_alerter
 from app.services.ask_budget import AskBudgetTracker
@@ -149,6 +150,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("upstream_curl_model_loaded", model=entry.id)
     accounts = build_account_pool(settings)
     fleet = build_fleet_router(settings)
+    if fleet is not None:
+        active_kinds = {p.name.rsplit("-", 1)[0] for p in fleet.providers}
+        for item in MODELS:
+            if item.provider in active_kinds:
+                registry.add(ModelEntry(id=item.id, upstream_id=item.model,
+                                        owned_by=item.provider,
+                                        description=f"{item.tier} text model; may fail over"))
     web_search = build_web_search_router(settings)
     state_dir = settings.autopilot_state_dir.strip()
     ask_budget_file = (Path(state_dir) / "ask_budget.json") if state_dir else None

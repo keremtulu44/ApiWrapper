@@ -67,7 +67,7 @@ def verify_api_key(
         )
 
     for allowed in (*settings.api_keys, *extra_keys):
-        if hmac.compare_digest(key, allowed):
+        if hmac.compare_digest(key.encode("utf-8"), allowed.encode("utf-8")):
             return mask_value(key)
 
     raise AuthenticationError("Incorrect API key provided.")

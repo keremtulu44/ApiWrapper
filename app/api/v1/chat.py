@@ -97,6 +97,7 @@ async def create_chat_completion(
     # sohbet yeniden kullanımı API anahtarı parmak izine bağlanır.
     client_identity: str | None = getattr(request.state, "client_fingerprint", None)
 
+    service.validate_client_request(body)
     if body.stream:
         async def is_disconnected() -> bool:
             try:
@@ -163,6 +164,7 @@ async def create_text_completion(
         user=payload.get("user"),
     )
 
+    service.validate_client_request(chat_body)
     if chat_body.stream:
         async def is_disconnected() -> bool:
             try:
