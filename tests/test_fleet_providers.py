@@ -23,8 +23,8 @@ from tests.conftest import TEST_API_KEY, make_settings
 def test_default_models_replace_live_failed_ids() -> None:
     settings = Settings(_env_file=None)
 
-    assert settings.nvidia_model == "nvidia/llama-3.3-nemotron-super-49b-v1"
-    assert settings.nvidia_model_2 == "nvidia/llama-3.3-nemotron-super-49b-v1"
+    assert settings.nvidia_model == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert settings.nvidia_model_2 == "nvidia/nemotron-3.5-lightning-30b-a3b"
     assert settings.gemini_model == "gemini-3.5-flash-lite"
     assert settings.gemini_model_2 == "gemini-3.5-flash-lite"
 
@@ -427,7 +427,7 @@ def test_provider_output_cap_respects_smaller_provider_ceiling() -> None:
         groq_api_key="g",
         groq_model="openai/gpt-oss-120b",
         nvidia_api_key="n",
-        nvidia_model="nvidia/llama-3.3-nemotron-super-49b-v1",
+        nvidia_model="nvidia/nemotron-3-ultra-550b-a55b",
         cloudflare_api_key="c",
         cloudflare_account_id="acct",
         cloudflare_model="@cf/zai-org/glm-4.7-flash",

@@ -72,11 +72,11 @@ def test_fixed_system_models_work_without_explicit_model_env() -> None:
     }
     assert models == {
         "groq-1": "openai/gpt-oss-120b",
-        "nvidia-1": "nvidia/llama-3.3-nemotron-super-49b-v1",
+        "nvidia-1": "nvidia/nemotron-3-ultra-550b-a55b",
         "cloudflare-1": "@cf/zai-org/glm-4.7-flash",
         "gemini-1": "gemini-3.5-flash-lite",
         "groq-2": "openai/gpt-oss-20b",
-        "nvidia-2": "nvidia/llama-3.3-nemotron-super-49b-v1",
+        "nvidia-2": "nvidia/nemotron-3.5-lightning-30b-a3b",
         "cloudflare-2": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
         "gemini-2": "gemini-3.5-flash-lite",
         "openrouter-1": "nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -94,7 +94,7 @@ def test_second_slot_can_use_distinct_model_or_fallback_to_first() -> None:
         groq_model_2="openai/gpt-oss-20b",
         nvidia_api_key="n1",
         nvidia_api_key_2="n2",
-        nvidia_model="nvidia/llama-3.3-nemotron-super-49b-v1",
+        nvidia_model="nvidia/nemotron-3-ultra-550b-a55b",
         nvidia_model_2="",
     )
     router = build_fleet_router(settings)
@@ -106,8 +106,8 @@ def test_second_slot_can_use_distinct_model_or_fallback_to_first() -> None:
     }
     assert models["groq-1"] == "openai/gpt-oss-120b"
     assert models["groq-2"] == "openai/gpt-oss-20b"
-    assert models["nvidia-1"] == "nvidia/llama-3.3-nemotron-super-49b-v1"
-    assert models["nvidia-2"] == "nvidia/llama-3.3-nemotron-super-49b-v1"
+    assert models["nvidia-1"] == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert models["nvidia-2"] == "nvidia/nemotron-3-ultra-550b-a55b"
 
     snap = {item["name"]: item for item in router.snapshot()}
     assert snap["groq-2"]["model"] == "openai/gpt-oss-20b"

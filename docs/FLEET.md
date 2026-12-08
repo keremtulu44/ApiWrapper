@@ -50,8 +50,8 @@ GEMINI_MODEL=...
 ```env
 GROQ_MODEL=openai/gpt-oss-120b
 GROQ_MODEL_2=openai/gpt-oss-20b
-NVIDIA_MODEL=nvidia/llama-3.3-nemotron-super-49b-v1
-NVIDIA_MODEL_2=nvidia/llama-3.3-nemotron-super-49b-v1
+NVIDIA_MODEL=nvidia/nemotron-3-ultra-550b-a55b
+NVIDIA_MODEL_2=nvidia/nemotron-3.5-lightning-30b-a3b
 CLOUDFLARE_MODEL=@cf/zai-org/glm-4.7-flash
 CLOUDFLARE_MODEL_2=@cf/meta/llama-3.3-70b-instruct-fp8-fast
 GEMINI_MODEL=gemini-3.5-flash-lite
