@@ -327,7 +327,7 @@ def test_admin_provider_probe_tests_each_slot_without_exposing_keys(monkeypatch)
         async def search(self, _query: str) -> list[str]:
             return ["result"]
 
-    def test_router(settings: Settings) -> FleetRouter:
+    def test_router(settings: Settings, **_: object) -> FleetRouter:
         assert "groq-2" in settings.provider_order
         assert "cloudflare-1" in settings.provider_order
         return FleetRouter([llm, empty], ["groq-1", "cloudflare-1"])
