@@ -1,7 +1,7 @@
 [project]
 name = "apiwrapper"
 version = "1.0.0"
-description = "OpenAI-compatible REST API wrapper for an upstream Web LLM service"
+description = "OpenAI-compatible REST API gateway that pools free LLM, web-search and speech providers"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -18,7 +18,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-browser = ["playwright>=1.42,<2.0"]
 tokens = ["tiktoken>=0.6,<1.0"]
 dev = [
     "pytest>=8.0,<9.0",

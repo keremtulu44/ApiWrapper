@@ -55,13 +55,12 @@ def _compat(name: str, url: str, model: str, client: httpx.AsyncClient) -> OpenA
 
 def _fleet_app(tmp_path=None, **overrides):
     opts = {
-        "target_agent_only": True,
         "fleet_enabled": True,
         "models_file": "config/models.yaml",
         "groq_api_key": "g1",
     }
     if tmp_path is not None:
-        opts["autopilot_state_dir"] = str(tmp_path)
+        opts["state_dir"] = str(tmp_path)
     opts.update(overrides)
     return create_app(make_settings(**opts))
 
@@ -515,14 +514,13 @@ def test_s12_external_ask_profile_15_msgs_7500_chars_and_key_isolation(tmp_path)
     alerts: list[str] = []
 
     class _FakeAlert:
-        def policy_for(self, _s: str = ""):
-            class P:
-                class S:
-                    active_key = None
+        class _Policy:
+            class _State:
+                active_key = None
 
-                state = S()
+            state = _State()
 
-            return P()
+        policy = _Policy()
 
         async def notify(self, _r) -> None:
             return None

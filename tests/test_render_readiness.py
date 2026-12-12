@@ -10,13 +10,12 @@ from fastapi.testclient import TestClient
 from app.api.v1.health import _deployment_issues
 from app.core.config import Settings
 from app.main import create_app
-from app.services.account import AccountPool
 from app.services.model_registry import ModelEntry, ModelRegistry
 from tests.conftest import make_settings
 
 
 def test_liveness_stays_up_while_default_development_config_is_not_ready():
-    app = create_app(Settings(_env_file=None))
+    app = create_app(Settings(_env_file=None, models_file="tests/data/models.yaml"))
     with TestClient(app) as client:
         liveness = client.get("/healthz")
         readiness = client.get("/readyz")
@@ -29,29 +28,24 @@ def test_liveness_stays_up_while_default_development_config_is_not_ready():
         "fleet_provider_missing",
         "default_development_api_key",
     } <= issues
-    assert "target_domain_not_configured" not in issues
-    assert "recaptcha_static_token_missing" not in issues
+    assert "fleet_disabled" not in issues
     assert "sk-local-dev-key" not in readiness.text
 
 
-def test_agent_only_readiness_requires_free_provider_not_target_credentials():
-    settings = Settings(
-        _env_file=None,
+def test_one_free_provider_is_enough_for_readiness():
+    """Hedef-site kimlik bilgisi yok; tek ücretsiz sağlayıcı yeterli."""
+    settings = make_settings(
         api_keys=["sk-production"],
-        target_agent_only=True,
         fleet_enabled=True,
         groq_api_key="groq-secret",
         groq_model="free-model",
     )
     registry = ModelRegistry.from_file("config/models.yaml")
-    issues = _deployment_issues(settings, registry, AccountPool(settings))
-    assert issues == []
+    assert _deployment_issues(settings, registry) == []
 
 
 def test_readyz_accepts_complete_configuration_and_is_rate_limit_exempt():
     settings = make_settings(
-        recaptcha_provider="static",
-        recaptcha_static_token="test-captcha",
         rate_limit_enabled=True,
         rate_limit_rpm=1,
         rate_limit_burst=1,
@@ -62,39 +56,34 @@ def test_readyz_accepts_complete_configuration_and_is_rate_limit_exempt():
     assert responses[0].json() == {"status": "ok"}
 
 
-def test_readiness_checks_captcha_requirements_without_network_calls():
+def test_readiness_reports_a_missing_fleet_provider():
+    settings = make_settings(
+        fleet_enabled=True,
+        groq_api_key="",
+        nvidia_api_key="",
+        cloudflare_api_key="",
+        gemini_api_key="",
+        openrouter_api_key="",
+    )
     registry = ModelRegistry.from_file("tests/data/models.yaml")
-    browser = make_settings(recaptcha_provider="browser", recaptcha_site_key="")
-    assert "recaptcha_site_key_missing" in _deployment_issues(
-        browser, registry, AccountPool(browser)
-    )
+    assert "fleet_provider_missing" in _deployment_issues(settings, registry)
 
-    external = make_settings(recaptcha_provider="external", recaptcha_external_url="")
-    assert "recaptcha_external_url_missing" in _deployment_issues(
-        external, registry, AccountPool(external)
-    )
+
+def test_readiness_reports_a_disabled_fleet():
+    settings = make_settings(fleet_enabled=False)
+    registry = ModelRegistry.from_file("tests/data/models.yaml")
+    issues = _deployment_issues(settings, registry)
+    assert "fleet_disabled" in issues
+    assert "fleet_provider_missing" in issues
 
 
 def test_readiness_still_rejects_a_placeholder_default_model():
-    settings = make_settings(recaptcha_provider="noop")
+    settings = make_settings()
     registry = ModelRegistry(
         [ModelEntry(id="default", upstream_id="REPLACE_WITH_UPSTREAM_MODEL_ID")]
     )
-    issues = _deployment_issues(settings, registry, AccountPool(settings))
+    issues = _deployment_issues(settings, registry)
     assert "default_upstream_model_placeholder" in issues
-
-
-def test_static_captcha_can_come_from_the_only_configured_account():
-    settings = make_settings(
-        upstream_cookie="",
-        upstream_cookie_2="session=two",
-        recaptcha_provider="static",
-        recaptcha_static_token="",
-        recaptcha_static_token_2="account-captcha",
-    )
-    registry = ModelRegistry.from_file("tests/data/models.yaml")
-    issues = _deployment_issues(settings, registry, AccountPool(settings))
-    assert "recaptcha_static_token_missing" not in issues
 
 
 def test_shipped_model_exposes_fleet_with_legacy_aliases():
@@ -115,7 +104,7 @@ def test_render_blueprint_is_single_instance_free_plan_and_secret_free():
     assert service["runtime"] == "docker"
     # Operatör kararı (19 Kasım 2026): blueprint canlı servisin gerçek planını
     # yazar. Free plan hareketsizlikte uyur; servisi dışarıdaki zamanlayıcı
-    # (cron-job.org) uyanık tutar (docs/RENDER.md, ROLLBACK §12.8).
+    # (cron-job.org) uyanık tutar (docs/RENDER.md §7).
     assert service["plan"] == "free"
     assert service["numInstances"] == 1
     assert service["healthCheckPath"] == "/readyz"
@@ -125,7 +114,6 @@ def test_render_blueprint_is_single_instance_free_plan_and_secret_free():
     assert env["API_KEYS"]["sync"] is False
     assert "value" not in env["API_KEYS"]
     assert env["AUTH_DISABLED"]["value"] == "false"
-    assert env["TARGET_AGENT_ONLY"]["value"] == "true"
     assert env["FLEET_ENABLED"]["value"] == "true"
     assert env["PROVIDER_ORDER"]["value"] == (
         "groq-1,nvidia-1,cloudflare-1,gemini-1,"
@@ -152,7 +140,7 @@ def test_render_blueprint_is_single_instance_free_plan_and_secret_free():
     ):
         assert env[key]["sync"] is False
         assert "value" not in env[key]
-    # Ana hedef hesapları ve reCAPTCHA tamamen Blueprint'ten çıkarıldı.
+    # Hedef-site oturumu, cURL ve reCAPTCHA tamamen Blueprint'ten çıkarıldı.
     assert not {
         "UPSTREAM_CURL",
         "TARGET_DOMAIN",
@@ -165,6 +153,7 @@ def test_render_blueprint_is_single_instance_free_plan_and_secret_free():
         "RECAPTCHA_VERSION",
         "RECAPTCHA_ACTION",
         "RECAPTCHA_BROWSER_TIMEOUT",
+        "AUTOPILOT_STATE_DIR",
     } & env.keys()
 
 
@@ -184,44 +173,33 @@ def test_telegram_worker_dockerfile_starts_bot_without_a_start_command():
 
 
 def test_unwritable_state_dir_is_reported_instead_of_silent_data_loss(tmp_path):
-    """`AUTOPILOT_STATE_DIR` yazılamıyorsa `/readyz` sessiz kalmaz."""
-    from app.api.v1.health import _deployment_issues
-
+    """`STATE_DIR` yazılamıyorsa `/readyz` sessiz kalmaz."""
     blocker = tmp_path / "dosya"
     blocker.write_text("x", encoding="utf-8")  # klasör yerine dosya: mkdir patlar
-    settings = make_settings(
-        recaptcha_provider="static",
-        recaptcha_static_token="t",
-        autopilot_state_dir=str(blocker / "alt"),
-    )
-    account = AccountPool(settings)
-    issues = _deployment_issues(settings, ModelRegistry([]), account)
-    assert "autopilot_state_dir_not_writable" in issues
+    settings = make_settings(state_dir=str(blocker / "alt"))
+    issues = _deployment_issues(settings, ModelRegistry([]))
+    assert "state_dir_not_writable" in issues
 
 
 def test_writable_state_dir_is_accepted(tmp_path):
-    from app.api.v1.health import _deployment_issues
-
     target = tmp_path / "runs"
-    settings = make_settings(
-        recaptcha_provider="static",
-        recaptcha_static_token="t",
-        autopilot_state_dir=str(target),
-    )
-    issues = _deployment_issues(settings, ModelRegistry([]), AccountPool(settings))
-    assert "autopilot_state_dir_not_writable" not in issues
+    settings = make_settings(state_dir=str(target))
+    issues = _deployment_issues(settings, ModelRegistry([]))
+    assert "state_dir_not_writable" not in issues
     assert target.is_dir()  # kalıcılık klasörü hazır
 
 
 def test_openrouter_only_fleet_satisfies_readyz():
-    from app.api.v1.health import _deployment_issues
-
     settings = make_settings(
         fleet_enabled=True,
+        groq_api_key="",
+        nvidia_api_key="",
+        cloudflare_api_key="",
+        gemini_api_key="",
         openrouter_api_key="sk-or-v1-test",
     )
-    issues = _deployment_issues(settings, ModelRegistry([]), AccountPool(settings))
-    assert "no_upstream_or_fleet_provider_configured" not in issues
+    issues = _deployment_issues(settings, ModelRegistry([]))
+    assert "fleet_provider_missing" not in issues
 
 
 def test_render_blueprint_includes_extended_fleet_and_web_env_vars():
@@ -239,7 +217,7 @@ def test_render_blueprint_includes_extended_fleet_and_web_env_vars():
         "ASK_DAILY_LIMIT",
         "ASK_MAX_PROMPT_CHARS",
         "ASK_MAX_OUTPUT_TOKENS",
-        "AUTOPILOT_STATE_DIR",
+        "STATE_DIR",
     ):
         assert env[key]["sync"] is False
         assert "value" not in env[key]

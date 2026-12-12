@@ -12,7 +12,7 @@ bekletir; o yüzden henüz upstream'e gitmemiş istek iptal edilir.
 
 Upstream'e **gönderilmiş** akışsız istek ise yarıda kesilmez: canlı sürümde
 (`03aca2c`) akışsız uçta istemci kopması hiç izlenmiyordu, istek upstream'de
-sonuna kadar sürüyordu (gerçek soketle ölçüldü, docs/LESSONS §20). Gönderme
+sonuna kadar sürüyordu (gerçek soketle ölçüldü, docs/archive/LESSONS_2026_11_14.md §20). Gönderme
 tarafının davranışı değişmesin diye aynısı korunur: cevap sonuna kadar okunur
 (yanıtla gelen oturum çerezi de işlenir), sonuç kimseye ulaşmaz, sıra iş bitince
 boşalır.

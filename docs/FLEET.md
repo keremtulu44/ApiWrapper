@@ -1,8 +1,8 @@
 # Ücretsiz Sağlayıcı Filosu
 
-Normal OpenAI API, `/v1/ask`, Telegram ve otopilot Max yalnız ücretsiz API
-filosuna gider. Hedef web-site fallback'i yoktur. Agent, ayrı
-`app/autopilot/agent_client.py` taşımasını ve mevcut wire contract'ını korur.
+Normal OpenAI API, `/v1/ask` ve Telegram yalnız ücretsiz API filosuna gider.
+Hedef web-site oturumu, cURL ve reCAPTCHA yolu bu sürümde **tamamen kaldırıldı**;
+ikinci bir yedek yol yoktur.
 
 ## Sıra ve yuvalar
 
@@ -27,7 +27,6 @@ kullanılması bu nedenle kasıtlıdır.
 ## Ortam değişkenleri
 
 ```env
-TARGET_AGENT_ONLY=true
 FLEET_ENABLED=true
 GROQ_API_KEY=...
 GROQ_API_KEY_2=...
@@ -97,7 +96,7 @@ Ek yetenekler:
 - Görev-bazlı sanal modeller (`config/models.yaml`): `fleet` (dengeli), `web` (canlı arama), `fast` (`/hizli`), `deep` (`/derin`), `code` (`/kod`), `vision` (multimodal `image_url` / Telegram fotoğraf analizi).
 - `POST /v1/audio/transcriptions`: Groq Whisper (`whisper-large-v3-turbo`, `groq-1` → `groq-2` failover); Telegram sesli notları otomatik yazıya dökülüp özetlenir.
 - Telegram komuta merkezi: `/depo` canlı komuta kartı (inline butonlar), son 6 tur kayan sohbet hafızası (`/yeni` ile sıfırlama), `/kisalt`, `/cevir`, `/hizli`, `/derin`, `/kod`, `/oku <url>`, `/not`, `/takip`, `/web`, `/kullanim`, fotoğraf ve `.txt/.log/.md/.csv` analizi.
-- Kalıcılık: `AUTOPILOT_STATE_DIR` tanımlıysa `/v1/ask` günlük kotası (`ask_budget.json`), `/takip` (`briefings.json`) ve `/not` (`notes.json`) restart sonrası korunur.
+- Kalıcılık: `STATE_DIR` tanımlıysa `/v1/ask` günlük kotası (`ask_budget.json`), `/takip` (`briefings.json`) ve `/not` (`notes.json`) restart sonrası korunur.
 
 Ortak 8.192 çıktı-token ve 240.000 karakter prompt zarfı, model sınırı
 farklarının failover sırasında 400 üretmesini önler. Sağlayıcı kendi tavanını
@@ -153,16 +152,8 @@ Shell'de doğrulama gerekiyorsa:
 
 ```bash
 python scripts/verify_fleet.py
+python scripts/test_client.py      # uçtan uca duman testi
 ```
-
-Bağımlılık ağacını yeniden üretmek için:
-
-```bash
-python scripts/generate_architecture.py
-```
-
-Merkez artefakt `architecture.svg`, kaynak ağ `architecture.dot` dosyasıdır.
-Referans araç: [pydeps](https://github.com/thebjorn/pydeps).
 
 ## Seçilebilir metin kataloğu
 
@@ -202,7 +193,7 @@ Dağıtımdan sonra hem model listesi hem gerçek chat/stream akışı doğrulan
 
 ## Dış istemci anahtarları ve sınırlar
 
-`API_KEYS` sohbet, model listesi, ses, ask, admin ve otopilot uçlarında geçerlidir.
+`API_KEYS` sohbet, model listesi, ses, ask ve admin uçlarında geçerlidir.
 Bu anahtar yönetici yetkisi de taşır; yalnız güvendiğiniz istemcilerde kullanın ve
 sızarsa değiştirin. `ASK_API_KEYS` ayrıca tanımlanırsa yalnız `/v1/ask` ve
 `/ask` için geçerlidir. Mevcut istemciler için yeni bir chat anahtarı gerekmez.

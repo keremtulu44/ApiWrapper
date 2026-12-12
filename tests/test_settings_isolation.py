@@ -1,9 +1,9 @@
 """Testlerin `.env` ve ortam değişkenlerinden yalıtıldığından emin olur.
 
-Geliştiricinin depo kökündeki `.env` dosyası (`UPSTREAM_STREAM_PATH`,
-`SESSION_REUSE`, `AUTH_DISABLED`, …) `Settings` tarafından okunduğu için test
-ayarlarının üzerine sızıyor ve testler yalnızca `.env`'i olmayan makinelerde
-geçiyordu. Bu testler o sızıntıyı kilitler.
+Geliştiricinin depo kökündeki `.env` dosyası (`AUTH_DISABLED`, `API_KEYS`,
+`FLEET_ENABLED`, …) `Settings` tarafından okunduğu için test ayarlarının üzerine
+sızıyor ve testler yalnızca `.env`'i olmayan makinelerde geçiyordu. Bu testler o
+sızıntıyı kilitler.
 """
 
 from __future__ import annotations
@@ -22,51 +22,50 @@ def test_settings_does_not_pick_up_developer_environment():
 
     Bu yüzden testlerdeki `Settings` her makinede aynı varsayılanları görür.
     """
-    settings = Settings(_env_file=None, target_domain="beklenen.test")
-    assert settings.target_domain == "beklenen.test"
-    assert settings.session_reuse is False
+    settings = Settings(_env_file=None, fleet_timeout_seconds=12.5)
+    assert settings.fleet_timeout_seconds == 12.5
     assert settings.auth_disabled is False
-    assert settings.upstream_cookie == ""
+    assert settings.rate_limit_enabled is True
+    assert settings.groq_api_key == ""
 
 
 def test_make_settings_is_hermetic():
     """Aynı çağrı, makinedeki .env ne olursa olsun aynı sonucu vermeli."""
-    from tests.conftest import UPSTREAM_DOMAIN, make_settings
+    from tests.conftest import make_settings
 
     first = make_settings()
     second = make_settings()
-    assert first.target_domain == UPSTREAM_DOMAIN
-    assert first.upstream_stream_path == second.upstream_stream_path
-    assert first.session_reuse is False
+    assert first.fleet_timeout_seconds == second.fleet_timeout_seconds
+    assert first.provider_order == second.provider_order
     assert first.auth_disabled is False
     assert first.api_keys == ["sk-test-key"]
 
 
 def test_known_leaky_keys_are_not_in_the_environment():
     """conftest, Settings alan adlarına denk gelen ortam değişkenlerini temizler."""
-    for field in ("TARGET_DOMAIN", "SESSION_REUSE", "AUTH_DISABLED", "UPSTREAM_COOKIE"):
+    for field in ("AUTH_DISABLED", "API_KEYS", "FLEET_ENABLED", "GROQ_API_KEY"):
         assert os.environ.get(field) is None, field
 
 
 def test_settings_ignores_a_dotenv_left_in_the_repo(tmp_path, monkeypatch):
     """Geliştiricinin `.env` dosyası testleri etkilememeli.
 
-    Sorun tam olarak buydu: depo kökündeki `.env` (UPSTREAM_STREAM_PATH,
-    SESSION_REUSE, AUTH_DISABLED…) `Settings`'e sızıp 40+ testi bozuyordu.
+    Sorun tam olarak buydu: depo kökündeki `.env` (AUTH_DISABLED, API_KEYS,
+    FLEET_ENABLED…) `Settings`'e sızıp 40+ testi bozuyordu.
     """
     env = tmp_path / ".env"
     env.write_text(
-        "TARGET_DOMAIN=gercek-hedef.com\n"
-        "UPSTREAM_STREAM_PATH=/nextjs-api/stream/create-evaluation\n"
-        "SESSION_REUSE=true\n"
-        "AUTH_DISABLED=true\n",
+        "AUTH_DISABLED=true\n"
+        "API_KEYS=sk-gercek-anahtar\n"
+        "FLEET_ENABLED=false\n"
+        "GROQ_API_KEY=gsk-gercek\n",
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
 
-    settings = Settings(_env_file=None, target_domain="beklenen.test")
+    settings = Settings(_env_file=None, fleet_timeout_seconds=12.5)
 
-    assert settings.target_domain == "beklenen.test"
-    assert settings.upstream_stream_path == "/nextjs-api/stream/post-to-evaluation/{chat_id}"
-    assert settings.session_reuse is False
+    assert settings.fleet_timeout_seconds == 12.5
     assert settings.auth_disabled is False
+    assert settings.fleet_enabled is True
+    assert settings.groq_api_key == ""

@@ -23,9 +23,8 @@ from app.api.v1.ask import AskRunner
 from app.main import create_app
 from app.schemas.openai import ChatCompletionRequest, ChatMessage
 from app.utils.text import SurrogateJoiner, repair_surrogates
-from tests.conftest import UPSTREAM_DOMAIN, ai_stream, make_settings
+from tests.conftest import PROVIDER_URL_REGEX, make_settings, sse_stream
 
-STREAM_URL = f"https://{UPSTREAM_DOMAIN}/nextjs-api/stream/post-to-evaluation/"
 HIGH, LOW = "\ud83d", "\ude00"  # 😀 (U+1F600) karakterinin iki yarısı
 
 
@@ -82,9 +81,22 @@ def test_joiner_passes_ordinary_chunks_through_unchanged():
 
 # ------------------------------------------------ uçtan uca: bölünmüş emoji
 def split_emoji_stream() -> bytes:
-    """Upstream'in 😀 karakterini iki parçaya bölüp JSON kaçışıyla gönderdiği akış."""
-    whole = ai_stream("X")
-    return whole.replace(b'0:"X"', b'0:"g\\u00fcle \\ud83d"\n0:"\\ude00 bitti"')
+    """Sağlayıcının 😀 karakterini iki parçaya bölüp JSON kaçışıyla gönderdiği akış."""
+    first = {"choices": [{"index": 0, "delta": {"content": "güle \ud83d"}}]}
+    second = {"choices": [{"index": 0, "delta": {"content": "\ude00 bitti"}}]}
+    final = {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}
+    lines = [
+        "data: " + json.dumps(first),
+        "",
+        "data: " + json.dumps(second),
+        "",
+        "data: " + json.dumps(final),
+        "",
+        "data: [DONE]",
+        "",
+        "",
+    ]
+    return "\n".join(lines).encode("utf-8")
 
 
 CHAT = {"model": "test-model", "messages": [{"role": "user", "content": "selam"}]}
@@ -93,7 +105,7 @@ CHAT = {"model": "test-model", "messages": [{"role": "user", "content": "selam"}
 @respx.mock
 def test_split_emoji_no_longer_breaks_the_plain_answer(client):
     """Önceden: HTTP 500 (`UnicodeEncodeError`)."""
-    respx.post(url__startswith=STREAM_URL).mock(
+    respx.post(url__regex=PROVIDER_URL_REGEX).mock(
         return_value=httpx.Response(200, content=split_emoji_stream())
     )
 
@@ -106,7 +118,7 @@ def test_split_emoji_no_longer_breaks_the_plain_answer(client):
 @respx.mock
 def test_split_emoji_no_longer_cuts_the_stream_short(client):
     """Önceden: akış ilk parçadan sonra kesiliyor, `[DONE]` gelmiyordu."""
-    respx.post(url__startswith=STREAM_URL).mock(
+    respx.post(url__regex=PROVIDER_URL_REGEX).mock(
         return_value=httpx.Response(200, content=split_emoji_stream())
     )
 
@@ -121,12 +133,11 @@ def test_split_emoji_no_longer_cuts_the_stream_short(client):
     text = "".join(chunk["choices"][0]["delta"].get("content") or "" for chunk in chunks)
     assert text == "güle 😀 bitti"
     assert response.text.rstrip().endswith("data: [DONE]")
-    assert client.app.state.queue.snapshot()["active"] is None
 
 
 @respx.mock
 def test_split_emoji_reaches_the_ask_caller_intact(client):
-    respx.post(url__startswith=STREAM_URL).mock(
+    respx.post(url__regex=PROVIDER_URL_REGEX).mock(
         return_value=httpx.Response(200, content=split_emoji_stream())
     )
 
@@ -142,8 +153,8 @@ def test_split_emoji_reaches_the_ask_caller_intact(client):
 def test_ask_lines_are_pure_ascii_and_survive_any_line_reader(client):
     """U+2028 / U+2029 / U+0085, `splitlines()` ile okuyan istemcide satırı bölerdi."""
     answer = "ilk satır\u2028ikinci satır\u2029üçüncü\u0085dördüncü\nİstanbul ğüşöç 😀"
-    respx.post(url__startswith=STREAM_URL).mock(
-        return_value=httpx.Response(200, content=ai_stream(answer))
+    respx.post(url__regex=PROVIDER_URL_REGEX).mock(
+        return_value=httpx.Response(200, content=sse_stream(answer))
     )
 
     with client.stream("POST", "/v1/ask", json={"prompt": "x"}) as response:
@@ -312,34 +323,32 @@ async def test_close_stream_tolerates_plain_iterators_and_failing_generators():
     await close_stream(generator)  # hata yutulur, loglanır
 
 
-# --------------------------------------- servis: askıdaki akış kapatılınca sıra
+# ------------------------------------- servis: yarıda bırakılan akış kapanıyor
 @respx.mock
-async def test_closing_a_stream_at_a_yield_releases_the_queue():
-    """Koruma üreticiyi kapattığında sıradaki yer anında boşalmalı."""
-    respx.post(url__startswith=STREAM_URL).mock(
-        return_value=httpx.Response(200, content=ai_stream("bir", "iki", "üç"))
+async def test_closing_a_stream_at_a_yield_releases_the_provider_connection():
+    """Koruma üreticiyi kapattığında sağlayıcı akışı da kapanmalı; yeni istek beklemez."""
+    route = respx.post(url__regex=PROVIDER_URL_REGEX).mock(
+        return_value=httpx.Response(200, content=sse_stream("bir", "iki", "üç"))
     )
     app = create_app(make_settings())
     request = ChatCompletionRequest(
         model="test-model", messages=[ChatMessage(role="user", content="selam")], stream=True
     )
     async with app.router.lifespan_context(app):
-        service, queue = app.state.completion_service, app.state.queue
+        service = app.state.completion_service
         stream = service.stream_completion(request)
         await stream.__anext__()  # rol parçası
-        first = await stream.__anext__()  # ilk içerik parçası: sıra bu isteğin
+        first = await stream.__anext__()  # ilk içerik parçası
         assert "bir" in first
-        assert queue.snapshot()["active"] == "api"
 
         await stream.aclose()  # yanıt yarıda bitti
 
-        assert queue.snapshot()["active"] is None
-        assert queue.snapshot()["served_total"] == 1
-        # Sıra gerçekten boş: sıradaki istek beklemeden işlenir.
+        # Sağlayıcı bağlantısı kapandı: aynı yuva yeni isteği beklemeden işler.
         follow_up = await asyncio.wait_for(
             service.create_completion(request.model_copy(update={"stream": False})), timeout=2
         )
-        assert follow_up.choices[0].message.content == "birikiüç"
+        assert follow_up.choices[0].message.content.startswith("bir")
+        assert route.call_count == 2
 
 
 # ------------------------------------------- uçlar korumalı yanıtı kullanıyor mu

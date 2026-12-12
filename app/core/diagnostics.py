@@ -1,7 +1,7 @@
 """İnsan diline çevrilmiş arıza açıklamaları.
 
 API cevapları OpenAI uyumluluğu için İngilizce kalır; **operatöre** dönen yüzeyler
-(Telegram botu, saatlik probe bildirimleri, log `hint` alanları) ise "ne oldu" ve
+(Telegram botu, `/v1/ask` arıza bildirimleri, log `hint` alanları) ise "ne oldu" ve
 "ne yapmalıyım" sorusunu tek satırda yanıtlamalıdır. Bu modül tek doğruluk
 kaynağıdır: aynı kod her yerde aynı cümleyle anlatılır.
 
@@ -29,149 +29,59 @@ class FailureHint:
 #: Kod → açıklama. Anahtarlar `app/core/errors.py` ve `_translate` çıktılarıyla
 #: birebir aynıdır; eşleşmeyen kodlar için `explain_failure` durum koduna düşer.
 _HINTS: dict[str, FailureHint] = {
-    "upstream_refresh_required": FailureHint(
-        title="Upstream, istemci sürümünü eskimiş buldu (HTTP 409 refresh_required).",
-        action=(
-            "Tarayıcıda sayfayı sert yenileyip (Ctrl+Shift+R) tamamlanmış isteği "
-            "yeniden cURL olarak kopyalayın, UPSTREAM_CURL değerini güncelleyip "
-            "yeniden deploy edin. Cookie/token suçlu değildir: sorun "
-            "x-...-deployment / x-deployment-id sürüm damgasında."
-        ),
-        severity="critical",
-    ),
     "upstream_quota_reached": FailureHint(
-        title="Upstream hesabı geçici olarak kilitledi (kota penceresi doldu).",
+        title="Sağlayıcı bu yuvayı geçici olarak kilitledi (kota penceresi doldu).",
         action=(
-            "Retry-After / pencere süresi dolana kadar bekleyin; çok hesaplıysanız "
-            "/v1/admin/accounts ile hangi hesabın dinlendiğini görün. Israrla "
-            "denemek kilidi uzatır."
-        ),
-    ),
-    "recaptcha_unavailable": FailureHint(
-        title="reCAPTCHA token'ı üretilemedi veya yenilenemedi.",
-        # `static` sağlayıcıda (canlı kurulum) bu hata beklenmez: token üretilmez,
-        # cURL'den gelen sabit dize gönderilir ve saatlerce geçerlidir
-        # (docs/LESSONS §2, §15.3). Eski metin "static ise token ~2 dakikada ölür:
-        # yenileyin" diyordu; ölçümle çürütüldü.
-        action=(
-            "Bu hata yalnız token üreten sağlayıcılarda (browser/external) çıkar: "
-            "Chromium/Google erişimini ve RECAPTCHA_SITE_KEY/ACTION/VERSION "
-            "değerlerini kontrol edin. Bu hedefte kalıcı ayar RECAPTCHA_PROVIDER=static'tir "
-            "(sunucuda üretilen token reddediliyor)."
-        ),
-        severity="critical",
-    ),
-    "recaptcha_rejected": FailureHint(
-        title="Upstream reCAPTCHA token'ını reddetti.",
-        # 17 Kasım 2026 ölçümü (docs/LESSONS §15): aynı statik token saatlerce
-        # çalıştıktan sonra reddedildi ve HİÇBİR ŞEYE DOKUNULMADAN düzeldi. Eski
-        # metin "token'ı yenileyin / browser sağlayıcıya geçin" diyordu; ikisi de
-        # faydasız, taze cURL için tarayıcıya girmek ise çalışan oturumu öldürür.
-        action=(
-            "Ölçümde geçiciydi (10-15 dakikada kendiliğinden geçti): 2 saate kadar "
-            "hiçbir şeye dokunmadan bekleyin. "
-            "Taze cURL almak için tarayıcıya giriş yapmayın (çalışan oturumu "
-            "öldürür). 2 saati aşarsa Google ile giriş yapılmış tarayıcıdan taze "
-            "cURL alıp UPSTREAM_CURL'ü güncelleyin."
-        ),
-    ),
-    "upstream_unauthorized": FailureHint(
-        title="Upstream oturum kimliğini reddetti (HTTP 401): oturum düştü.",
-        # İki ölçüm birlikte (docs/LESSONS §19.2): süren 401 dönmedi (16 Kasım: art
-        # arda 6 probe, ~50 dk); tek bir 401 dönemi ise dokunulmadan geçti (14-15
-        # Kasım; süresi kayıtlı değil). Taze cURL tarayıcı girişi ister ve giriş
-        # yaşayan oturumu kesin bitirir: bu yüzden önce doğrulama, sonra müdahale.
-        action=(
-            "Süren 401 kendiliğinden dönmez; yine de müdahaleden önce bir kez "
-            'doğrulayın: bir sonraki probe\'dan sonra "yeniden çalışıyor" bildirimi '
-            "gelmezse oturum ölmüştür (beklemeden doğrulamak için tek hesapta bota düz "
-            "bir mesaj yazın; cevap gelirse geçiciydi). Ölmüşse Google ile giriş "
-            "yapılmış tarayıcıdan taze cURL alıp UPSTREAM_CURL'ü güncelleyin ve yeniden "
-            "deploy edin. Buna karar vermeden o hesapla tarayıcıdan giriş yapmayın: "
-            "giriş, yaşayan oturumu bitirir. /v1/admin/auth?slot=N token'ın okunup "
-            "okunmadığını gösterir."
-        ),
-        severity="critical",
-    ),
-    "upstream_not_found": FailureHint(
-        title="Upstream akış yolu bulunamadı (HTTP 404).",
-        action=(
-            "UPSTREAM_STREAM_PATH güncel değil. Tarayıcıdaki isteği cURL olarak "
-            "kopyalayıp scripts/curl_to_env.py ile yolu yeniden içe aktarın."
-        ),
-        severity="critical",
-    ),
-    "upstream_redirect": FailureHint(
-        title="Upstream isteği başka bir adrese yönlendirdi.",
-        action=(
-            "POST'un GET'e dönüşmemesi için yönlendirme takip edilmiyor. "
-            "UPSTREAM_STREAM_PATH'i yönlendirilen yola güncelleyin."
-        ),
-        severity="critical",
-    ),
-    "upstream_unavailable": FailureHint(
-        title="Upstream geçici olarak erişilemez (devre kesici açık).",
-        action=(
-            "Kısa süre bekleyin; kalıcıysa /v1/admin/breaker/reset ve upstream "
-            "durumunu kontrol edin."
-        ),
-    ),
-    "upstream_timeout": FailureHint(
-        title="Upstream süresinde cevap vermedi (zaman aşımı).",
-        action=(
-            "Ölçümde geçiciydi: 2 saate kadar bekleyin. Live tail'de aynı dakikadaki "
-            "upstream_http_error / upstream_retry satırlarına bakın (ör. 429 "
-            "sonrası tekrar deneme bekleyişi). Sürekli olursa STREAM_IDLE_TIMEOUT, "
-            "TOTAL_REQUEST_TIMEOUT ve ASK_REQUEST_TIMEOUT_SECONDS değerlerini "
-            "gözden geçirin."
+            "Retry-After süresi dolana kadar bekleyin; filo sıradaki sağlıklı "
+            "yuvaya geçer. /v1/admin/providers hangi yuvanın dinlendiğini gösterir. "
+            "Israrla denemek kilidi uzatır."
         ),
     ),
     "upstream_rate_limited": FailureHint(
-        title="Upstream isteği geçici olarak yavaşlattı (HTTP 429, kota işareti yok).",
+        title="Sağlayıcı isteği geçici olarak yavaşlattı (HTTP 429).",
         action=(
-            "Bekleyin; kendiliğinden açılır. Gövde bir kota mesajı taşıyorsa "
-            "(live tail: upstream_http_error body=...) o ifadeyi "
-            "UPSTREAM_LIMIT_MARKERS listesine ekleyin ki boşuna tekrar denenmesin."
+            "Bekleyin; filo otomatik olarak başka yuvaya geçer. Kalıcıysa ilgili "
+            "sağlayıcının ücretsiz katman tavanını panelden doğrulayıp "
+            "*_RPM_PER_SLOT değerini düşürün."
+        ),
+    ),
+    "upstream_unavailable": FailureHint(
+        title="Filo geçici olarak kullanılamıyor.",
+        action=(
+            "Kısa süre bekleyin. Kalıcıysa /v1/admin/providers ve Telegram "
+            "/saglayicilar ile yuvaların durumunu, ardından "
+            "/v1/admin/providers/test ile canlı erişimi kontrol edin."
+        ),
+    ),
+    "upstream_timeout": FailureHint(
+        title="Sağlayıcı süresinde cevap vermedi (zaman aşımı).",
+        action=(
+            "Ölçümde geçiciydi: 2 saate kadar bekleyin. Sürekli olursa "
+            "FLEET_TIMEOUT_SECONDS ve ASK_REQUEST_TIMEOUT_SECONDS değerlerini, "
+            "live tail'de sağlayıcı hata satırlarını gözden geçirin."
+        ),
+    ),
+    "upstream_failure": FailureHint(
+        title="Filo isteği tamamlayamadı (sağlayıcı hatası).",
+        action=(
+            "/v1/admin/providers/test ile yuvaları tek tek canlı doğrulayın; "
+            "anahtar/model değişmişse Render Environment değerlerini güncelleyin."
+        ),
+    ),
+    "client_closed_request": FailureHint(
+        title="İstemci cevabı beklemeden bağlantıyı kapattı (HTTP 499).",
+        action=(
+            "Cevap kimseye ulaşmadı; istek sağlayıcıya gitmeden iptal edildiyse "
+            "filonun sağlığıyla ilgisi yoktur. İstemci zaman aşımını artırın."
         ),
     ),
     "empty_response": FailureHint(
-        title="Upstream boş cevap döndürdü.",
+        title="Sağlayıcı boş cevap döndürdü.",
         action=(
-            "Tek seferlikse yok sayın. Tekrarlıyorsa akış biçimi değişmiş olabilir: "
-            "live tail'de completion_completed content_chars=0 satırına bakın."
+            "Tek seferlikse yok sayın. Tekrarlıyorsa model adını "
+            "(GROQ_MODEL/NVIDIA_MODEL/...) doğrulayın; reasoning modelleri düşük "
+            "max_tokens ile metin üretmeden kesilebilir."
         ),
-    ),
-    "queue_full": FailureHint(
-        title="İstek sırası dolu: yeni istek beklemeye alınmadı.",
-        action=(
-            "Aynı anda çok istek geldi ya da öndeki istekler yavaş. Sık oluyorsa "
-            "REQUEST_QUEUE_MAX_WAITING değerini artırın veya istekler arası "
-            "beklemeyi (REQUEST_GAP_MIN/MAX_SECONDS) kısaltın."
-        ),
-    ),
-    "queue_timeout": FailureHint(
-        title="İstek sırada izin verilen süreden uzun bekledi.",
-        action=(
-            "Öndeki istekler yavaş ilerliyor. Sık oluyorsa ASK_MAX_QUEUE_WAIT_SECONDS "
-            "değerini artırın ya da istekler arası beklemeyi kısaltın; live "
-            "tail'de request_queued / request_dequeued satırlarına bakın."
-        ),
-    ),
-    # Yalnız BAĞLANTI kurulamadığında üretilir. Cevap gecikmesi (ReadTimeout)
-    # artık `upstream_timeout` olarak bildirilir: 18 Kasım'da 429 tekrar
-    # denemeleri yüzünden geciken probe bu etiketle "PORT doğru mu" diye
-    # bildirilmiş ve yanlış yöne bakılmıştı (docs/LESSONS §16).
-    "wrapper_unreachable": FailureHint(
-        title="Servis kendi API'sine ulaşamadı (loopback bağlantısı kurulamadı).",
-        action=(
-            "Süreç ayakta mı ve PORT doğru mu? Probe 127.0.0.1:{PORT} adresine "
-            "gidiyor; uvicorn farklı portu dinliyorsa bu hata görülür."
-        ),
-        severity="critical",
-    ),
-    "upstream_failure": FailureHint(
-        title="Upstream isteği başarısız oldu.",
-        action="Live tail'de aynı request_id ile upstream_http_error satırına bakın.",
     ),
     "invalid_api_key": FailureHint(
         title="API anahtarı reddedildi (401).",
@@ -220,7 +130,10 @@ _HINTS: dict[str, FailureHint] = {
 _STATUS_HINTS: dict[int, FailureHint] = {
     401: FailureHint(
         title="Kimlik doğrulanamadı (HTTP 401).",
-        action="API anahtarını ve upstream cookie/token'ını kontrol edin.",
+        action=(
+            "İstemcinin gönderdiği Authorization başlığını ve API_KEYS/"
+            "ASK_API_KEYS değerlerini kontrol edin."
+        ),
         severity="critical",
     ),
     403: FailureHint(
@@ -238,16 +151,16 @@ _STATUS_HINTS: dict[int, FailureHint] = {
         action="Retry-After süresi kadar bekleyin.",
     ),
     502: FailureHint(
-        title="Upstream isteği başarısız (HTTP 502).",
-        action="Upstream cevabını live tail'den kontrol edin.",
+        title="Filo isteği başarısız (HTTP 502).",
+        action="Sağlayıcı cevabını live tail'den ve /v1/admin/providers/test ile kontrol edin.",
     ),
     503: FailureHint(
         title="Servis geçici olarak hizmet veremiyor (HTTP 503).",
         action="Kısa süre sonra tekrar deneyin.",
     ),
     504: FailureHint(
-        title="Upstream zaman aşımı (HTTP 504).",
-        action="Timeout ayarlarını ve upstream gecikmesini kontrol edin.",
+        title="Filo zaman aşımı (HTTP 504).",
+        action="FLEET_TIMEOUT_SECONDS değerini ve sağlayıcı gecikmesini kontrol edin.",
     ),
 }
 

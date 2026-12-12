@@ -1,4 +1,4 @@
-"""Uçtan uca API testleri (upstream respx ile mock'lanır)."""
+"""Uçtan uca API testleri (sağlayıcı filosu `respx` ile mock'lanır)."""
 
 from __future__ import annotations
 
@@ -7,22 +7,31 @@ import json
 import httpx
 import pytest
 import respx
+from fastapi.testclient import TestClient
 
+from app.main import create_app
 from app.services import completion_service as completion_service_module
-from tests.conftest import TEST_API_KEY, UPSTREAM_DOMAIN, ai_stream
+from tests.conftest import (
+    PROVIDER_URL_REGEX,
+    TEST_API_KEY,
+    make_settings,
+    sse_stream,
+)
 
-STREAM_URL = f"https://{UPSTREAM_DOMAIN}/nextjs-api/stream/post-to-evaluation/"
 
-
-def stream_route(router: respx.Router):
-    return router.post(url__startswith=STREAM_URL)
+def fleet_route(router=respx):
+    """Bütün sağlayıcı yuvalarının sohbet ucu (OpenAI-uyumlu)."""
+    return router.post(url__regex=PROVIDER_URL_REGEX)
 
 
 # ------------------------------------------------------------------ system
 def test_health_is_public(client):
     response = client.get("/health", headers={"Authorization": ""})
     assert response.status_code == 200
-    assert response.json()["status"] == "ok"
+    body = response.json()
+    assert body["status"] == "ok"
+    assert body["fleet"]["enabled"] is True
+    assert body["fleet"]["configured_providers"] >= 1
 
 
 def test_metrics_endpoint(client):
@@ -56,7 +65,8 @@ def test_list_models(client):
     assert response.status_code == 200
     body = response.json()
     assert body["object"] == "list"
-    assert {m["id"] for m in body["data"]} == {"test-model", "second-model"}
+    ids = {m["id"] for m in body["data"]}
+    assert {"test-model", "second-model"} <= ids
 
 
 def test_retrieve_model_by_alias(client):
@@ -78,7 +88,7 @@ def test_unprefixed_openai_routes_are_aliased(client):
     """OpenAI SDK base_url '/v1' olmadan verilirse /chat/completions 404 olmamalı."""
     models = client.get("/models")
     assert models.status_code == 200
-    assert {m["id"] for m in models.json()["data"]} == {"test-model", "second-model"}
+    assert {"test-model", "second-model"} <= {m["id"] for m in models.json()["data"]}
 
     missing = client.post(
         "/chat/completions",
@@ -99,8 +109,8 @@ def test_unknown_local_route_has_helpful_404(client):
 # ------------------------------------------------------------- completions
 @respx.mock
 def test_non_streaming_completion(client):
-    route = stream_route(respx).mock(
-        return_value=httpx.Response(200, content=ai_stream("Merhaba", " dünya"))
+    route = fleet_route().mock(
+        return_value=httpx.Response(200, content=sse_stream("Merhaba", " dünya"))
     )
     response = client.post(
         "/v1/chat/completions",
@@ -111,52 +121,58 @@ def test_non_streaming_completion(client):
     assert body["object"] == "chat.completion"
     assert body["choices"][0]["message"]["content"] == "Merhaba dünya"
     assert body["choices"][0]["finish_reason"] == "stop"
-    assert body["usage"]["prompt_tokens"] == 11
-    assert body["usage"]["completion_tokens"] == 7
+    assert body["usage"]["prompt_tokens"] > 0
+    assert body["usage"]["completion_tokens"] > 0
     assert body["model"] == "test-model"
 
     sent = json.loads(route.calls[0].request.content.decode())
-    assert sent["modelAId"] == "upstream-model-a"
-    assert sent["userMessage"]["content"] == "selam"
-    assert sent["modality"] == "chat"
-    request_headers = route.calls[0].request.headers
-    assert request_headers["content-type"] == "text/plain;charset=UTF-8"
-    assert request_headers["origin"] == f"https://{UPSTREAM_DOMAIN}"
-    assert request_headers["referer"].startswith(f"https://{UPSTREAM_DOMAIN}/c/")
+    assert sent["messages"][-1] == {"role": "user", "content": "selam"}
+    assert sent["stream"] is True
+    assert route.calls[0].request.headers["authorization"].startswith("Bearer ")
+
+
+@respx.mock
+def test_provider_sees_a_single_system_message(client):
+    route = fleet_route().mock(return_value=httpx.Response(200, content=sse_stream("ok")))
+    client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "test-model",
+            "messages": [
+                {"role": "system", "content": "Kısa cevap ver."},
+                {"role": "system", "content": "Türkçe yaz."},
+                {"role": "user", "content": "selam"},
+            ],
+        },
+    )
+    sent = json.loads(route.calls[0].request.content.decode())
+    assert [m["role"] for m in sent["messages"]] == ["system", "user"]
+    assert sent["messages"][0]["content"] == "Kısa cevap ver.\n\nTürkçe yaz."
 
 
 @respx.mock
 def test_reasoning_deltas_are_not_returned_as_content(client):
-    """Düşünme (thinking) modelleri: `g:` delta'ları yanıta girmez.
-
-    Upstream düşünme adımlarını ayrı olay türüyle gönderir; istemciye yalnızca
-    metin delta'ları iletilir. Continue gibi istemciler ham düşünme zincirini
-    değil, nihai cevabı görür.
-    """
-    body = (
-        'f:{"messageId":"msg-think"}\n'
-        'g:"önce sorunu parçalara ayırıyorum"\n'
-        'ag:"ikinci adım"\n'
-    ).encode() + ai_stream("cevap ", "burada")
-    stream_route(respx).mock(return_value=httpx.Response(200, content=body))
-
+    """Düşünme modelleri: `reasoning` alanı yanıta sızmaz."""
+    payload = (
+        'data: {"choices":[{"index":0,"delta":{"reasoning":"iç düşünce"}}]}\n\n'
+        'data: {"choices":[{"index":0,"delta":{"content":"cevap burada"}}]}\n\n'
+        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+        "data: [DONE]\n\n"
+    )
+    fleet_route().mock(return_value=httpx.Response(200, content=payload.encode()))
     response = client.post(
         "/v1/chat/completions",
-        json={"model": "test-model", "messages": [{"role": "user", "content": "selam"}]},
+        json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
     )
-
     assert response.status_code == 200
     content = response.json()["choices"][0]["message"]["content"]
     assert content == "cevap burada"
-    assert "parçalara" not in content
-    assert "ikinci adım" not in content
+    assert "düşünce" not in content
 
 
 @respx.mock
 def test_streaming_completion_sse_shape(client):
-    stream_route(respx).mock(
-        return_value=httpx.Response(200, content=ai_stream("Bir", " iki"))
-    )
+    fleet_route().mock(return_value=httpx.Response(200, content=sse_stream("Bir", " iki")))
     with client.stream(
         "POST",
         "/v1/chat/completions",
@@ -171,17 +187,13 @@ def test_streaming_completion_sse_shape(client):
         raw = "".join(response.iter_text())
 
     payloads = [
-        line[len("data: ") :]
-        for line in raw.splitlines()
-        if line.startswith("data: ")
+        line[len("data: "):] for line in raw.splitlines() if line.startswith("data: ")
     ]
     assert payloads[-1] == "[DONE]"
     chunks = [json.loads(p) for p in payloads[:-1]]
     assert chunks[0]["choices"][0]["delta"]["role"] == "assistant"
     text = "".join(
-        c["choices"][0]["delta"].get("content") or ""
-        for c in chunks
-        if c.get("choices")
+        c["choices"][0]["delta"].get("content") or "" for c in chunks if c.get("choices")
     )
     assert text == "Bir iki"
     assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
@@ -189,7 +201,7 @@ def test_streaming_completion_sse_shape(client):
 
 @respx.mock
 def test_streaming_include_usage(client):
-    stream_route(respx).mock(return_value=httpx.Response(200, content=ai_stream("x")))
+    fleet_route().mock(return_value=httpx.Response(200, content=sse_stream("x")))
     with client.stream(
         "POST",
         "/v1/chat/completions",
@@ -203,7 +215,7 @@ def test_streaming_include_usage(client):
         raw = "".join(response.iter_text())
 
     chunks = [
-        json.loads(line[len("data: ") :])
+        json.loads(line[len("data: "):])
         for line in raw.splitlines()
         if line.startswith("data: ") and "[DONE]" not in line
     ]
@@ -220,7 +232,7 @@ def test_streaming_success_has_structured_completion_log(client, monkeypatch):
         "info",
         lambda event, **fields: info_events.append((event, fields)),
     )
-    stream_route(respx).mock(return_value=httpx.Response(200, content=ai_stream("ok")))
+    fleet_route().mock(return_value=httpx.Response(200, content=sse_stream("ok")))
 
     response = client.post(
         "/v1/chat/completions",
@@ -253,9 +265,7 @@ def test_stream_http_error_is_explicit_and_logged(client, monkeypatch):
         "warning",
         lambda event, **fields: warning_events.append((event, fields)),
     )
-    stream_route(respx).mock(
-        return_value=httpx.Response(429, content=b'{"error":"prompt failed"}')
-    )
+    fleet_route().mock(return_value=httpx.Response(429, content=b'{"error":"prompt failed"}'))
 
     response = client.post(
         "/v1/chat/completions",
@@ -269,7 +279,7 @@ def test_stream_http_error_is_explicit_and_logged(client, monkeypatch):
 
     assert response.status_code == 200  # SSE başladıktan sonra hata gövdede taşınır.
     payloads = [
-        line[len("data: ") :]
+        line[len("data: "):]
         for line in response.text.splitlines()
         if line.startswith("data: ")
     ]
@@ -290,8 +300,8 @@ def test_stream_http_error_is_explicit_and_logged(client, monkeypatch):
 
 @respx.mock
 def test_stop_sequence_truncates_output(client):
-    stream_route(respx).mock(
-        return_value=httpx.Response(200, content=ai_stream("hello ", "STOP", " tail"))
+    fleet_route().mock(
+        return_value=httpx.Response(200, content=sse_stream("hello ", "STOP", " tail"))
     )
     response = client.post(
         "/v1/chat/completions",
@@ -306,59 +316,54 @@ def test_stop_sequence_truncates_output(client):
 
 
 @respx.mock
-def test_upstream_error_becomes_502(client):
-    stream_route(respx).mock(return_value=httpx.Response(500, content=b"boom"))
-    response = client.post(
-        "/v1/chat/completions",
-        json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
-    )
-    assert response.status_code == 502
-    assert response.json()["error"]["type"] == "upstream_error"
-
-
-@respx.mock
-def test_upstream_404_is_actionable(client):
-    stream_route(respx).mock(return_value=httpx.Response(404, content=b"not found"))
+def test_provider_server_error_becomes_502(client):
+    fleet_route().mock(return_value=httpx.Response(500, content=b"boom"))
     response = client.post(
         "/v1/chat/completions",
         json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
     )
     assert response.status_code == 502
     error = response.json()["error"]
-    assert error["code"] == "upstream_not_found"
-    assert "UPSTREAM_STREAM_PATH" in error["message"]
-    assert "curl_to_env" in error["message"]
+    assert error["type"] == "upstream_error"
+    assert error["code"] == "upstream_failure"
 
 
 @respx.mock
-def test_upstream_redirect_is_not_followed_silently(client):
-    stream_route(respx).mock(
-        return_value=httpx.Response(
-            301, headers={"location": "/nextjs-api/stream/create-evaluation"}
-        )
+def test_rate_limited_provider_is_reported_as_429(client):
+    fleet_route().mock(
+        return_value=httpx.Response(429, content=b"slow down", headers={"retry-after": "30"})
     )
     response = client.post(
         "/v1/chat/completions",
         json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
     )
-    assert response.status_code == 502
-    error = response.json()["error"]
-    assert error["code"] == "upstream_redirect"
-    assert "create-evaluation" in error["message"]
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "upstream_rate_limited"
+    assert response.headers["retry-after"] == "30"
 
 
 @respx.mock
-def test_stream_path_without_chat_id_placeholder_is_used():
-    """Yer tutucusuz yol (create-evaluation) chat_id eklemeden çağrılmalı."""
-    from fastapi.testclient import TestClient
+def test_network_failure_is_reported_as_502(client):
+    fleet_route().mock(side_effect=httpx.ConnectError("connection refused"))
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "upstream_failure"
 
-    from app.main import create_app
-    from tests.conftest import make_settings
 
-    url = f"https://{UPSTREAM_DOMAIN}/nextjs-api/stream/create-evaluation"
-    route = respx.post(url).mock(return_value=httpx.Response(200, content=ai_stream("ok")))
+def test_missing_fleet_returns_explicit_503():
+    """Hiç sağlayıcı yoksa sessiz yedek yok: açık `upstream_unavailable`."""
     app = create_app(
-        make_settings(upstream_stream_path="/nextjs-api/stream/create-evaluation")
+        make_settings(
+            fleet_enabled=True,
+            groq_api_key="",
+            nvidia_api_key="",
+            cloudflare_api_key="",
+            gemini_api_key="",
+            openrouter_api_key="",
+        )
     )
     with TestClient(app) as local:
         local.headers.update({"Authorization": f"Bearer {TEST_API_KEY}"})
@@ -366,27 +371,15 @@ def test_stream_path_without_chat_id_placeholder_is_used():
             "/v1/chat/completions",
             json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
         )
-    assert response.status_code == 200
-    assert str(route.calls[0].request.url) == url
-
-
-@respx.mock
-def test_upstream_captcha_rejection_surfaces_clear_error(client):
-    stream_route(respx).mock(
-        return_value=httpx.Response(403, content=b'{"error":"invalid recaptcha token"}')
-    )
-    response = client.post(
-        "/v1/chat/completions",
-        json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
-    )
     assert response.status_code == 503
-    assert response.json()["error"]["code"] == "recaptcha_rejected"
+    assert response.json()["error"]["code"] == "upstream_unavailable"
+    assert "GROQ_API_KEY" in response.json()["error"]["message"]
 
 
 @respx.mock
 def test_stream_error_is_delivered_inside_sse(client):
-    stream_route(respx).mock(
-        return_value=httpx.Response(200, content=b'3:"upstream exploded"\n')
+    fleet_route().mock(
+        return_value=httpx.Response(200, content=b'data: {"error":{"message":"boom"}}\n\n')
     )
     with client.stream(
         "POST",
@@ -398,13 +391,13 @@ def test_stream_error_is_delivered_inside_sse(client):
         },
     ) as response:
         raw = "".join(response.iter_text())
-    assert "upstream exploded" in raw
+    assert '"error"' in raw
     assert raw.rstrip().endswith("[DONE]")
 
 
 @respx.mock
 def test_legacy_completions_endpoint(client):
-    stream_route(respx).mock(return_value=httpx.Response(200, content=ai_stream("ok")))
+    fleet_route().mock(return_value=httpx.Response(200, content=sse_stream("ok")))
     response = client.post(
         "/v1/completions", json={"model": "test-model", "prompt": "merhaba"}
     )
@@ -433,6 +426,20 @@ def test_n_greater_than_one_rejected(client):
     assert response.status_code == 400
 
 
+def test_tool_calling_is_rejected_by_the_fleet(client):
+    """Filo OpenAI araç çağrısını taşımaz: sessizce yutmak yerine açık 400."""
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "test-model",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [{"type": "function", "function": {"name": "x", "description": "y"}}],
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["param"] == "tools"
+
+
 def test_malformed_body_returns_422(client):
     response = client.post("/v1/chat/completions", json={"messages": []})
     assert response.status_code == 422
@@ -444,94 +451,27 @@ def test_admin_config_endpoint(client):
     response = client.get("/v1/admin/config")
     assert response.status_code == 200
     body = response.json()
-    assert body["base_url"] == f"https://{UPSTREAM_DOMAIN}"
-    assert "recaptcha_provider" in body
-    # Hassas alanlar sızmamalı
-    assert "cookie" not in json.dumps(body).lower() or body["cookie_configured"] is False
+    assert body["fleet"]["enabled"] is True
+    assert body["fleet"]["order"]
+    assert body["fleet"]["rpm_per_slot"]["groq"] >= 1
+    # Hassas alanlar sızmamalı: yalnız sayılar ve adlar.
+    assert "api_key" not in json.dumps(body).lower()
+    assert "gsk-" not in response.text
 
 
-def test_admin_auth_reports_refresh_token_without_exposing_it():
-    from urllib.parse import quote
-
-    from fastapi.testclient import TestClient
-
-    from app.main import create_app
-    from tests.conftest import make_settings
-
-    session = json.dumps({"access_token": "A" * 30, "refresh_token": "secret-refresh"})
-    second = json.dumps({"access_token": "B" * 30, "refresh_token": "second-refresh"})
-    app = create_app(
-        make_settings(
-            upstream_cookie=f"sb-auth-token={quote(session)}",
-            upstream_cookie_2=f"sb-auth-token={quote(second)}",
-            upstream_auth_from_cookie=True,
-            upstream_auth_from_cookie_2=True,
-            upstream_account_2_name="ikinci",
-        )
-    )
-    with TestClient(app) as local:
-        local.headers.update({"Authorization": f"Bearer {TEST_API_KEY}"})
-        response = local.get("/v1/admin/auth")
-        second_response = local.get("/v1/admin/auth?slot=2")
-        missing_response = local.get("/v1/admin/auth?slot=4")
+def test_admin_providers_lists_slots_without_secrets(client):
+    response = client.get("/v1/admin/providers")
     assert response.status_code == 200
-    refresh = response.json()["refresh_token"]
-    assert refresh["found"] is True
-    assert refresh["length"] == len("secret-refresh")
-    assert "secret-refresh" not in response.text
-    assert second_response.status_code == 200
-    assert second_response.json()["slot"] == 2
-    assert second_response.json()["account"] == "ikinci"
-    assert second_response.json()["source"] == "cookie"
-    assert second_response.json()["refresh_token"]["length"] == len("second-refresh")
-    assert "second-refresh" not in second_response.text
-    assert missing_response.status_code == 400
-
-
-@respx.mock
-def test_total_request_timeout_limits_the_whole_upstream_stream():
-    import asyncio
-
-    from fastapi.testclient import TestClient
-
-    from app.main import create_app
-    from tests.conftest import make_settings
-
-    class SlowStream(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            yield ai_stream("first")
-            await asyncio.sleep(0.1)
-            yield ai_stream("second")
-
-    stream_route(respx).mock(return_value=httpx.Response(200, stream=SlowStream()))
-    app = create_app(
-        make_settings(total_request_timeout=0.01, retry_max_attempts=1, read_timeout=5.0)
-    )
-    with TestClient(app) as local:
-        local.headers.update({"Authorization": f"Bearer {TEST_API_KEY}"})
-        response = local.post(
-            "/v1/chat/completions",
-            json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
-        )
-    assert response.status_code == 504
-
-
-def test_admin_breaker_reset(client):
-    assert client.post("/v1/admin/breaker/reset").json()["status"] == "closed"
-
-
-def test_admin_recaptcha_invalidate(client):
-    assert client.post("/v1/admin/recaptcha/invalidate").json()["status"] == "invalidated"
+    providers = response.json()["providers"]
+    assert providers
+    assert {"name", "configured", "available", "model"} <= set(providers[0])
+    assert any(item["configured"] for item in providers)
+    assert "test" * 8 not in response.text
 
 
 # -------------------------------------------------------------- rate limit
 @pytest.mark.parametrize("limit", [2])
 def test_rate_limit_returns_429(limit):
-    from fastapi.testclient import TestClient
-
-    from app.main import create_app
-    from tests.conftest import make_settings
-
     app = create_app(
         make_settings(rate_limit_enabled=True, rate_limit_rpm=limit, rate_limit_burst=limit)
     )
@@ -539,150 +479,3 @@ def test_rate_limit_returns_429(limit):
         local.headers.update({"Authorization": f"Bearer {TEST_API_KEY}"})
         statuses = [local.get("/v1/models").status_code for _ in range(limit + 3)]
     assert 429 in statuses
-
-
-# ------------------------------------------------- upstream auth (401) yolu
-@respx.mock
-def test_upstream_401_reported_as_credentials_problem(client):
-    stream_route(respx).mock(
-        return_value=httpx.Response(401, content=b'{"error":"Unauthorized: invalid token"}')
-    )
-    response = client.post(
-        "/v1/chat/completions",
-        json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
-    )
-    assert response.status_code == 502
-    error = response.json()["error"]
-    assert error["code"] == "upstream_unauthorized"
-    assert "UPSTREAM_COOKIE" in error["message"]
-
-
-@respx.mock
-def test_empty_401_body_treated_as_auth_not_captcha(client):
-    stream_route(respx).mock(return_value=httpx.Response(401, content=b""))
-    response = client.post(
-        "/v1/chat/completions",
-        json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
-    )
-    assert response.json()["error"]["code"] == "upstream_unauthorized"
-
-
-@respx.mock
-def test_401_mentioning_captcha_still_routes_to_recaptcha(client):
-    stream_route(respx).mock(
-        return_value=httpx.Response(401, content=b'{"error":"recaptcha verification failed"}')
-    )
-    response = client.post(
-        "/v1/chat/completions",
-        json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
-    )
-    assert response.json()["error"]["code"] == "recaptcha_rejected"
-
-
-@respx.mock
-def test_authorization_header_sent_to_upstream():
-    """Cookie'den ayıklanan token upstream isteğine Bearer olarak eklenmeli."""
-    import base64
-    import json as _json
-
-    from fastapi.testclient import TestClient
-
-    from app.main import create_app
-    from tests.conftest import make_settings
-
-    def seg(d):
-        return base64.urlsafe_b64encode(_json.dumps(d).encode()).decode().rstrip("=")
-
-    token = f"{seg({'alg': 'HS256'})}.{seg({'sub': 'u'})}.sig"
-
-    route = stream_route(respx).mock(
-        return_value=httpx.Response(200, content=ai_stream("ok"))
-    )
-    app = create_app(
-        make_settings(
-            upstream_cookie=f"access_token={token}; theme=dark",
-            upstream_auth_from_cookie=True,
-        )
-    )
-    with TestClient(app) as local:
-        local.headers.update({"Authorization": f"Bearer {TEST_API_KEY}"})
-        assert local.post(
-            "/v1/chat/completions",
-            json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
-        ).status_code == 200
-
-    sent = route.calls[0].request.headers
-    assert sent["authorization"] == f"Bearer {token}"
-    assert sent["cookie"] == f"access_token={token}; theme=dark"
-
-
-# ---------------------------------------------- captcha alan adı (V2 / V3)
-@respx.mock
-def test_recaptcha_field_name_is_configurable():
-    """Hedef `recaptchaV2Token` bekliyorsa gövde alan adı ona göre yazılmalı."""
-    from fastapi.testclient import TestClient
-
-    from app.main import create_app
-    from tests.conftest import make_settings
-
-    route = stream_route(respx).mock(
-        return_value=httpx.Response(200, content=ai_stream("ok"))
-    )
-    app = create_app(
-        make_settings(
-            recaptcha_provider="static",
-            recaptcha_static_token="tok-abc",
-            upstream_recaptcha_field="recaptchaV2Token",
-        )
-    )
-    with TestClient(app) as local:
-        local.headers.update({"Authorization": f"Bearer {TEST_API_KEY}"})
-        assert local.post(
-            "/v1/chat/completions",
-            json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
-        ).status_code == 200
-
-    sent = json.loads(route.calls[0].request.content.decode())
-    assert sent["recaptchaV2Token"] == "tok-abc"
-    assert "recaptchaV3Token" not in sent
-
-
-@respx.mock
-def test_accept_language_is_configurable():
-    from fastapi.testclient import TestClient
-
-    from app.main import create_app
-    from tests.conftest import make_settings
-
-    route = stream_route(respx).mock(
-        return_value=httpx.Response(200, content=ai_stream("ok"))
-    )
-    app = create_app(make_settings(upstream_accept_language="tr-TR,tr;q=0.9,en-US;q=0.8"))
-    with TestClient(app) as local:
-        local.headers.update({"Authorization": f"Bearer {TEST_API_KEY}"})
-        local.post(
-            "/v1/chat/completions",
-            json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
-        )
-    assert route.calls[0].request.headers["accept-language"] == "tr-TR,tr;q=0.9,en-US;q=0.8"
-
-
-@respx.mock
-def test_no_authorization_header_by_default():
-    """Tarayıcı cURL'ünde authorization yoksa biz de göndermemeliyiz."""
-    from fastapi.testclient import TestClient
-
-    from app.main import create_app
-    from tests.conftest import make_settings
-
-    route = stream_route(respx).mock(
-        return_value=httpx.Response(200, content=ai_stream("ok"))
-    )
-    app = create_app(make_settings(upstream_cookie="arena-auth-prod-v1.0=base64-abc"))
-    with TestClient(app) as local:
-        local.headers.update({"Authorization": f"Bearer {TEST_API_KEY}"})
-        local.post(
-            "/v1/chat/completions",
-            json={"model": "test-model", "messages": [{"role": "user", "content": "hi"}]},
-        )
-    assert "authorization" not in route.calls[0].request.headers

@@ -128,51 +128,9 @@ metrics.describe("apiwrapper_fleet_attempts_total", "counter", "Filo sağlayıc�
 metrics.describe("apiwrapper_fleet_successes_total", "counter", "Başarılı filo istek sayısı.")
 metrics.describe("apiwrapper_fleet_failures_total", "counter", "Başarısız filo deneme sayısı.")
 metrics.describe("apiwrapper_fleet_cooldown", "gauge", "Sağlayıcı dinlenmede mi (0/1).")
-metrics.describe(
-    "apiwrapper_upstream_quota_errors_total",
-    "counter",
-    "Upstream hesap kısıtlama (kota) tespit sayısı.",
-)
 metrics.describe("apiwrapper_time_to_first_token_seconds", "histogram", "İlk token gecikmesi.")
 metrics.describe("apiwrapper_tokens_total", "counter", "İşlenen token sayısı.")
 metrics.describe("apiwrapper_active_streams", "gauge", "Aktif stream sayısı.")
-metrics.describe("apiwrapper_recaptcha_tokens_total", "counter", "Üretilen reCAPTCHA token sayısı.")
-metrics.describe("apiwrapper_circuit_breaker_state", "gauge", "Devre kesici durumu (0/1/2).")
-metrics.describe(
-    "apiwrapper_sessions_rotated_total",
-    "counter",
-    "Eşik aşıldığı için açılan yeni upstream sohbet sayısı.",
-)
-metrics.describe(
-    "apiwrapper_account_switches_total",
-    "counter",
-    "Hesap değişimi sayısı (reason=switch hesap geçişi, reason=quota kilit).",
-)
-metrics.describe(
-    "apiwrapper_account_messages_in_window",
-    "gauge",
-    "Hesap başına kota penceresi içindeki mesaj sayısı.",
-)
-metrics.describe(
-    "apiwrapper_account_cooldown",
-    "gauge",
-    "Hesap dinlenmede mi (1) değil mi (0).",
-)
-metrics.describe(
-    "apiwrapper_request_queue_waiting",
-    "gauge",
-    "İstek sırasında bekleyen istek sayısı.",
-)
-metrics.describe(
-    "apiwrapper_request_queue_wait_seconds",
-    "histogram",
-    "Bir isteğin sırada (istekler arası bekleme dahil) geçirdiği süre.",
-)
-metrics.describe(
-    "apiwrapper_request_queue_rejected_total",
-    "counter",
-    "Sıranın geri çevirdiği istekler (reason=full|timeout|stale).",
-)
 metrics.describe(
     "apiwrapper_ask_total",
     "counter",

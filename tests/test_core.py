@@ -1,8 +1,8 @@
-"""Çekirdek bileşen testleri: cache, rate limit, breaker, registry, loglama."""
+"""Çekirdek bileşen testleri: rate limit, registry, loglama, metrikler."""
 
 from __future__ import annotations
 
-import asyncio
+import time
 
 import pytest
 
@@ -11,53 +11,7 @@ from app.core.metrics import MetricsRegistry
 from app.core.rate_limit import TokenBucketLimiter
 from app.services.completion_service import StopSequenceTracker
 from app.services.model_registry import ModelRegistry
-from app.services.session_manager import SessionManager
-from app.upstream.breaker import BreakerState, CircuitBreaker
-from app.utils.backoff import full_jitter_delay, parse_retry_after
-from app.utils.cache import LRUTTLCache, SingleFlightValue
 from app.utils.tokens import count_tokens
-from tests.conftest import make_settings
-
-
-# ------------------------------------------------------------------ cache
-@pytest.mark.asyncio
-async def test_cache_set_get_and_expiry():
-    cache: LRUTTLCache[str, int] = LRUTTLCache(maxsize=8, ttl=0.05)
-    await cache.set("a", 1)
-    assert await cache.get("a") == 1
-    await asyncio.sleep(0.07)
-    assert await cache.get("a") is None
-
-
-@pytest.mark.asyncio
-async def test_cache_evicts_lru():
-    cache: LRUTTLCache[str, int] = LRUTTLCache(maxsize=2, ttl=60)
-    await cache.set("a", 1)
-    await cache.set("b", 2)
-    await cache.get("a")
-    await cache.set("c", 3)
-    assert await cache.get("b") is None
-    assert await cache.get("a") == 1
-
-
-@pytest.mark.asyncio
-async def test_single_flight_coalesces_concurrent_calls():
-    calls = 0
-
-    async def factory() -> str:
-        nonlocal calls
-        calls += 1
-        await asyncio.sleep(0.02)
-        return "token"
-
-    value: SingleFlightValue[str] = SingleFlightValue(ttl=10)
-    results = await asyncio.gather(*(value.get(factory) for _ in range(25)))
-    assert results == ["token"] * 25
-    assert calls == 1
-
-    value.invalidate()
-    await value.get(factory)
-    assert calls == 2
 
 
 # ------------------------------------------------------------- rate limit
@@ -77,27 +31,63 @@ async def test_token_bucket_is_per_key():
     assert (await limiter.acquire("a"))[0] is False
 
 
-# ---------------------------------------------------------------- breaker
-@pytest.mark.asyncio
-async def test_circuit_breaker_opens_and_recovers():
-    breaker = CircuitBreaker(failure_threshold=2, reset_timeout=0.05)
-    assert await breaker.allows()
-    await breaker.record_failure()
-    await breaker.record_failure()
-    assert breaker.state is BreakerState.OPEN
-    assert not await breaker.allows()
-    await asyncio.sleep(0.06)
-    assert await breaker.allows()
-    assert breaker.state is BreakerState.HALF_OPEN
-    await breaker.record_success()
-    assert breaker.state is BreakerState.CLOSED
+# --------------------------------------------------------- provider routing
+def _provider(name: str, *, model: str = "m", api_key: str = "k" * 8):
+    from app.providers.openai_compat import OpenAICompatProvider
+
+    return OpenAICompatProvider(
+        name=name,
+        base_url="https://provider.test/v1",
+        api_key=api_key,
+        model=model,
+    )
 
 
-@pytest.mark.asyncio
-async def test_disabled_breaker_always_allows():
-    breaker = CircuitBreaker(failure_threshold=1, enabled=False)
-    await breaker.record_failure()
-    assert await breaker.allows()
+def test_fleet_round_robin_orders_slots():
+    from app.providers.router import FleetRouter
+
+    router = FleetRouter([_provider("a-1"), _provider("b-1")], ["a-1", "b-1"])
+    assert [p.name for p in router._ordered_available()[0]] == ["a-1", "b-1"]
+    # Her çağrı imleci bir kaydırır: sıradaki istek diğer yuvadan başlar.
+    assert [p.name for p in router._ordered_available()[0]] == ["b-1", "a-1"]
+
+
+def test_fleet_skips_slot_in_cooldown():
+    from app.providers.router import FleetRouter
+
+    router = FleetRouter([_provider("a-1"), _provider("b-1")], ["a-1", "b-1"])
+    router._states["a-1"].cooldown_until = time.monotonic() + 60
+    available, wait = router._ordered_available()
+    assert [p.name for p in available] == ["b-1"]
+    assert wait is not None and wait > 0
+    router._states["a-1"].cooldown_until = 0.0
+    assert {p.name for p in router._ordered_available()[0]} == {"a-1", "b-1"}
+
+
+def test_fleet_rpm_limit_is_per_slot():
+    from app.providers.router import FleetRouter
+
+    router = FleetRouter(
+        [_provider("a-1"), _provider("b-1")], ["a-1", "b-1"], rpm_limits={"a-1": 1}
+    )
+    assert router._rpm_limits["a-1"] == 1
+    assert router._rpm_limits["b-1"] >= 1
+    router._record_attempt(router.providers[0])
+    available, wait = router._ordered_available()
+    assert "a-1" not in {p.name for p in available}
+    assert wait is not None
+
+
+def test_snapshot_reports_secret_free_state():
+    from app.providers.router import FleetRouter
+
+    router = FleetRouter([_provider("a-1")], ["a-1"])
+    router._record_attempt(router.providers[0])
+    router._record_success(router.providers[0], router._states["a-1"])
+    entry = router.snapshot()[0]
+    assert entry["name"] == "a-1"
+    assert entry["attempts"] == 1
+    assert "api_key" not in entry and "k" * 8 not in str(entry)
 
 
 # --------------------------------------------------------------- registry
@@ -122,26 +112,6 @@ def test_registry_rejects_empty_file():
         ModelRegistry.from_dict({"models": []})
 
 
-# --------------------------------------------------------------- sessions
-@pytest.mark.asyncio
-async def test_stateless_sessions_are_unique():
-    manager = SessionManager(make_settings(session_stateless=True))
-    first = await manager.acquire("conv")
-    second = await manager.acquire("conv")
-    assert first.chat_id != second.chat_id
-
-
-@pytest.mark.asyncio
-async def test_stateful_sessions_are_reused():
-    manager = SessionManager(make_settings(session_stateless=False))
-    first = await manager.acquire("conv")
-    second = await manager.acquire("conv")
-    assert first.chat_id == second.chat_id
-    assert second.message_count == 2
-    await manager.invalidate("conv")
-    assert (await manager.acquire("conv")).chat_id != first.chat_id
-
-
 # ------------------------------------------------------------ stop tracker
 def test_stop_tracker_truncates_across_chunk_boundary():
     tracker = StopSequenceTracker(["END"])
@@ -163,37 +133,25 @@ def test_stop_tracker_holds_partial_tail():
     assert tracker.flush() == "FI"
 
 
-# ---------------------------------------------------------------- backoff
-def test_full_jitter_within_bounds():
-    for attempt in range(5):
-        delay = full_jitter_delay(attempt, 0.5, 8.0)
-        assert 0.0 <= delay <= 8.0
+# ---------------------------------------------------------- retry parsing
+def test_retry_after_seconds_parses_numbers_and_http_dates():
+    from app.providers.router import FleetRouter
+
+    assert FleetRouter._retry_after_seconds("12", 60.0) == 12.0
+    assert FleetRouter._retry_after_seconds(None, 60.0) == 60.0
+    assert FleetRouter._retry_after_seconds("bogus", 60.0) == 60.0
 
 
-def test_parse_retry_after():
-    assert parse_retry_after("12") == 12.0
-    assert parse_retry_after("bogus") is None
-    assert parse_retry_after(None) is None
-    assert parse_retry_after("100000") == 300.0
+def test_cooldown_seconds_classifies_provider_errors():
+    from app.providers.base import ProviderError
+    from app.providers.router import FleetRouter
 
-
-# ----------------------------------------------------------- stream url
-def test_stream_url_substitutes_chat_id():
-    settings = make_settings()
-    assert settings.stream_url("abc").endswith("/nextjs-api/stream/post-to-evaluation/abc")
-
-
-def test_stream_url_without_placeholder_keeps_path():
-    settings = make_settings(upstream_stream_path="/nextjs-api/stream/create-evaluation")
-    url = settings.stream_url("abc-should-not-appear")
-    assert url.endswith("/nextjs-api/stream/create-evaluation")
-    assert "abc-should-not-appear" not in url
-
-
-def test_stream_url_adds_leading_slash_and_ignores_extra_braces():
-    settings = make_settings(upstream_stream_path="api/stream/{chat_id}?x={keep}")
-    url = settings.stream_url("zz")
-    assert url.endswith("/api/stream/zz?x={keep}")
+    rate = ProviderError("groq-1", "429", status_code=429, retry_after="90")
+    assert FleetRouter._cooldown_seconds(rate) == 90.0
+    auth = ProviderError("groq-1", "401", status_code=401)
+    assert FleetRouter._cooldown_seconds(auth) == 300.0
+    network = ProviderError("groq-1", "boom")
+    assert FleetRouter._cooldown_seconds(network) == 30.0
 
 
 # ----------------------------------------------------------------- tokens

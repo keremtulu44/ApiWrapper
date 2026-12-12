@@ -5,8 +5,8 @@
 #       sh /work/scripts/ci_image_tests.sh
 #
 # Neden: testlerin geri kalanı CI'da başka bir Python yapısında koşar. Upstream'e
-# gidenler yorumlayıcıya da bağlıdır (çerez sırası 3.10'da farklıydı — LESSONS
-# §20.6); gönderme sözleşmesi (tests/test_wire_contract.py) ancak Render'ın
+# gidenler yorumlayıcıya da bağlıdır (kütüphane davranışı 3.10'da farklıydı —
+# docs/archive/LESSONS_2026_11_14.md §20.6); gönderme sözleşmesi (tests/test_wire_contract.py) ancak Render'ın
 # çalıştıracağı imajın içinde koşunca o imaj için kanıt olur.
 #
 # İmaj değişmez: test araçları yalnız bu geçici konteynere, kullanıcı dizinine

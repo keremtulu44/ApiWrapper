@@ -11,8 +11,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# Yalnız container HEALTHCHECK için curl gerekir. Hedef-site tarayıcı girişi ve
-# reCAPTCHA kaldırıldığı için Chromium/Playwright ve ~20 GUI kütüphanesi yoktur.
+# Yalnız container HEALTHCHECK için curl gerekir: tarayıcı/reCAPTCHA yığını yok.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
@@ -41,6 +40,6 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${PORT:-8000}/healthz" || exit 1
 
-# Tek worker bilinçlidir: süreç-içi provider cooldown/sayaçları ve otopilot durumu
-# bölünmez. Render'ın verdiği PORT kullanılır.
+# Tek worker bilinçlidir: süreç-içi sağlayıcı cooldown/sayaçları ve günlük
+# `/v1/ask` bütçesi bölünmez. Render'ın verdiği PORT kullanılır.
 CMD ["/bin/sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --no-access-log --workers 1"]

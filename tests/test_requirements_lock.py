@@ -1,7 +1,7 @@
 """Paket sürümleri ve taban imaj SABİT mi? (operatör kararı, 19 Kasım 2026)
 
-Kural: bir imaj derlemesi, kod değişmeden upstream'e gidenleri değiştirememeli.
-Kilitten önce `pip install ".[tokens,browser]"` her derlemede `pyproject.toml`
+Kural: bir imaj derlemesi, kod değişmeden sağlayıcılara gidenleri değiştirememeli.
+Kilitten önce `pip install ".[tokens]"` her derlemede `pyproject.toml`
 aralığındaki en yeni sürümleri kuruyor, `FROM python:3.12-slim` de etiketin o gün
 gösterdiği imajı çekiyordu: 17–19 Kasım arasında yalnız iki günde fastapi üç,
 pydantic bir sürüm çıkardı. Gönderen yığın (httpx, httpcore, h2 …) o günlerde
@@ -10,14 +10,14 @@ değişmedi, ama bunu sağlayan şans değil kilit olmalı.
 Bu dosya üç şeyi kilitler:
 
 1. `requirements.lock` tam sürümler içerir, `pyproject.toml` aralığının içindedir
-   ve upstream'e konuşan yığını canlı derlemenin kurduğu sürümlerde tutar.
+   ve sağlayıcılara konuşan yığını canlı derlemenin kurduğu sürümlerde tutar.
 2. İki `Dockerfile` da aynı taban imaj özetinden başlar, paketleri kilitle kurar
    ve derlemenin sonunda `scripts/verify_lock.py` ile imajın içini doğrular.
 3. CI kilidi Python 3.12'de kurar ve imajı gerçekten derleyip testleri içinde koşar
    (Dockerfile'ın derlendiğinin tek kanıtı odur).
 
 Kilidi ya da taban imajı güncellemek gönderme tarafını değiştirebilir; bilerek
-yapılır. Adımlar: `docs/LESSONS_2026_11_14.md` §20.6.
+yapılır. Adımlar: `docs/archive/LESSONS_2026_11_14.md` §20.6.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PINS = parse_lock((ROOT / "requirements.lock").read_text(encoding="utf-8"))
 IMAGES = ("Dockerfile", "Dockerfile.telegram")
 
-#: Upstream'e konuşan yığın ve canlı derlemenin (03aca2c, 17 Kasım 2026) kurduğu
+#: Sağlayıcılara konuşan yığın ve ölçüm derlemesinin (17 Kasım 2026) kurduğu
 #: sürümler. Hepsi o tarihten önce yayımlandı ve 19 Kasım'a kadar yenisi çıkmadı
 #: (PyPI kayıtları), yani o gün kurulan ile bugün kurulacak olan aynıdır. Bu
 #: sözlüğü değiştiren, upstream'e giden isteği taşıyan kütüphaneyi değiştiriyordur.
@@ -140,9 +140,9 @@ def test_lock_covers_every_production_dependency_inside_the_declared_range():
     tomllib = pytest.importorskip("tomllib")  # Python 3.11+; içerik yorumlayıcıdan bağımsız
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     extras = project["optional-dependencies"]
-    production = [*project["dependencies"], *extras["tokens"], *extras["browser"]]
+    production = [*project["dependencies"], *extras["tokens"]]
 
-    assert len(production) >= 10
+    assert len(production) >= 9
     for line in production:
         requirement = Requirement(line)
         name = requirement.name.lower()
@@ -174,13 +174,13 @@ def test_lock_parser_accepts_only_exact_pins():
 
 # -------------------------------------------------------------------- denetçi
 def test_verifier_reports_changed_missing_and_unlisted_packages():
-    pins = {"httpx": "0.28.1", "h2": "4.4.1", "playwright": "1.65.2"}
+    pins = {"httpx": "0.28.1", "h2": "4.4.1", "tiktoken": "0.14.0"}
     installed = {"httpx": "0.29.0", "h2": "4.4.1", "pytest": "8.4.2"}
 
     strict = compare(pins, installed)
     assert len(strict) == 3
     assert any("httpx: kurulu 0.29.0, kilit 0.28.1" in line for line in strict)
-    assert any("KURULU DEĞİL" in line and "playwright==1.65.2" in line for line in strict)
+    assert any("KURULU DEĞİL" in line and "tiktoken==0.14.0" in line for line in strict)
     assert any("KİLİTTE YOK" in line and "pytest==8.4.2" in line for line in strict)
 
     # --subset: eksik paket sorun değil. --allow-extra: fazladan paket sorun değil.
@@ -257,7 +257,7 @@ def test_verifier_exit_code_stops_the_build_on_any_difference(tmp_path, capsys):
     assert main([str(bad)]) == 1
     output = capsys.readouterr().out
     assert f"httpx: kurulu {installed['httpx']}, kilit 0.0.1" in output
-    assert "LESSONS_2026_11_14.md §20.6" in output
+    assert "docs/archive/LESSONS_2026_11_14.md §20.6" in output
 
     # Paketler aynı ama yorumlayıcı beklenen değil: yine durur.
     assert main([str(good), "--expect-python", "0.0.0"]) == 1

@@ -13,9 +13,7 @@ from app.core.config import Settings
 from app.core.errors import ModelNotFoundError
 from app.core.metrics import metrics
 from app.core.security import verify_api_key
-from app.services.account import AccountPool
 from app.services.model_registry import ModelRegistry
-from app.upstream.breaker import BreakerState
 
 router = APIRouter(tags=["system"])
 
@@ -28,62 +26,43 @@ async def health(
     settings: Settings = Depends(get_settings_dep),
     registry: ModelRegistry = Depends(get_registry),
 ) -> dict[str, Any]:
-    upstream = request.app.state.upstream
-    breaker_state = BreakerState(upstream.breaker.state).name
-    sessions = await request.app.state.sessions.size()
+    fleet = getattr(request.app.state, "fleet", None)
+    providers = fleet.snapshot() if fleet is not None else []
+    available = sum(1 for item in providers if item.get("available"))
     return {
-        "status": "ok" if breaker_state != "OPEN" else "degraded",
+        "status": "ok" if (not providers or available) else "degraded",
         "version": settings.app_version,
         "uptime_seconds": round(time.time() - _STARTED_AT, 2),
-        "upstream": {
-            # Uç nokta kimlik doğrulamasız: sağlayıcı adresi varsayılan olarak
-            # gizlenir. Teşhis için operatör HEALTH_EXPOSE_UPSTREAM=true der.
-            **(
-                {"base_url": settings.base_url}
-                if settings.health_expose_upstream
-                else {"configured": bool(settings.target_domain.strip())}
+        "fleet": {
+            "enabled": bool(settings.fleet_enabled),
+            "configured_providers": len(providers),
+            "available_providers": available,
+            "cooling_providers": sum(
+                1 for item in providers if not item.get("available")
             ),
-            "circuit_breaker": breaker_state,
-            "http2": settings.upstream_http2,
-            # Sürüm damgası kanaryası: değer gizlenir, yalnızca durum paylaşılır.
-            "deployment_stamp": upstream.deployment.snapshot(settings.base_url),
         },
         "models": len(registry),
-        "sessions_cached": sessions,
-        "recaptcha_provider": settings.recaptcha_provider,
     }
 
 
-def _deployment_issues(
-    settings: Settings, registry: ModelRegistry, accounts: AccountPool
-) -> list[str]:
-    """Canlı upstream'e çıkmadan kontrol edilebilen dağıtım eksiklerini döndür.
+def _deployment_issues(settings: Settings, registry: ModelRegistry) -> list[str]:
+    """Ağa çıkmadan kontrol edilebilen dağıtım eksiklerini döndür.
 
-    Burada cookie/token geçerliliği veya upstream erişimi denenmez. Aksi halde
-    geçici bir upstream arızası Render healthcheck'i üzerinden restart döngüsü
-    oluşturabilir. Dönen kodlar gizli değer içermez ve istemciye gösterilebilir.
+    Burada sağlayıcı erişimi denenmez. Aksi halde geçici bir sağlayıcı arızası
+    Render healthcheck'i üzerinden restart döngüsü oluşturabilir. Dönen kodlar
+    gizli değer içermez ve istemciye gösterilebilir.
     """
     issues: list[str] = []
-    target_disabled = settings.target_agent_only
-    if target_disabled:
-        # Kurulum ile aynı filtreyi uygula: aktif sıra, ikinci yuva modeli ve
-        # Cloudflare account ID dahil. Ağ çağrısı yapılmaz.
-        from app.providers import build_fleet_router
+    # Kurulum ile aynı filtreyi uygula: aktif sıra, ikinci yuva modeli ve
+    # Cloudflare account ID dahil. Ağ çağrısı yapılmaz.
+    from app.providers import build_fleet_router
 
-        fleet = build_fleet_router(settings)
-        configured_fleet = bool(fleet is not None and fleet.enabled)
-        if not settings.fleet_enabled:
-            issues.append("fleet_disabled")
-        if not configured_fleet:
-            issues.append("fleet_provider_missing")
-    else:
-        target = settings.target_domain.strip().lower()
-        hostname = target.split(":", 1)[0]
-        if hostname in {"", "localhost", "127.0.0.1", "::1", "[::1]"} or target in {
-            "example.com",
-            "example-llm.com",
-        }:
-            issues.append("target_domain_not_configured")
+    fleet = build_fleet_router(settings)
+    configured_fleet = bool(fleet is not None and fleet.enabled)
+    if not settings.fleet_enabled:
+        issues.append("fleet_disabled")
+    if not configured_fleet:
+        issues.append("fleet_provider_missing")
 
     if settings.auth_disabled:
         issues.append("authentication_disabled")
@@ -104,9 +83,9 @@ def _deployment_issues(
         ):
             issues.append("default_upstream_model_placeholder")
 
-    # `AUTOPILOT_STATE_DIR` verilmiş ama yazılamıyorsa koşular her deploy'da
-    # kaybolur; sessiz veri kaybı yerine açık kod döndürülür.
-    state_dir = (getattr(settings, "autopilot_state_dir", "") or "").strip()
+    # `STATE_DIR` verilmiş ama yazılamıyorsa günlük sayaçlar her deploy'da
+    # sıfırlanır; sessiz veri kaybı yerine açık kod döndürülür.
+    state_dir = (settings.state_dir or "").strip()
     if state_dir:
         from pathlib import Path
 
@@ -117,21 +96,7 @@ def _deployment_issues(
             probe.write_text("ok", encoding="utf-8")
             probe.unlink(missing_ok=True)
         except OSError:
-            issues.append("autopilot_state_dir_not_writable")
-
-    # Hedef site kapalıyken onun CAPTCHA yapılandırması readiness'i etkilemez.
-    if not target_disabled:
-        provider = settings.recaptcha_provider
-        if provider == "browser" and not settings.recaptcha_site_key.strip():
-            issues.append("recaptcha_site_key_missing")
-        elif provider == "external" and not settings.recaptcha_external_url.strip():
-            issues.append("recaptcha_external_url_missing")
-        # Static kipte hesapların tamamı kendi token'ını taşıyorsa global değer gerekmez.
-        elif provider == "static" and not settings.recaptcha_static_token.strip() and (
-            accounts.size == 0
-            or any(not account.has_own_captcha_token for account in accounts.accounts)
-        ):
-            issues.append("recaptcha_static_token_missing")
+            issues.append("state_dir_not_writable")
     return issues
 
 
@@ -148,7 +113,7 @@ async def readyz(
     registry: ModelRegistry = Depends(get_registry),
 ) -> JSONResponse:
     """Readiness: statik dağıtım ayarları tamam mı; canlı upstream denenmez."""
-    issues = _deployment_issues(settings, registry, request.app.state.accounts)
+    issues = _deployment_issues(settings, registry)
     if issues:
         return JSONResponse(
             status_code=503,

@@ -64,7 +64,6 @@ async def test_openai_compat_translates_sse_and_maps_model() -> None:
     assert seen["model"] == "free-model"
     assert seen["stream"] is True
     assert seen["max_tokens"] == 8192
-    assert "conversation_id" not in seen
     assert [(event.type, event.text) for event in events[:1]] == [(EventType.TEXT, "selam")]
     assert events[-1].finish_reason == "stop"
     assert events[-1].usage["total_tokens"] == 3
@@ -220,61 +219,40 @@ async def test_router_never_uses_target_as_last_resort() -> None:
 
 
 def test_provider_order_is_parsed_from_environment_shape() -> None:
-    settings = Settings(_env_file=None, provider_order="nvidia,groq")
-    assert settings.provider_order == ["nvidia", "groq"]
-    assert settings.target_agent_only is True
+    settings = Settings(_env_file=None, provider_order="nvidia-1,groq-1")
+    assert settings.provider_order == ["nvidia-1", "groq-1"]
+    assert settings.fleet_enabled is True
 
 
-def test_target_is_reserved_for_agent_labels() -> None:
-    app = create_app(make_settings(target_agent_only=True))
-    with TestClient(app) as client:
-        service = client.app.state.completion_service
-        assert service._is_target_traffic(Admission(label="agent")) is False
-        assert service._is_target_traffic(Admission(label="autopilot")) is False
-        assert service._is_target_traffic(Admission(label="keepalive")) is False
-        assert service._is_target_traffic(Admission(label="api")) is False
-        assert service._is_target_traffic(Admission(label="ask")) is False
-        assert service._is_target_traffic(Admission(label="telegram")) is False
-
-
-def test_strict_fleet_erases_stale_target_secrets_and_pacing() -> None:
+def test_normal_chat_never_bypasses_the_fleet() -> None:
+    """Filo boşsa istek yedeğe düşmez: açık 503 `upstream_unavailable` döner."""
     app = create_app(
         make_settings(
-            target_agent_only=True,
-            upstream_curl="curl https://old-target.test -H 'cookie: secret=old'",
-            upstream_cookie="secret=old",
-            recaptcha_static_token="old-captcha",
-            upstream_keepalive_interval_seconds=60,
-            request_queue_enabled=True,
-            request_gap_min_seconds=15,
-            request_gap_max_seconds=30,
+            fleet_enabled=True,
+            provider_order="groq-1",
+            groq_api_key="",
+            nvidia_api_key="",
+            cloudflare_api_key="",
+            gemini_api_key="",
+            openrouter_api_key="",
         )
-    )
-    settings = app.state.settings
-    assert settings.upstream_curl == ""
-    assert settings.upstream_cookie == ""
-    assert settings.recaptcha_static_token == ""
-    assert settings.recaptcha_provider == "noop"
-    assert settings.upstream_keepalive_interval_seconds == 0
-    assert settings.request_queue_enabled is False
-    assert settings.request_gap_min_seconds == settings.request_gap_max_seconds == 0
-
-
-def test_normal_chat_cannot_fall_back_to_target_when_fleet_is_empty() -> None:
-    app = create_app(
-        make_settings(target_agent_only=True, fleet_enabled=True, provider_order="groq")
     )
     with TestClient(app) as client:
         response = client.post(
             "/v1/chat/completions",
             headers={"authorization": f"Bearer {TEST_API_KEY}"},
-            json={
-                "model": "test-model",
-                "messages": [{"role": "user", "content": "hedefe gitme"}],
-            },
+            json={"model": "test-model", "messages": [{"role": "user", "content": "selam"}]},
         )
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "upstream_unavailable"
+
+
+def test_admission_labels_are_metadata_only() -> None:
+    """Etiketler loglama içindir; yönlendirmeyi değiştirmez."""
+    for label in ("api", "ask", "telegram", "probe"):
+        admission = Admission(label=label)
+        assert admission.label == label
+        assert admission.sent is False
 
 
 def test_admin_provider_status_lists_all_eight_slots() -> None:
@@ -317,6 +295,7 @@ def test_admin_provider_status_lists_all_eight_slots() -> None:
         "nvidia-2",
         "cloudflare-2",
         "gemini-2",
+        "openrouter-1",
     ]
     assert all(item["configured"] for item in providers)
 
@@ -542,7 +521,7 @@ async def test_ask_reports_real_provider_failure_detail_when_all_slots_fail() ->
         model="bad-model",
         client=c1,
     )
-    app = create_app(make_settings(target_agent_only=True, fleet_enabled=True))
+    app = create_app(make_settings(fleet_enabled=True))
     alerts: list[str] = []
 
     class FakeAlerter:

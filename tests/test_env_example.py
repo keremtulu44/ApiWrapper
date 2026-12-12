@@ -2,9 +2,9 @@
 
 `Settings` bilmediği ortam değişkenini **sessizce yok sayar** (`extra="ignore"`).
 Şablonda yanlış bir ad durursa operatör onu kopyalar, değeri değiştirir ve hiçbir
-şey olmaz. Bu oldu: `.env.example` 19 Kasım 2026'ya dek sürüm damgası kanaryasının
-ayarlarını `UPSTREAM_DEPLOYMENT_...` adlarıyla veriyordu; kod `DEPLOYMENT_...`
-okur (`docs/LESSONS_2026_11_14.md` §19). Bu testler aynı sürüklenmeyi yakalar.
+şey olmaz. Bu, sökülen hedef-site sürümünde yaşandı: şablon kaldırılmış bir
+kanaryanın ayarlarını yanlış adlarla veriyordu
+(`docs/archive/LESSONS_2026_11_14.md` §19). Bu testler aynı sürüklenmeyi yakalar.
 """
 
 from __future__ import annotations
@@ -132,17 +132,3 @@ def test_env_example_contains_no_target_site_credentials() -> None:
         "RECAPTCHA_STATIC_TOKEN",
         "TARGET_DOMAIN",
     } & names
-
-
-def test_deployment_canary_settings_have_no_upstream_prefix() -> None:
-    """Belgelerde en uzun süre yanlış yazılan adlar: başlarında `UPSTREAM_` yok."""
-    known = _known_fields()
-    for name in (
-        "DEPLOYMENT_ID_REFRESH_ENABLED",
-        "DEPLOYMENT_ID_TTL_SECONDS",
-        "DEPLOYMENT_PROBE_PATH",
-        "DEPLOYMENT_PROBE_TIMEOUT",
-        "DEPLOYMENT_ID_AUTO_RETRY",
-    ):
-        assert name in known
-        assert f"UPSTREAM_{name}" not in known

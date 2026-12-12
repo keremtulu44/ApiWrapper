@@ -64,7 +64,6 @@ def test_task_models_exist_in_shipped_registry() -> None:
 def test_vision_and_image_attachments_route_only_to_multimodal_slots() -> None:
     app = create_app(
         make_settings(
-            target_agent_only=True,
             fleet_enabled=True,
             models_file="config/models.yaml",
             groq_api_key="g1",
@@ -134,7 +133,6 @@ def test_vision_and_image_attachments_route_only_to_multimodal_slots() -> None:
 def test_fast_model_prefers_speed_slots_and_fails_over() -> None:
     app = create_app(
         make_settings(
-            target_agent_only=True,
             fleet_enabled=True,
             models_file="config/models.yaml",
             groq_api_key="g1",

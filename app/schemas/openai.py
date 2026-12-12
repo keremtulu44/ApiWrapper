@@ -128,8 +128,6 @@ class ChatCompletionRequest(BaseModel):
     tools: list[dict[str, Any]] | None = None
     tool_choice: str | dict[str, Any] | None = None
     response_format: dict[str, Any] | None = None
-    #: Uzantı: aynı upstream sohbetini yeniden kullanmak için.
-    conversation_id: str | None = None
 
     @field_validator("stop")
     @classmethod

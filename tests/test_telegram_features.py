@@ -39,7 +39,6 @@ class _CaptureFleetProvider(BaseProvider):
 def test_ask_emits_80pct_alert_once_and_applies_output_cap() -> None:
     app = create_app(
         make_settings(
-            target_agent_only=True,
             fleet_enabled=True,
             models_file="config/models.yaml",
             groq_api_key="g1",
@@ -79,7 +78,6 @@ def test_ask_emits_80pct_alert_once_and_applies_output_cap() -> None:
 def test_audio_transcriptions_fails_over_to_second_groq_key() -> None:
     app = create_app(
         make_settings(
-            target_agent_only=True,
             fleet_enabled=True,
             models_file="config/models.yaml",
             groq_api_key="g1",
@@ -347,7 +345,7 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
         wrapper_api_key="wrap-key",
         wrapper_base_url="https://wrapper.test",
         telegram_allowed_chat_ids="42",
-        autopilot_state_dir=str(tmp_path),
+        state_dir=str(tmp_path),
     )
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(telegram_handler)) as telegram,

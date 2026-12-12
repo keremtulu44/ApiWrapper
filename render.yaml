@@ -1,8 +1,7 @@
-# Render Blueprint: tek Docker Web Service. Hedef-site oturumu/reCAPTCHA yoktur;
-# normal API ve Telegram ücretsiz sağlayıcı filosunu kullanır. Otopilotun
-# **karar motoru** artık dış LLM değildir: yerel sistematik aşama motoru
-# (`AUTOPILOT_DECISION_MODE=local`, bkz. docs/AUTOPILOT.md §1.5.2). Agent oturumu
-# yalnız Telegram /agent_curl ile çalışma anında belleğe verilir.
+# Render Blueprint: tek Docker Web Service. Hedef Web LLM oturumu, cURL, cookie
+# ve reCAPTCHA akışı YOKTUR; sohbet, `/v1/ask` ve Telegram ücretsiz sağlayıcı
+# filosunu (Groq / NVIDIA / Cloudflare / Gemini / OpenRouter, sağlayıcı başına
+# iki hesap yuvası) kullanır.
 services:
   - type: web
     name: apiwrapper
@@ -24,8 +23,6 @@ services:
         value: "true"
       - key: AUTH_DISABLED
         value: "false"
-      - key: TARGET_AGENT_ONLY
-        value: "true"
       - key: FLEET_ENABLED
         value: "true"
       - key: PROVIDER_ORDER
@@ -35,22 +32,8 @@ services:
         sync: false
       # RPM/token/prompt güvenlik sınırları uygulama kodunda sabittir; operatörün
       # Render Environment ekranına ayrıca değer girmesi gerekmez.
-      - key: REQUEST_QUEUE_ENABLED
-        value: "false"
-      - key: REQUEST_GAP_MIN_SECONDS
-        value: "0"
-      - key: REQUEST_GAP_MAX_SECONDS
-        value: "0"
       - key: METRICS_REQUIRE_AUTH
         value: "true"
-
-      # Otopilot karar motoru: Max YOK, kararlar yerelde üretilir (varsayılan).
-      # Dış servis/429/boş yanıt koşuyu durdurmaz; Agent turu kesintisinde
-      # 30/60/120/300/600 sn kademeli beklenip aynı tur yeniden denenir.
-      - key: AUTOPILOT_DECISION_MODE
-        value: local
-      - key: AUTOPILOT_AGENT_PATIENCE_SECONDS
-        value: "1800"
 
       # 1. hesaplar
       - key: GROQ_API_KEY
@@ -130,5 +113,6 @@ services:
         sync: false
       - key: TELEGRAM_MODEL
         value: fleet
-      - key: AUTOPILOT_STATE_DIR
+      # `/v1/ask` günlük bütçesinin kalıcı yazılacağı klasör (boş = yalnız bellek).
+      - key: STATE_DIR
         sync: false

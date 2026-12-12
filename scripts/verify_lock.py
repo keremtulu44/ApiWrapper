@@ -180,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             "\nİmajın içi beklenenle aynı değil. Bu, upstream'e giden isteği kod "
             "değişmeden değiştirebilir; derleme bilerek durduruldu. Ne yapılacağı: "
-            "docs/LESSONS_2026_11_14.md §20.6."
+            "docs/archive/LESSONS_2026_11_14.md §20.6."
         )
         return 1
     print(f"kilit uyumlu: {len(installed)} kurulu paket, {len(pins)} sabitlenmiş sürüm")

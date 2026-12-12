@@ -84,8 +84,7 @@ def test_http_catalog_fallback_nonstream_and_stream() -> None:
         return httpx.Response(200, json={"choices": [{"message": {"content": "selam"},
                                                        "finish_reason": "stop"}]})
 
-    settings = Settings(_env_file=None, groq_api_key="test", auth_disabled=True,
-                        target_agent_only=True, request_queue_enabled=False)
+    settings = Settings(_env_file=None, groq_api_key="test", auth_disabled=True)
     app = create_app(settings)
     with TestClient(app) as client:
         provider = app.state.fleet.providers[0]
@@ -139,8 +138,7 @@ def test_fleet_profile_tries_catalog_after_default_model_failure() -> None:
         return httpx.Response(200, json={"choices": [{"message": {"content": "yedek"},
                                                        "finish_reason": "stop"}]})
 
-    settings = Settings(_env_file=None, groq_api_key="test", auth_disabled=True,
-                        target_agent_only=True, request_queue_enabled=False)
+    settings = Settings(_env_file=None, groq_api_key="test", auth_disabled=True)
     app = create_app(settings)
     with TestClient(app) as client:
         app.state.fleet.providers[0]._client = httpx.AsyncClient(
