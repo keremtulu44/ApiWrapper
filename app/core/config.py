@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     #: Resmî limitler modele/hesaba göre değişir; hesap yuvası başına yerel tavan.
     fleet_rpm_per_slot: int = 20
     #: Sağlayıcıların ücretsiz katmanları aynı değildir; yuva başına dakikalık tavan.
-    #: Doğrulama tarihi ve kaynak: `docs/MODELS.md` §6 (2026-12-12).
+    #: Doğrulama tarihi ve kaynak: `docs/MODELS.md` §5 (2026-12-12).
     groq_rpm_per_slot: int = 20  # ücretsiz katman 30 RPM; %35 pay bırakılır
     nvidia_rpm_per_slot: int = 20  # yaygın gözlem ~40 RPM, resmî sayı yok
     cloudflare_rpm_per_slot: int = 10  # asıl kısıt günlük neuron
@@ -84,15 +84,12 @@ class Settings(BaseSettings):
     # ------------------------------------------------------ günlük sağlayıcı kotası
     #: Yuva başına **günlük** istek tavanı; 0 = yalnız keşif (tavan yok).
     #: Değerler API anahtarı parmak izine göre sayılır: iki yuva aynı anahtarı
-    #: paylaşırsa çift sayım olmaz. Kaynaklar: `docs/MODELS.md` §6.
+    #: paylaşırsa çift sayım olmaz. Kaynaklar: `docs/MODELS.md` §5.
     groq_daily_per_slot: int = 1000  # ücretsiz katman 1.000 RPD
     nvidia_daily_per_slot: int = 0  # yayımlanmış günlük tavan yok
     gemini_daily_per_slot: int = 500  # flash-lite 500 RPD (preview 20 RPD)
     cloudflare_daily_per_slot: int = 0  # neuron ile ölçülür, istek tavanı yok
     openrouter_daily_per_slot: int = 50  # kredisiz hesap 50 RPD
-    #: Tüm yuvalar günlük tavanda iken dönen `retry-after` üst sınırı (saniye);
-    #: gerçek değer gece yarısına (UTC) kalan süredir.
-    fleet_daily_cooldown_max_seconds: float = 3600.0
     #: Seçili modellerin ortak, güvenli çıktı zarfı. İstemcinin daha yüksek
     #: isteği sağlayıcıya gitmeden kırpılır; böylece failover 400 ile bozulmaz.
     fleet_max_output_tokens: int = 8192
