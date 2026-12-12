@@ -97,6 +97,14 @@ geçici bir sağlayıcı arızası Render restart döngüsü oluşturamaz.
 
 Aynı servis içinde gömülü bot vardır; ayrı worker gerekmez.
 
+> **Tek poller kuralı.** Aynı `TELEGRAM_BOT_TOKEN`'ı **iki** süreç `getUpdates`
+> ile çekerse Telegram ikincisine `409 Conflict` döner. İkisi de "çalışıyor"
+> görünür ama mesajlar rastgele birine gider; `/readyz` bunu yakalamaz (ağa
+> çıkmaz). Bu yüzden `render.yaml`'da tek servis vardır. `Dockerfile.telegram`
+> ile ayrı bir worker açacaksanız web servisinin env'inden `TELEGRAM_BOT_TOKEN`'ı
+> **kaldırın** (gömülü bot token yoksa hiç başlamaz). Çakışma olursa logda
+> `telegram_poll_conflict` görünür ve bot artan beklemeyle (10→60 sn) devam eder.
+
 ```text
 /testapi            # tüm LLM + web yuvaları (kota harcar)
 /testapi llm        # yalnız LLM yuvaları

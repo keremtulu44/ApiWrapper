@@ -418,3 +418,42 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
         assert "**" not in str(msg.get("text") or "")
         assert "`/" not in str(msg.get("text") or "")
 
+
+
+@pytest.mark.asyncio
+async def test_second_poller_gets_409_and_warns_once_without_spinning() -> None:
+    """Aynı token iki süreçte: 409 ayrı olayla loglanır, saniyede bir dönmez.
+
+    Dağıtım denetiminde bulundu: gömülü bot (web servisi) ile ayrı
+    `Dockerfile.telegram` worker'ı aynı token'ı kullanırsa ikisi de "çalışıyor"
+    görünür, komutlar rastgele birine gider.
+    """
+    calls = {"n": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if "getUpdates" in str(request.url):
+            calls["n"] += 1
+            return httpx.Response(409, json={"ok": False, "error_code": 409,
+                                             "description": "Conflict"})
+        return httpx.Response(200, json={"ok": True, "result": None})
+
+    telegram = httpx.AsyncClient(base_url="https://telegram.test",
+                                 transport=httpx.MockTransport(handler))
+    wrapper = httpx.AsyncClient(base_url="http://wrapper.test",
+                                transport=httpx.MockTransport(handler))
+    settings = TelegramSettings(
+        _env_file=None,
+        telegram_bot_token="123:abc",
+        wrapper_base_url="http://wrapper.test",
+        wrapper_api_key="k",
+        state_dir="",
+    )
+    bot = TelegramBot(settings, telegram, wrapper)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        await bot.poll_once(None)
+
+    assert "conflict" in str(excinfo.value).lower()
+    assert calls["n"] == 1
+    await telegram.aclose()
+    await wrapper.aclose()

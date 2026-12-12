@@ -1511,6 +1511,21 @@ class TelegramBot:
         response = await self.telegram.post(
             f"{self.telegram_api_url}/getUpdates", json=payload
         )
+        if response.status_code == 409:
+            # Aynı token'la ikinci bir bot örneği getUpdates'i alıyor. En sık
+            # neden: ayrı Telegram worker servisi (Dockerfile.telegram) **ve**
+            # gömülü bot aynı token'ı kullanıyor. İkisi de "başarıyla" çalışır
+            # gibi görünür ama komutlar rastgele birine gider; bu yüzden ayrı
+            # adla, saniyede bir log basmadan uyarılır.
+            logger.warning(
+                "telegram_poll_conflict",
+                detail=(
+                    "This bot token is already polled by another process "
+                    "(409). Disable the embedded bot or the separate "
+                    "Dockerfile.telegram worker; only one may run."
+                ),
+            )
+            raise RuntimeError("Telegram getUpdates conflict (another poller)")
         if response.status_code >= 400:
             logger.warning("telegram_poll_rejected", status_code=response.status_code)
             raise RuntimeError("Telegram getUpdates rejected")
@@ -1564,15 +1579,23 @@ class TelegramBot:
         )
         # Yan menüdeki komut listesini kaydet: kullanıcı ezberlemek zorunda kalmasın.
         await self.sync_command_menu()
+        conflict_wait = 0.0
         while True:
             try:
                 offset = await self.poll_once(offset)
+                conflict_wait = 0.0
                 await self.maybe_run_due_briefings()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 # httpx hata metni token içeren Telegram URL'sini taşıyabilir;
                 # yalnız sınıf adını logla.
+                if "conflict" in str(exc):
+                    # Token başka bir süreçte: saniyede bir denemek 409 log'unu
+                    # doldurur. Ayrı olay adıyla, artan bekleme ile devam et.
+                    conflict_wait = min(60.0, max(10.0, conflict_wait * 2))
+                    await asyncio.sleep(conflict_wait)
+                    continue
                 logger.warning("telegram_poll_failed", error_type=type(exc).__name__)
                 await asyncio.sleep(5)
 
