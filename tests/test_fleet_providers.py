@@ -891,3 +891,38 @@ async def test_one_request_never_exceeds_attempt_budget() -> None:
 
     total_calls = sum(p.calls for p in providers)
     assert total_calls <= 4, f"bütçe aşıldı: {total_calls} çağrı"
+
+
+@pytest.mark.asyncio
+async def test_provider_error_never_echoes_our_api_key() -> None:
+    """Sağlayıcı anahtarı hata gövdesinde yansıtsa bile API/log metnine sızmamalı.
+
+    Genel kontrolde bulundu: 401 gövdesi isteğin `Authorization` başlığını
+    yankıladığında anahtar `ProviderError` metnine, oradan 502 yanıtına ve
+    JSON loglara düz metin olarak gidiyordu.
+    """
+    secret = "gsk_" + "Z" * 28
+
+    async def echo_401(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"error": {"message": f"invalid key {secret}"}})
+
+    async def echo_200(_req: httpx.Request) -> httpx.Response:
+        # HTTP 200 gövdesinde hata nesnesi (bazı sağlayıcılar böyle davranır)
+        return httpx.Response(
+            200,
+            json={"error": {"message": f"quota for {secret}"}},
+            headers={"content-type": "application/json"},
+        )
+
+    for handler in (echo_401, echo_200):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        provider = OpenAICompatProvider(
+            name="groq-1", base_url="https://groq.test/v1",
+            api_key=secret, model="m", client=client,
+        )
+        with pytest.raises(ProviderError) as excinfo:
+            async for _ in provider.stream(request()):
+                pass
+        assert secret not in str(excinfo.value), "anahtar hata metnine sızdı"
+        assert "[redacted]" in str(excinfo.value)
+        await client.aclose()

@@ -40,6 +40,18 @@ class OpenAICompatProvider(BaseProvider):
         self._max_output_tokens = max(1, int(max_output_tokens))
         self._client = client
 
+    def _scrub(self, text: str) -> str:
+        """Sağlayıcı metninden kendi API anahtarımızı çıkarır.
+
+        Bazı sağlayıcılar 401/403 gövdesinde isteğin `Authorization` başlığını
+        yankılar. Bu metin `ProviderError` içinden geçip **API yanıtına ve
+        loglara** gider; bu yüzden hata metni oluşturulmadan önce temizlenir.
+        Ağ katmanı hataları (httpx) anahtarı içermez — başlık loglanmaz.
+        """
+        if self.api_key and self.api_key in text:
+            return text.replace(self.api_key, "[redacted]")
+        return text
+
     def attach_client(self, client: httpx.AsyncClient) -> None:
         """Ortak bağlantı havuzunu bağlar; sahiplik router'a geçer.
 
@@ -168,6 +180,7 @@ class OpenAICompatProvider(BaseProvider):
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", errors="replace")[:500]
+                    body = self._scrub(body)
                     # Çok sağlayıcılı filoda tek bir yuvanın 400/404/422/429/5xx
                     # dönmesi diğer sağlıklı yuvalara failover'ı durdurmamalıdır;
                     # istek gövdesi zaten `validate_request` ile doğrulanmıştır.
@@ -196,7 +209,7 @@ class OpenAICompatProvider(BaseProvider):
                         if isinstance(parsed, dict):
                             err_obj = parsed.get("error")
                             if isinstance(err_obj, dict):
-                                err_msg = str(err_obj.get("message") or err_obj)[:300]
+                                err_msg = self._scrub(str(err_obj.get("message") or err_obj))[:300]
                                 raise ProviderError(
                                     self.name,
                                     f"Provider JSON error: {err_msg}",
