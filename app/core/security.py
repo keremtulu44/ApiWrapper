@@ -74,8 +74,5 @@ def verify_api_key(
 
 
 async def api_key_dependency(request: Request) -> str:
-    """FastAPI bağımlılığı; doğrulanan anahtar kimliğini ve parmak izini state'e yazar."""
-    identity = verify_api_key(request)
-    request.state.api_identity = identity
-    request.state.client_fingerprint = client_fingerprint(extract_api_key(request))
-    return identity
+    """FastAPI bağımlılığı; doğrulanan anahtarın maskeli kimliğini döndürür."""
+    return verify_api_key(request)

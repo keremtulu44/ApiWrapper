@@ -24,16 +24,10 @@ geçilir).
 
 Süreler:
 
-* İstek sıraya girer (`RequestQueue`); sıra beklemesi süre sınırından düşmez.
-* Sırası gelince **istek başına** `ASK_REQUEST_TIMEOUT_SECONDS` (180 sn) işlem
-  süresi vardır; dolarsa "problem".
-* Sırada en çok `ASK_MAX_QUEUE_WAIT_SECONDS` (600 sn) beklenir; dolarsa "problem".
-* Arıza zaten biliniyorsa (`UpstreamHealth`) istek upstream'e hiç gitmeden,
-  beklemeden "problem" alır.
-* Birden çok hesap varsa (`UPSTREAM_CURL_2`) istekler hesaplar arasında bölünür
-  ve her hesap kendi sırasını işler (`app/services/lanes.py`). Bir hesap arıza
-  verirse iş çalışan hesaba gider; "problem" yalnız cevap verebilecek hesap
-  kalmadığında söylenir. Sözleşme değişmez: karşı sistem hesapları görmez.
+* İstek **istek başına** `ASK_REQUEST_TIMEOUT_SECONDS` (180 sn) işlem süresi
+  içinde cevaplanır; dolarsa "problem".
+* Filo birden çok sağlayıcıyı dener; sağlayıcılar arası devir karşı sisteme
+  yansımaz. "problem" yalnız filonun tamamı cevap veremediğinde söylenir.
 
 Çağıranın kendi hatası (yanlış anahtar, boş `prompt`, bilinmeyen model) akış
 başlamadan düz HTTP 4xx olarak döner; istemci için bu da "problem"dir. Arıza
@@ -45,7 +39,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import math
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -59,25 +52,20 @@ from app.api.deps import get_completion_service
 from app.api.disconnect import wait_for_disconnect
 from app.api.streaming import GuardedStreamingResponse
 from app.core.config import Settings
-from app.core.diagnostics import explain_failure
 from app.core.errors import APIWrapperError, InvalidRequestError
 from app.core.logging import get_logger
 from app.core.metrics import metrics
-from app.core.security import client_fingerprint, extract_api_key, verify_api_key
+from app.core.security import verify_api_key
 from app.schemas.openai import ChatCompletionRequest, ChatMessage
 from app.services.alerting import (
-    ProbeResult,
+    AskResult,
     TelegramAlerter,
+    error_excerpt,
     format_event,
     format_rejected,
     human_duration,
-    source_is_quiet,
 )
 from app.services.completion_service import Admission, CompletionService
-from app.services.lanes import Lane, LaneUnavailable
-from app.services.request_queue import SOURCE_HEADER, QueueAbandoned
-from app.services.upstream_health import Hold
-from app.upstream.client import error_excerpt
 from app.utils.ids import new_request_id
 from app.utils.sse import SSE_HEADERS, sse_comment
 from app.utils.tasks import TaskRegistry
@@ -114,10 +102,6 @@ def report_rejected(request: Request, exc: APIWrapperError) -> None:
     tasks: TaskRegistry | None = getattr(request.app.state, "tasks", None)
     if alerter is None or tasks is None:
         return
-    if source_is_quiet(request.headers.get(SOURCE_HEADER)):
-        # Otopilotun kendi çağrısı: koşu bu reddi kendi özetinde bildirir.
-        logger.info("ask_rejected_alert_suppressed", ask_id=request_id, code=code)
-        return
     text = format_rejected(
         code, exc.status_code, error_excerpt(exc.message), (f"İstek {request_id}",)
     )
@@ -132,19 +116,16 @@ async def ask_api_key(request: Request) -> str:
     """
     settings: Settings = request.app.state.settings
     try:
-        identity = verify_api_key(request, settings, extra_keys=settings.ask_api_keys)
+        return verify_api_key(request, settings, extra_keys=settings.ask_api_keys)
     except APIWrapperError as exc:
         report_rejected(request, exc)
         raise
-    request.state.api_identity = identity
-    request.state.client_fingerprint = client_fingerprint(extract_api_key(request))
-    return identity
 
 
 router = APIRouter(tags=["ask"], dependencies=[Depends(ask_api_key)])
 
 #: Arıza kaydı açmayan, wrapper'ın kendi yük sınırından doğan hata kodları.
-_OVERLOAD_CODES = frozenset({"queue_full", "queue_timeout"})
+_OVERLOAD_CODES = frozenset({"client_closed_request"})
 
 
 class AskRequest(BaseModel):
@@ -204,7 +185,7 @@ def build_chat_request(body: AskRequest, settings: Settings) -> ChatCompletionRe
 
 
 class AskRunner:
-    """Tek bir `/v1/ask` isteğinin yaşam döngüsü: sıra, işlem, işaretler, bildirim."""
+    """Tek bir `/v1/ask` isteğinin yaşam döngüsü: iş, işaretler, bildirim."""
 
     def __init__(
         self,
@@ -212,7 +193,6 @@ class AskRunner:
         request: Request,
         request_id: str,
         chat_request: ChatCompletionRequest,
-        client_identity: str | None,
         service: CompletionService,
         settings: Settings,
         alerter: TelegramAlerter | None,
@@ -221,15 +201,11 @@ class AskRunner:
         self._request = request
         self.request_id = request_id
         self._chat_request = chat_request
-        self._client_identity = client_identity
         self._service = service
         self._settings = settings
         self._alerter = alerter
         self._tasks = tasks
         self._accepted = time.monotonic()
-        #: Otopilot gibi makine-makine çağıranlar: alarmı çağıranın kendisi
-        #: verir, wrapper ikinci kez Telegram'a yazmaz (bkz. `source_is_quiet`).
-        self._quiet_alerts = source_is_quiet(request.headers.get(SOURCE_HEADER))
         # Sıfır/negatif ayar sonsuz döngü üretmesin diye alt sınır.
         self._first_wait = max(0.01, float(settings.ask_first_wait_seconds))
         self._interval = max(0.01, float(settings.ask_wait_interval_seconds))
@@ -262,8 +238,7 @@ class AskRunner:
                 )
         finally:
             # Buraya iptalle de gelinir (istemci koptu). İptal edilmiş bir kapsamda
-            # `await` güvenilir değildir; yalnız eşzamanlı işler yapılır. İş kendi
-            # görevinde koşar ve sırayı/denemeyi kendi `finally`'sinde bırakır.
+            # `await` güvenilir değildir; yalnız eşzamanlı işler yapılır.
             watch.cancel()
             if not work.done():
                 work.cancel()
@@ -298,38 +273,25 @@ class AskRunner:
         """İsteği işler. İptal dışında istisna fırlatmaz: her sonuç bir `AskOutcome`."""
         settings = self._settings
         service = self._service
-        admission = Admission(
-            label="ask",
-            max_wait=settings.ask_max_queue_wait_seconds,
-            deadline=settings.ask_request_timeout_seconds,
-            # Arızası bilinen hesaba gidilmez; sırada beklerken hesabın arızası
-            # öğrenilirse (öndeki istek başarısız oldu) bekleyenler tek tek
-            # denenmez. Cevap verebilecek hesap kalmadıysa hemen "problem".
-            respect_hold=True,
-        )
+        admission = Admission(label="ask")
         try:
-            completion = await service.create_completion(
-                self._chat_request,
-                client_identity=self._client_identity,
-                admission=admission,
+            completion = await asyncio.wait_for(
+                service.create_completion(self._chat_request, admission=admission),
+                timeout=max(0.01, float(settings.ask_request_timeout_seconds)),
             )
-        except LaneUnavailable as exc:
-            # Arıza biliniyor: upstream'e gitmeden, beklemeden cevapla.
-            waited = admission.waited > 0
-            return self._held(
-                exc.hold,
-                reason="drained" if waited else "held",
-                lane=exc.lane,
-                admission=admission if waited else None,
+        except TimeoutError:
+            return self._incident(
+                "upstream_timeout",
+                504,
+                admission,
+                reason="timeout",
+                upstream_line=(
+                    "İstek "
+                    f"{human_duration(settings.ask_request_timeout_seconds)} içinde "
+                    "cevaplanamadı (istek başına süre sınırı)."
+                ),
             )
-        except QueueAbandoned:
-            lane = service.lane_of(admission)
-            current = lane.health.blocked()
-            if current is None:  # pragma: no cover - koşulu sağlayan kayıt az önce kalktı
-                current = Hold("upstream_failure", 0.0, 0.0)
-            return self._held(current, reason="drained", lane=lane, admission=admission)
         except APIWrapperError as exc:
-            self._report_reroutes(admission, answered=False)
             return self._failed(exc, admission)
         except asyncio.CancelledError:
             raise
@@ -340,8 +302,6 @@ class AskRunner:
         choice = completion.choices[0] if completion.choices else None
         text = (choice.message.content or "") if choice is not None else ""
         if not text.strip():
-            self._report_reroutes(admission, answered=False)
-            service.lane_of(admission).health.record_failure("empty_response")
             return self._incident(
                 "empty_response", 200, admission, reason="empty", upstream_line=None
             )
@@ -350,14 +310,11 @@ class AskRunner:
             "ask_done",
             ask_id=self.request_id,
             model=completion.model,
-            account=admission.scope or None,
             content_chars=len(text),
-            waited_ms=round(admission.waited * 1000, 2),
             duration_ms=round(admission.duration * 1000, 2),
         )
         metrics.inc("apiwrapper_ask_total", labels={"status": "done"})
-        self._report_reroutes(admission, answered=True)
-        self._notify_recovery(admission.scope)
+        self._notify_recovery()
         return AskOutcome("done", text=text, model=completion.model)
 
     # ---------------------------------------------------------- sonuçlar
@@ -372,62 +329,34 @@ class AskRunner:
             exc.status_code,
             admission,
             reason="failed",
-            upstream_line=self._upstream_line(exc, admission),
+            upstream_line=self._upstream_line(exc),
         )
 
-    def _upstream_line(self, exc: APIWrapperError, admission: Admission) -> str | None:
-        """Upstream'in bu istek sırasında verdiği son cevabın özeti (varsa)."""
+    @staticmethod
+    def _upstream_line(exc: APIWrapperError) -> str | None:
+        """Filonun bu istek sırasında verdiği son cevabın özeti (varsa)."""
         cause = exc.__cause__
         status = getattr(cause, "status_code", None)
-        body = getattr(cause, "body", "")
         if status is not None:
             provider_name = getattr(cause, "provider", "")
-            raw_detail = (
-                str(body)
-                if body
-                else str(getattr(cause, "message", "") or str(cause) or "")
-            )
+            raw_detail = str(getattr(cause, "message", "") or str(cause) or "")
             excerpt = error_excerpt(raw_detail) if raw_detail else ""
             prefix = (
-                f"Upstream cevabı ({provider_name}): HTTP {status}"
+                f"Sağlayıcı cevabı ({provider_name}): HTTP {status}"
                 if provider_name
-                else f"Upstream cevabı: HTTP {status}"
+                else f"Sağlayıcı cevabı: HTTP {status}"
             )
             return prefix + (f" · {excerpt}" if excerpt else "")
-        if admission.started_at > 0:
-            note = self._service.upstream.error_since(admission.started_at, admission.slot)
-            if note is not None:
-                return f"Upstream'den görülen son hata: {note.describe()}"
         if exc.message:
-            return f"Upstream özeti: {error_excerpt(exc.message)}"
+            return f"Filo özeti: {error_excerpt(exc.message)}"
         return None
 
     def _request_line(self, admission: Admission | None) -> str:
-        if admission is None or admission.started_at <= 0:
-            waited = admission.waited if admission is not None else 0.0
-            return f"İstek {self.request_id} · sırada {human_duration(waited)}"
+        if admission is None or admission.duration <= 0:
+            return f"İstek {self.request_id}"
         return (
-            f"İstek {self.request_id} · sırada {human_duration(admission.waited)} · "
-            f"işlem {human_duration(admission.duration)}"
+            f"İstek {self.request_id} · işlem {human_duration(admission.duration)}"
         )
-
-    def _hold_line(self, lane: Lane) -> str | None:
-        """Operatöre "bundan sonra ne olacak" sorusunun cevabı."""
-        lanes = self._service.lanes
-        if lanes.multi:
-            return lanes.outlook(lane)
-        hold = lane.health.blocked()
-        if hold is None:
-            return None
-        return (
-            f"Bundan sonra: dış isteklere {human_duration(math.ceil(hold.remaining))} boyunca "
-            'upstream\'e gidilmeden "problem" denir; sonra tek istek denenir.'
-        )
-
-    def _lane_lines(self, lane: Lane, status_code: int | None, code: str) -> tuple[str, ...]:
-        """Çok hesaplı kurulumda mesaja eklenen satırlar (hesap durumu, deploy notu)."""
-        critical = explain_failure(status_code, code).severity == "critical"
-        return self._service.lanes.incident_notes(lane, critical=critical)
 
     def _incident(
         self,
@@ -438,129 +367,46 @@ class AskRunner:
         reason: str,
         upstream_line: str | None,
     ) -> AskOutcome:
-        """Upstream kaynaklı arıza: arıza kaydına işlenir (ilkinde mesaj, sonra sayım)."""
-        lane = self._service.lane_of(admission)
+        """Filo kaynaklı arıza: arıza kaydına işlenir (ilkinde mesaj, sonra sayım)."""
         details = [
             line
-            for line in (
-                upstream_line,
-                self._request_line(admission),
-                self._hold_line(lane),
-                *self._lane_lines(lane, status_code, code),
-            )
+            for line in (upstream_line, self._request_line(admission))
             if line
         ]
         self._log_problem(code, status_code, reason, admission, upstream_line)
         self._notify(
-            ProbeResult(
+            AskResult(
                 ok=False,
                 status_code=status_code,
                 code=code,
                 duration_ms=admission.duration * 1000,
-                source="ask",
                 details=tuple(details),
-                scope=admission.scope,
             )
         )
         return AskOutcome("problem", code=code)
 
-    def _report_reroutes(self, admission: Admission, *, answered: bool) -> None:
-        """Başka hesaba taşınan isteğin geride bıraktığı hesap arızalarını bildirir.
-
-        Karşı sistem bu arızayı görmez (istek öbür hesaptan cevaplanır); operatör
-        ise bir hesabın devreden çıktığını bilmelidir.
-        """
-        reports = self._service.reroute_reports(
-            admission, request_id=self.request_id, answered=answered
-        )
-        for move, report in zip(admission.reroutes, reports, strict=True):
-            logger.warning(
-                "ask_rerouted",
-                ask_id=self.request_id,
-                from_account=move.scope,
-                to_account=move.moved_to,
-                code=move.code,
-                answered=answered,
-            )
-            metrics.inc("apiwrapper_ask_total", labels={"status": "rerouted", "code": move.code})
-            self._notify(report)
-
-    def _held(
-        self,
-        hold: Hold,
-        *,
-        reason: str,
-        lane: Lane | None = None,
-        admission: Admission | None = None,
-    ) -> AskOutcome:
-        """Arıza zaten biliniyordu: istek upstream'e gönderilmedi."""
-        service = self._service
-        lane = lane if lane is not None else service.lanes.primary
-        if hold.trial_in_flight:
-            when = "bir deneme isteği şu an işleniyor"
-        else:
-            when = f"sıradaki deneme {human_duration(math.ceil(hold.remaining))} sonra"
-        details = [
-            "Bu istek upstream'e gönderilmedi: arıza "
-            f"{human_duration(hold.failing_for)} önce öğrenildi, {when}.",
-        ]
-        # Arızayı başka bir istek (Telegram mesajı, probe) ortaya çıkardıysa bu
-        # mesaj olayın ilk bildirimi olabilir: upstream'in o andaki cevabını ekle.
-        note = service.upstream.error_since(
-            time.monotonic() - hold.failing_for - 1.0, lane.slot
-        )
-        if note is not None:
-            details.append(f"Upstream'den görülen son hata: {note.describe()}")
-        details.append(self._request_line(admission))
-        details.extend(self._lane_lines(lane, None, hold.code))
-        self._log_problem(hold.code, None, reason, admission, None)
-        self._notify(
-            ProbeResult(
-                ok=False,
-                status_code=None,
-                code=hold.code,
-                source="ask",
-                details=tuple(details),
-                scope=service.lanes.scope(lane),
-            )
-        )
-        return AskOutcome("problem", code=hold.code)
-
     def _local_problem(
         self, code: str, status_code: int | None, admission: Admission, *, reason: str
     ) -> AskOutcome:
-        """Upstream arızası olmayan sorun: arıza kaydı açılmaz, seyreltilmiş bildirim."""
+        """Filo arızası olmayan sorun: arıza kaydı açılmaz, seyreltilmiş bildirim."""
         self._log_problem(code, status_code, reason, admission, None)
-        if self._alerter is not None and not self._quiet_alerts:
+        if self._alerter is not None:
             text = format_event(code, status_code, (self._request_line(admission),))
             self._tasks.spawn(self._alerter.notify_event(code, text), name="ask-alert")
         return AskOutcome("problem", code=code)
 
     # --------------------------------------------------------- bildirim
-    def _notify(self, result: ProbeResult) -> None:
-        """Telegram bildirimini arka planda gönderir; cevabı geciktirmez.
-
-        Otopilot kaynaklı isteklerde (`x-apiwrapper-source: autopilot`) bildirim
-        gönderilmez: aynı arıza otopilotun kendi duraklatma/özet mesajında
-        operatöre ulaşır. Arıza kaydı ve metrik yine işlenir (durum kaybolmaz).
-        """
+    def _notify(self, result: AskResult) -> None:
+        """Telegram bildirimini arka planda gönderir; cevabı geciktirmez."""
         if self._alerter is None:
-            return
-        if self._quiet_alerts:
-            logger.info(
-                "ask_alert_suppressed",
-                ask_id=self.request_id,
-                code=result.code,
-                ok=result.ok,
-            )
             return
         self._tasks.spawn(self._alerter.notify(result), name="ask-alert")
 
-    def _notify_recovery(self, scope: str = "") -> None:
+    def _notify_recovery(self) -> None:
         alerter = self._alerter
-        if alerter is None or alerter.policy_for(scope).state.active_key is None:
+        if alerter is None or alerter.policy.state.active_key is None:
             return  # açık arıza yok: ağ çağrısı da görev de gerekmez
-        self._notify(ProbeResult(ok=True, status_code=200, source="ask", scope=scope))
+        self._notify(AskResult(ok=True, status_code=200))
 
     def _log_problem(
         self,
@@ -578,7 +424,6 @@ class AskRunner:
             "elapsed_ms": round((time.monotonic() - self._accepted) * 1000, 2),
         }
         if admission is not None:
-            fields["waited_ms"] = round(admission.waited * 1000, 2)
             fields["duration_ms"] = round(admission.duration * 1000, 2)
         if upstream_line:
             fields["upstream"] = upstream_line
@@ -596,7 +441,7 @@ async def ask(
     request: Request,
     service: CompletionService = Depends(get_completion_service),
 ) -> StreamingResponse:
-    """Soruyu sıraya alır ve durumu satır satır bildirir (bkz. modül açıklaması)."""
+    """Soruyu filoya iletir ve durumu satır satır bildirir (bkz. modül açıklaması)."""
     settings: Settings = request.app.state.settings
     # Çağıranın hatası akış başlamadan, düz HTTP hatası olarak döner. Upstream
     # arızası değildir (bekletme başlatmaz) ama operatöre bildirilir: karşı sistem
@@ -612,11 +457,7 @@ async def ask(
                     request.app.state, "alerter", None
                 )
                 tasks: TaskRegistry | None = getattr(request.app.state, "tasks", None)
-                if (
-                    alerter is not None
-                    and tasks is not None
-                    and not source_is_quiet(request.headers.get(SOURCE_HEADER))
-                ):
+                if alerter is not None and tasks is not None:
                     tasks.spawn(
                         alerter.notify_event(
                             "ask_budget_80pct",
@@ -636,12 +477,6 @@ async def ask(
         request=request,
         request_id=getattr(request.state, "request_id", None) or new_request_id(),
         chat_request=chat_request,
-        # Her soru bağımsızdır: sohbet yeniden kullanımı (SESSION_REUSE /
-        # SESSION_STATELESS=false) açık olsa bile kimlik verilmez, böylece her
-        # istek yeni bir upstream sohbeti alır. Aksi halde alarm soruları hem
-        # birbirinin hem de aynı anahtarı kullanan Telegram sohbetinin
-        # bağlamına karışırdı (ölçüldü).
-        client_identity=None,
         service=service,
         settings=settings,
         alerter=getattr(request.app.state, "alerter", None),

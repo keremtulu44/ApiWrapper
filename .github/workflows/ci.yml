@@ -114,7 +114,7 @@ jobs:
 
       # Yalnız bilgi: sabitlenen özet hâlâ `python:3.12-slim` etiketinin gösterdiği
       # imaj mı? Değilse daha yeni bir taban imaj var demektir; güncellemek bilinçli
-      # bir karardır (docs/LESSONS_2026_11_14.md §20.6). Bu adım işi kırmaz.
+      # bir karardır (docs/archive/LESSONS_2026_11_14.md §20.6). Bu adım işi kırmaz.
       - name: Is the pinned base image still what the tag points to? (information only)
         continue-on-error: true
         run: |
@@ -130,7 +130,7 @@ jobs:
           elif [ "$pinned" = "$current" ]; then
             echo "::notice title=base image::python:3.12-slim etiketi sabitlenen özeti gösteriyor (${pinned})"
           else
-            echo "::notice title=base image::python:3.12-slim etiketi artık ${current} gösteriyor - Dockerfile bilerek ${pinned} ile sabit. Güncelleme adımları - docs/LESSONS_2026_11_14.md §20.6"
+            echo "::notice title=base image::python:3.12-slim etiketi artık ${current} gösteriyor - Dockerfile bilerek ${pinned} ile sabit. Güncelleme adımları - docs/archive/LESSONS_2026_11_14.md §20.6"
           fi
 
       # CI logu her ortamdan indirilemiyor; kırılan adımın son satırları hata notu

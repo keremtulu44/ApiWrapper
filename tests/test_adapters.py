@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.adapters.openai_to_upstream import build_upstream_request, validate_request
+from app.adapters.openai_to_upstream import validate_request
 from app.adapters.prompt_builder import build_prompt, collect_attachments
 from app.core.errors import InvalidRequestError, PayloadTooLargeError
 from app.schemas.openai import ChatCompletionRequest, ChatMessage
@@ -100,55 +100,10 @@ def test_prompt_length_limit_enforced():
     settings = make_settings(max_prompt_chars=10)
     request = ChatCompletionRequest(model="test-model", messages=[msg("user", "x" * 50)])
     with pytest.raises(PayloadTooLargeError):
-        build_upstream_request(
-            request,
-            settings=settings,
-            upstream_model_id="u1",
-            chat_id="c1",
-            recaptcha_token="",
-        )
+        validate_request(request, settings)
 
 
-def test_built_payload_matches_target_wire_format():
+def test_validate_request_accepts_reasonable_request():
     settings = make_settings()
     request = ChatCompletionRequest(model="test-model", messages=[msg("user", "Merhaba")])
-    built = build_upstream_request(
-        request,
-        settings=settings,
-        upstream_model_id="upstream-model-a",
-        chat_id="chat-1",
-        recaptcha_token="tok",
-    )
-    wire = built.payload.to_wire()
-    assert set(wire) == {
-        "id",
-        "modelAId",
-        "userMessageId",
-        "modelAMessageId",
-        "userMessage",
-        "modality",
-        "recaptchaV3Token",
-    }
-    assert wire["id"] == "chat-1"
-    assert wire["modelAId"] == "upstream-model-a"
-    assert wire["modality"] == "chat"
-    assert wire["recaptchaV3Token"] == "tok"
-    assert wire["userMessage"]["content"] == "Merhaba"
-    assert wire["userMessage"]["experimental_attachments"] == []
-    assert wire["userMessage"]["metadata"] == {}
-    assert "mode" not in wire
-
-
-def test_built_payload_includes_mode_when_configured():
-    settings = make_settings(upstream_mode="direct")
-    request = ChatCompletionRequest(model="test-model", messages=[msg("user", "hi")])
-    wire = build_upstream_request(
-        request,
-        settings=settings,
-        upstream_model_id="u1",
-        chat_id="c1",
-        recaptcha_token="",
-    ).payload.to_wire()
-    assert wire["mode"] == "direct"
-    # cx her gerçek istekte değişiyor; tahmini/sabit bir değer üretilmemeli.
-    assert "cx" not in wire
+    validate_request(request, settings)

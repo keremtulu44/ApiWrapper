@@ -191,7 +191,6 @@ def test_web_model_injects_context_and_rejects_when_unconfigured() -> None:
     # Anahtar yokken `model="web"` acikca 503 doner (uydurma cevap uretmez).
     app_no_web = create_app(
         make_settings(
-            target_agent_only=True,
             fleet_enabled=True,
             models_file="config/models.yaml",
             groq_api_key="g1",
@@ -227,7 +226,6 @@ def test_web_model_injects_context_and_rejects_when_unconfigured() -> None:
 
     app_with_web = create_app(
         make_settings(
-            target_agent_only=True,
             fleet_enabled=True,
             models_file="config/models.yaml",
             groq_api_key="g1",
@@ -268,7 +266,6 @@ def test_shipped_models_yaml_exposes_web_and_fleet() -> None:
 def test_ask_enforces_max_prompt_chars_and_daily_limit() -> None:
     app = create_app(
         make_settings(
-            target_agent_only=True,
             fleet_enabled=True,
             models_file="config/models.yaml",
             groq_api_key="g1",

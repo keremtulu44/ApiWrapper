@@ -15,8 +15,8 @@ from app.telegram.bot import TelegramSettings
 
 # Testler her makinede aynı sonucu vermeli. `Settings` varsayılan olarak depo
 # kökündeki `.env` dosyasını VE ortam değişkenlerini okur; geliştiricinin `.env`'i
-# (örn. UPSTREAM_STREAM_PATH, SESSION_REUSE, AUTH_DISABLED) test ayarlarının
-# üzerine sızıp testleri bozuyordu. İkisi de burada kapatılır.
+# (örn. API_KEYS, AUTH_DISABLED, PROVIDER_ORDER) test ayarlarının üzerine sızıp
+# testleri bozuyordu. İkisi de burada kapatılır.
 Settings.model_config["env_file"] = None
 Settings.model_config["env_ignore_empty"] = True
 for _field in Settings.model_fields:
@@ -30,35 +30,57 @@ for _field in TelegramSettings.model_fields:
     os.environ.pop(_field.upper(), None)
 
 TEST_API_KEY = "sk-test-key"
-UPSTREAM_DOMAIN = "upstream.test"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_state_dir(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Her test kendi durum klasörünü kullanır.
+
+    `STATE_DIR` kodda `/tmp/apiwrapper-state` varsayılanına sahip; testler bu
+    dizini paylaşırsa `/v1/ask` günlük sayacı ve filo kota defteri testler
+    arasında birikir ("43/2" gibi anlamsız 429'lar). Testler bu yüzden kendi
+    geçici klasörüne yazar; açıkça `state_dir=...` veren testler etkilenmez.
+    """
+    # Varsayılanı FieldInfo üzerinden değiştirmek işe yaramaz (Pydantic şemayı
+    # sınıf oluşturulurken dondurur); env değişkeni init argümanından sonra
+    # geldiği için açıkça `state_dir=...` veren testler etkilenmez.
+    monkeypatch.setenv("STATE_DIR", str(tmp_path / "state"))
+
+#: Testlerde filo yuvaları sahte anahtarlarla "configured" görünür; gerçek ağa
+#: çıkılmaz (`respx` her testte kullanılır veya `fleet_enabled=False`).
+_FAKE_FLEET_KEYS: dict[str, str] = {
+    "groq_api_key": "gsk-" + "test" * 8,
+    "nvidia_api_key": "nvapi-" + "test" * 8,
+    "cloudflare_api_key": "cftest",
+    "cloudflare_account_id": "acct123",
+    "gemini_api_key": "gtest",
+    "openrouter_api_key": "or-test",
+}
 
 
 def make_settings(**overrides) -> Settings:
-    base = {
-        "target_domain": UPSTREAM_DOMAIN,
+    base: dict[str, object] = {
         "api_keys": [TEST_API_KEY],
-        "recaptcha_provider": "noop",
-        # Eski hedef-wire testleri hedef yolu doğrudan sınar. Üretim varsayılanı
-        # `True`dır; Agent-yalnız politikasının testleri bunu ayrıca açar.
-        "target_agent_only": False,
         "rate_limit_enabled": False,
         "metrics_require_auth": False,
         "ask_default_model": "",
         "log_json": True,
         "log_level": "WARNING",
         "models_file": "tests/data/models.yaml",
-        "session_stateless": True,
-        "upstream_http2": False,
-        "retry_max_attempts": 1,
-        "retry_base_delay": 0.01,
-        "retry_max_delay": 0.02,
-        "stream_idle_timeout": 5.0,
-        "breaker_enabled": False,
-        # İstek sırası tarihsel testlerde açık kalır; üretim filosunda kapalıdır.
-        "request_queue_enabled": True,
-        # Yalnız istekler arası bekleme kapatılır. Aralığı sınayan testler açar.
-        "request_gap_min_seconds": 0.0,
-        "request_gap_max_seconds": 0.0,
+        "fleet_timeout_seconds": 5.0,
+        **_FAKE_FLEET_KEYS,
+    }
+    base.update(overrides)
+    return Settings(_env_file=None, **base)
+
+
+def make_bare_settings(**overrides) -> Settings:
+    """Filo anahtarı olmayan (``/readyz`` 503) çıplak kurulum."""
+    base: dict[str, object] = {
+        "api_keys": ["sk-production"],
+        "rate_limit_enabled": False,
+        "metrics_require_auth": False,
+        "models_file": "tests/data/models.yaml",
     }
     base.update(overrides)
     return Settings(_env_file=None, **base)
@@ -82,17 +104,30 @@ def auth_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {TEST_API_KEY}"}
 
 
-def ai_stream(*chunks: str, finish: bool = True, usage: dict | None = None) -> bytes:
-    """Vercel AI SDK data-stream gövdesi üretir."""
-    lines = ['f:{"messageId":"msg-test"}']
-    lines.extend(f"0:{json.dumps(chunk, ensure_ascii=False)}" for chunk in chunks)
-    if finish:
+#: Filo sağlayıcılarının sohbet uçları (hepsi OpenAI-uyumlu). Testler tek bir
+#: düzenli ifadeyle mock'lar; yönlendirici her istekte başka yuvadan başlayabilir.
+PROVIDER_URL_REGEX = r"https://[^/]+/(?:.*/)?chat/completions"
+
+
+def sse_stream(*chunks: str, finish_reason: str = "stop", usage: dict | None = None) -> bytes:
+    """OpenAI uyumlu SSE gövdesi üretir (sağlayıcı yanıtı taklidi)."""
+    lines: list[str] = []
+    for chunk in chunks:
         payload = {
-            "finishReason": "stop",
-            "usage": usage or {"promptTokens": 11, "completionTokens": 7},
+            "choices": [{"index": 0, "delta": {"content": chunk}, "finish_reason": None}]
         }
-        lines.append("e:" + json.dumps(payload))
-        lines.append("d:" + json.dumps(payload))
+        # `ensure_ascii=True`: gerçek sağlayıcılar da U+2028/U+2029 gibi satır
+        # sonu olarak yorumlanan karakterleri kaçışla gönderir.
+        lines.append("data: " + json.dumps(payload))
+        lines.append("")
+    final = {
+        "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}],
+        "usage": usage or {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+    }
+    lines.append("data: " + json.dumps(final))
+    lines.append("")
+    lines.append("data: [DONE]")
+    lines.append("")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 

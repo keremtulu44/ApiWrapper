@@ -1,36 +1,33 @@
 """Arıza bildirimleri: Telegram'a **anlamlı** ve **spam olmayan** mesaj.
 
-Saatlik probe (veya keepalive) bir isteği uçtan uca dener; bu modül sonucu
-yorumlayıp yalnızca gerçekten haber değeri olan anlarda Telegram'a yazar:
+Bu sürümde tek besleme kaynağı `/v1/ask`'tir (ayrı bir saatlik probe döngüsü
+yoktur). Modül, gelen sonucu yorumlayıp yalnızca gerçekten haber değeri olan
+anlarda Telegram'a yazar:
 
 * **Yeni arıza** (ilk kez görülen hata kodu) → hemen bildirilir.
 * **Aynı arıza devam ediyor** → en fazla `TELEGRAM_ALERT_REPEAT_SECONDS` (vars. 6 saat)
   aralıkla tek bir hatırlatma; yoksa saatlik mesajlar spam'e dönüşür.
-* **Arıza kodu değişti** (örn. kota → captcha) → haberdar edilir.
+* **Arıza kodu değişti** (örn. kota → zaman aşımı) → haberdar edilir.
 * **Düzeldi** → tek bir "toparlandı" mesajı ve ne kadar sürdüğü bilgisi.
 
 Metinler `app/core/diagnostics.py` üzerinden üretilir: aynı kod her yerde aynı
-cümleyle anlatılır, hiçbir gizli değer (cookie/token) mesaja girmez.
+cümleyle anlatılır, hiçbir gizli değer (sağlayıcı anahtarı/token) mesaja girmez.
 
-İki kaynak aynı arıza kaydını paylaşır:
+Kaynak `/v1/ask`'tir: karşı sisteme yalnız "problem" denir; **ayrıntı buradan
+operatöre gider**. Aynı arıza sürerken gelen her istek ayrı mesaj üretmez,
+sayılır; düzelme mesajı kaç isteğin "problem" aldığını (yani yedeğe gittiğini)
+söyler.
 
-* **probe** — keepalive'ın sentetik isteği;
-* **ask** — otomatik sistemin `/v1/ask` isteği. Karşı sisteme yalnız "problem"
-  denir; **ayrıntı buradan operatöre gider**. Aynı arıza sürerken gelen her
-  istek ayrı mesaj üretmez, sayılır; düzelme mesajı kaç isteğin "problem"
-  aldığını (yani yedeğe gittiğini) söyler.
+Filo arızası olmayan yerel olaylar (hız sınırı, istemci kopması) arıza kaydı
+açmaz; `notify_event` ile tür başına seyreltilmiş tek mesaj olarak gider.
 
-Upstream arızası olmayan yerel olaylar (sıra dolu, sırada zaman aşımı) arıza
-kaydı açmaz; `notify_event` ile tür başına seyreltilmiş tek mesaj olarak gider.
-
-Birden çok hesap varken her hesabın **kendi** arıza kaydı vardır (`scope`): bir
-hesabın düşmesi ve düzelmesi öbürününkine karışmaz, mesajlar hangi hesaptan söz
-ettiğini `Hesap:` satırıyla söyler. Tek hesapta `scope` boştur ve metinler aynıdır.
+Arıza kaydı tektir: filo bir bütün olarak izlenir (sağlayıcı bazlı ayrıntı
+`/v1/admin/providers` ve `/metrics` üzerinden görülür).
 """
 
 from __future__ import annotations
 
-import math
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -41,42 +38,32 @@ from app.core.config import Settings
 from app.core.diagnostics import explain_failure
 from app.core.logging import get_logger
 
+#: Jeton/API anahtarı gibi görünen uzun opak diziler (secret sızmasın).
+_OPAQUE_RUN = re.compile(r"[A-Za-z0-9_\-.=+/%]{40,}")
+
+
+def _redact(match: re.Match[str]) -> str:
+    run = match.group(0)
+    # Token/JWT/base64: büyük harf, küçük harf ve rakam bir arada bulunur.
+    # `daily_spend_limit_reached_for_account` gibi uzun kodlar bu kalıba uymaz.
+    looks_opaque = (
+        any(ch.isdigit() for ch in run)
+        and any(ch.islower() for ch in run)
+        and any(ch.isupper() for ch in run)
+    )
+    return "[gizlendi]" if looks_opaque else run
+
+
+def error_excerpt(text: str, limit: int = 200) -> str:
+    """Hata gövdesinin tek satırlık, gizli değer taşımayan özeti."""
+    flat = " ".join((text or "").split())
+    flat = _OPAQUE_RUN.sub(_redact, flat)
+    return flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…"
+
+
 logger = get_logger(__name__)
 
 _TELEGRAM_API = "https://api.telegram.org"
-
-#: Kaynağı makine-makine olan istekler: çağıran (otopilot koşusu) kendi
-#: Telegram raporunu zaten gönderir. Aynı arızayı wrapper'ın bir de "arıza /
-#: düzeldi" çifti olarak yazması operatöre **iki kez** aynı mesajı götürürdü
-#: (kullanıcı şikâyeti: "Telegram'a gereksiz mesaj geliyor"). Bu kaynaklarda
-#: olay yalnız loglanır ve metriklenir; Telegram'a giden bildirim otopilotun
-#: kendi özetidir. `x-apiwrapper-source` başlığı ile eşleşir.
-QUIET_ALERT_SOURCES = frozenset({"autopilot"})
-
-
-def source_is_quiet(raw: str | None) -> bool:
-    """Bu kaynaktan gelen isteklerde Telegram alarmı susturulmalı mı?"""
-    return (raw or "").strip().lower() in QUIET_ALERT_SOURCES
-
-
-#: Otopilot bildirim profilleri (`/sessiz`, `/sesli`, `/bildirim` komutları).
-#: Etiketler `AutopilotOrchestrator._notify_telegram` tarafından konur:
-#: ilerleme satırları "autopilot", kritik satırlar "autopilot_critical".
-AUTOPILOT_PROGRESS_LABEL = "autopilot"
-AUTOPILOT_CRITICAL_LABEL = "autopilot_critical"
-AUTOPILOT_MORNING_LABEL = "autopilot_morning"
-
-#: Profil → susturulacak etiketler.
-NOTIFICATION_MODES: dict[str, frozenset[str]] = {
-    # Tam bildirim: her şey gelir.
-    "full": frozenset(),
-    # Sessiz: yalnız ilerleme satırları susar; plan/kabul/duraklatma/hata gelir.
-    "quiet": frozenset({AUTOPILOT_PROGRESS_LABEL}),
-    # Tam sessiz: otopilotla ilgili hiçbir mesaj gelmez.
-    "off": frozenset(
-        {AUTOPILOT_PROGRESS_LABEL, AUTOPILOT_CRITICAL_LABEL, AUTOPILOT_MORNING_LABEL}
-    ),
-}
 
 #: Telegram mesajı için "insan" okunur zaman.
 def _stamp() -> str:
@@ -103,24 +90,20 @@ def _human_duration(seconds: float) -> str:
 
 
 @dataclass(slots=True)
-class ProbeResult:
-    """Uçtan uca probe'un (veya keepalive isteğinin) özeti."""
+class AskResult:
+    """Tek bir dış isteğin (`/v1/ask`) uçtan uca özeti.
+
+    Tek üretici `/v1/ask`'tir: ayrı bir saatlik probe döngüsü bu sürümde yoktur.
+    """
 
     ok: bool
     status_code: int | None = None
-    #: Servisin döndürdüğü OpenAI hata kodu (örn. ``upstream_refresh_required``).
+    #: Servisin döndürdüğü OpenAI hata kodu (örn. ``upstream_timeout``).
     code: str = ""
     duration_ms: float = 0.0
     checked_at: str = field(default_factory=_stamp)
-    #: Sonucun kaynağı: ``"probe"`` (keepalive) ya da ``"ask"`` (dış sistemin isteği).
-    source: str = "probe"
-    #: Arıza mesajına eklenecek satırlar (upstream'in cevabı, istek kimliği, süreler).
+    #: Arıza mesajına eklenecek satırlar (sağlayıcının cevabı, istek kimliği, süreler).
     details: tuple[str, ...] = ()
-    #: Çok hesaplı kurulumda sonucun ait olduğu hesap; tek hesapta boş.
-    scope: str = ""
-    #: True ise istek başka bir hesaba taşındı: bu hesap cevap veremedi ama karşı
-    #: sisteme (bu yüzden) "problem" dönmedi. "Problem alan istek" sayılmaz.
-    rerouted: bool = False
 
     @property
     def key(self) -> str:
@@ -223,17 +206,12 @@ def format_rejected(
 class AlertPolicy:
     """Hangi durumda mesaj üretileceğine karar verir (yan etkisiz)."""
 
-    def __init__(self, repeat_seconds: float = 21600.0, scope: str = "") -> None:
+    def __init__(self, repeat_seconds: float = 21600.0) -> None:
         self.repeat_seconds = max(0.0, float(repeat_seconds))
-        #: Bu kaydın ait olduğu hesap (tek hesapta boş).
-        self.scope = scope
         self.state = _AlertState()
 
-    def _account_line(self) -> tuple[str, ...]:
-        return (f"Hesap: {self.scope}",) if self.scope else ()
-
     def evaluate(
-        self, result: ProbeResult, now: float | None = None
+        self, result: AskResult, now: float | None = None
     ) -> str | None:
         """Mesaj metni döndürür; sessiz kalınacaksa ``None``."""
         current = time.monotonic() if now is None else now
@@ -250,15 +228,9 @@ class AlertPolicy:
             state.active_since = 0.0
             state.ask_problems = 0
             hint = explain_failure(result.status_code, previous)
-            headline = (
-                "✅ ApiWrapper — hesap yeniden çalışıyor ve yeniden iş alıyor."
-                if self.scope
-                else "✅ ApiWrapper — upstream yeniden çalışıyor."
-            )
             text = "\n".join(
                 (
-                    headline,
-                    *self._account_line(),
+                    "✅ ApiWrapper — sağlayıcı filosu yeniden çalışıyor.",
                     f"Önceki arıza: {previous} ({hint.title})",
                     f"Süre: {_human_duration(elapsed)} · {result.checked_at} · "
                     f"{_http_label(result.status_code)}",
@@ -270,9 +242,6 @@ class AlertPolicy:
 
         key = result.key
         hint = explain_failure(result.status_code, result.code)
-        from_ask = result.source == "ask"
-        # Başka hesaba taşınan istek karşı sisteme "problem" olarak dönmedi.
-        counts_as_problem = from_ask and not result.rerouted
 
         if state.active_key != key:
             # Yeni arıza ya da arıza türü değişti: her zaman bildir.
@@ -282,31 +251,17 @@ class AlertPolicy:
                 state.ask_problems = 0
             state.active_key = key
             state.failures += 1
-            if counts_as_problem:
-                state.ask_problems += 1
+            state.ask_problems += 1
             state.last_sent_at = current
             state.total_alerts += 1
             severity = "🔴" if hint.severity == "critical" else "⚠️"
-            if result.rerouted:
-                headline = "bir hesap cevap veremedi; istek diğer hesaba taşındı."
-            elif from_ask:
-                headline = 'dış istek cevaplanamadı; karşı sisteme "problem" döndü.'
-            else:
-                headline = "upstream isteği başarısız."
+            headline = 'dış istek cevaplanamadı; karşı sisteme "problem" döndü.'
             # Dış istekte wrapper'ın iç durum kodu (örn. 401 için 502) yazılmaz:
             # karşı sistem HTTP 200 + "problem" görmüştür ve hemen üstteki satır
-            # upstream'in kendi cevabını zaten taşır; iki farklı kod kafa karıştırır.
-            footer = (
-                result.checked_at
-                if from_ask or result.rerouted
-                else (
-                    f"{_http_label(result.status_code)} · {result.checked_at} · "
-                    f"{_human_duration(result.duration_ms / 1000)}"
-                )
-            )
+            # sağlayıcının kendi cevabını zaten taşır; iki farklı kod kafa karıştırır.
+            footer = result.checked_at
             lines = [
                 f"{severity} ApiWrapper — {headline}",
-                *self._account_line(),
                 f"Ne oldu: {hint.title} [{key}]",
                 _kind_line(hint.severity),
                 f"Yapılacak: {hint.action}",
@@ -317,15 +272,13 @@ class AlertPolicy:
 
         # Aynı arıza sürüyor: yalnızca hatırlatma aralığı dolduysa yaz.
         state.failures += 1
-        if counts_as_problem:
-            state.ask_problems += 1
+        state.ask_problems += 1
         if self.repeat_seconds <= 0 or current - state.last_sent_at >= self.repeat_seconds:
             state.last_sent_at = current
             state.total_alerts += 1
             text = "\n".join(
                 (
                     "⏳ ApiWrapper — arıza sürüyor.",
-                    *self._account_line(),
                     f"Ne oldu: {hint.title} [{key}]",
                     f"Yapılacak: {hint.action}",
                     f"Üst üste {state.failures}. başarısız deneme · {result.checked_at} · "
@@ -353,48 +306,27 @@ class TelegramAlerter:
         self.bot_token = bot_token.strip()
         self.chat_id = chat_id
         self.timeout = timeout
-        #: Tek hesaplı kurulumun (ve hesaba bağlı olmayan sonuçların) arıza kaydı.
+        #: Filo bütününün arıza kaydı.
         self.policy = AlertPolicy(repeat_seconds)
-        #: Hesap adı → o hesabın arıza kaydı ("" = `self.policy`).
-        self._policies: dict[str, AlertPolicy] = {"": self.policy}
         #: Yerel olay türü → son bildirim anı / o günden beri bastırılan olay sayısı.
         self._event_sent_at: dict[str, float] = {}
         self._event_suppressed: dict[str, int] = {}
-        #: Etiket → susturmanın bittiği an (monotonic). Operatör Telegram'dan
-        #: `/sessiz` dediğinde dolar; süre dolunca kendiliğinden temizlenir.
-        self._muted_until: dict[str, float] = {}
-        #: En son seçilen profil (durum gösterimi için): "full" / "quiet" / "off".
-        self._notification_mode = "full"
 
     @property
     def enabled(self) -> bool:
         return bool(self.bot_token) and self.chat_id is not None
 
-    def policy_for(self, scope: str = "") -> AlertPolicy:
-        """Hesabın arıza kaydı (ilk kullanımda açılır); boş ad ortak kayıttır."""
-        policy = self._policies.get(scope)
-        if policy is None:
-            policy = AlertPolicy(self.policy.repeat_seconds, scope=scope)
-            self._policies[scope] = policy
-        return policy
+    def evaluate(self, result: AskResult, now: float | None = None) -> str | None:
+        return self.policy.evaluate(result, now)
 
-    @property
-    def scopes(self) -> dict[str, AlertPolicy]:
-        """Açılmış bütün arıza kayıtları (hesap adı → kayıt)."""
-        return dict(self._policies)
-
-    def evaluate(self, result: ProbeResult, now: float | None = None) -> str | None:
-        return self.policy_for(result.scope).evaluate(result, now)
-
-    async def notify(self, result: ProbeResult) -> str | None:
+    async def notify(self, result: AskResult) -> str | None:
         """Gerekliyse mesajı gönderir; gönderilen metni döndürür."""
-        policy = self.policy_for(result.scope)
+        policy = self.policy
         text = policy.evaluate(result)
         if text is None:
             logger.debug(
                 "telegram_alert_suppressed",
                 code=result.key,
-                account=result.scope or None,
                 failures=policy.state.failures,
             )
             return None
@@ -411,7 +343,7 @@ class TelegramAlerter:
     ) -> str | None:
         """Arıza kaydı açmayan yerel bir olayı bildirir (tür başına seyreltilmiş).
 
-        Sıra dolması gibi olaylar doğası gereği kesiklidir; her biri için "arıza /
+        Hız sınırı gibi olaylar doğası gereği kesiklidir; her biri için "arıza /
         düzeldi" çifti üretmek spam olurdu. Aynı tür ``min_interval`` içinde bir
         kez yazılır, aradakiler sayılıp bir sonraki mesaja eklenir.
         """
@@ -428,65 +360,7 @@ class TelegramAlerter:
         await self.send(text, label=code)
         return text
 
-    # ------------------------------------------------------- bildirim profili
-    def muted_labels(self, now: float | None = None) -> frozenset[str]:
-        """Şu anda susturulmuş etiketler (süresi dolmuşlar temizlenir)."""
-        current = time.monotonic() if now is None else now
-        expired = [name for name, until in self._muted_until.items() if until <= current]
-        for name in expired:
-            self._muted_until.pop(name, None)
-        return frozenset(self._muted_until)
-
-    def is_muted(self, label: str | None, now: float | None = None) -> bool:
-        """Bu etiketli mesaj şu an susturulmuş mu?"""
-        if not label:
-            return False
-        return label in self.muted_labels(now)
-
-    def set_notification_mode(
-        self, mode: str, *, seconds: float | None = None, now: float | None = None
-    ) -> dict[str, object]:
-        """Otopilot bildirim profilini uygular ("full" / "quiet" / "off").
-
-        ``seconds=None`` profili süresiz uygular; süre verilirse otomatik geri
-        döner. Dönen sözlük Telegram'a yazılacak durumu taşır.
-        """
-        key = (mode or "").strip().lower()
-        if key not in NOTIFICATION_MODES:
-            raise ValueError(
-                "Bildirim profili 'full', 'quiet' veya 'off' olmalıdır."
-            )
-        current = time.monotonic() if now is None else now
-        until = current + seconds if seconds and seconds > 0 else float("inf")
-        for name in NOTIFICATION_MODES["off"]:
-            self._muted_until.pop(name, None)
-        for name in NOTIFICATION_MODES[key]:
-            self._muted_until[name] = until
-        self._notification_mode = key
-        logger.info("telegram_notification_mode", mode=key, seconds=seconds)
-        return self.notification_status(now=current)
-
-    def notification_status(self, now: float | None = None) -> dict[str, object]:
-        """Profilin Telegram'da gösterilecek özeti (secret içermez)."""
-        current = time.monotonic() if now is None else now
-        muted = self.muted_labels(current)
-        remaining: float | None = None
-        active = [self._muted_until[name] for name in muted]
-        if active and math.isfinite(min(active)):
-            remaining = max(0.0, min(active) - current)
-        mode = self._notification_mode
-        if muted and mode == "full":
-            mode = "quiet"
-        return {
-            "mode": mode,
-            "muted_labels": sorted(muted),
-            "expires_in_seconds": round(remaining, 1) if remaining is not None else None,
-        }
-
     async def send(self, text: str, *, label: str | None = None) -> bool:
-        if self.is_muted(label):
-            logger.info("telegram_alert_muted", code=label)
-            return False
         url = f"{_TELEGRAM_API}/bot{self.bot_token}/sendMessage"
         try:
             async with httpx.AsyncClient(timeout=self.timeout, trust_env=False) as client:
@@ -508,7 +382,7 @@ class TelegramAlerter:
         logger.info(
             "telegram_alert_sent",
             code=label or self.policy.state.active_key or "recovered",
-            alerts=sum(policy.state.total_alerts for policy in self._policies.values()),
+            alerts=self.policy.state.total_alerts,
         )
         return True
 

@@ -12,8 +12,7 @@ from app.schemas.openai import ChatCompletionRequest
 def settings(**kw) -> Settings:
     base = {"_env_file": None, "api_keys": ["sk-admin-test"],
             "ask_api_keys": ["sk-ask-test"],
-            "groq_api_key": "test", "target_agent_only": True,
-            "request_queue_enabled": False, "rate_limit_enabled": False}
+            "groq_api_key": "test", "rate_limit_enabled": False}
     base.update(kw)
     return Settings(**base)
 

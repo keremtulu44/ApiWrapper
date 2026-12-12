@@ -34,10 +34,34 @@ class OpenAICompatProvider(BaseProvider):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key.strip()
         self.model = model.strip()
+        #: Ortak havuz verilirse kapanış onun sorumluluğundadır (`FleetRouter`).
         self._owns_client = client is None
-        self._timeout = timeout
+        self._timeout = httpx.Timeout(timeout)
         self._max_output_tokens = max(1, int(max_output_tokens))
         self._client = client
+
+    def _scrub(self, text: str) -> str:
+        """Sağlayıcı metninden kendi API anahtarımızı çıkarır.
+
+        Bazı sağlayıcılar 401/403 gövdesinde isteğin `Authorization` başlığını
+        yankılar. Bu metin `ProviderError` içinden geçip **API yanıtına ve
+        loglara** gider; bu yüzden hata metni oluşturulmadan önce temizlenir.
+        Ağ katmanı hataları (httpx) anahtarı içermez — başlık loglanmaz.
+        """
+        if self.api_key and self.api_key in text:
+            return text.replace(self.api_key, "[redacted]")
+        return text
+
+    def attach_client(self, client: httpx.AsyncClient) -> None:
+        """Ortak bağlantı havuzunu bağlar; sahiplik router'a geçer.
+
+        `build_fleet_router` havuzu ancak en az bir yuva yapılandırıldığında
+        kurar, bu yüzden havuz sağlayıcıdan sonra bağlanır.
+        """
+        if self._client is client:
+            return
+        self._client = client
+        self._owns_client = False
 
     @property
     def output_cap(self) -> int:
@@ -145,14 +169,18 @@ class OpenAICompatProvider(BaseProvider):
         headers = {"authorization": f"Bearer {self.api_key}", "accept": "text/event-stream"}
         metrics.inc("apiwrapper_upstream_requests_total", labels={"provider": self.name})
         if self._client is None:
+            # Havuz verilmediyse (testler, tek seferlik araçlar) kendi istemcisini
+            # kur: zaman aşımı havuzda değil **istekte** verilir, böylece yuvalar
+            # farklı `timeout` ile aynı havuzu paylaşabilir.
             self._client = httpx.AsyncClient(timeout=self._timeout)
         try:
             async with self._client.stream(
-                "POST", url, headers=headers,
+                "POST", url, headers=headers, timeout=self._timeout,
                 json=self._payload(request, minimal=minimal, model=model),
             ) as response:
                 if response.status_code >= 400:
                     body = (await response.aread()).decode("utf-8", errors="replace")[:500]
+                    body = self._scrub(body)
                     # Çok sağlayıcılı filoda tek bir yuvanın 400/404/422/429/5xx
                     # dönmesi diğer sağlıklı yuvalara failover'ı durdurmamalıdır;
                     # istek gövdesi zaten `validate_request` ile doğrulanmıştır.
@@ -181,7 +209,7 @@ class OpenAICompatProvider(BaseProvider):
                         if isinstance(parsed, dict):
                             err_obj = parsed.get("error")
                             if isinstance(err_obj, dict):
-                                err_msg = str(err_obj.get("message") or err_obj)[:300]
+                                err_msg = self._scrub(str(err_obj.get("message") or err_obj))[:300]
                                 raise ProviderError(
                                     self.name,
                                     f"Provider JSON error: {err_msg}",
@@ -269,5 +297,11 @@ class OpenAICompatProvider(BaseProvider):
             raise
 
     async def shutdown(self) -> None:
+        """Yalnız **kendi** istemcisini kapatır; ortak havuzun sahibi router'dır.
+
+        `shutdown()` birden çok kez çağrılsa da güvenlidir (idempotent).
+        """
         if self._owns_client and self._client is not None:
             await self._client.aclose()
+            self._client = None
+            self._owns_client = False

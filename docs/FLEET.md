@@ -1,8 +1,8 @@
 # Ücretsiz Sağlayıcı Filosu
 
-Normal OpenAI API, `/v1/ask`, Telegram ve otopilot Max yalnız ücretsiz API
-filosuna gider. Hedef web-site fallback'i yoktur. Agent, ayrı
-`app/autopilot/agent_client.py` taşımasını ve mevcut wire contract'ını korur.
+Normal OpenAI API, `/v1/ask` ve Telegram yalnız ücretsiz API filosuna gider.
+Hedef web-site oturumu, cURL ve reCAPTCHA yolu bu sürümde **tamamen kaldırıldı**;
+ikinci bir yedek yol yoktur.
 
 ## Sıra ve yuvalar
 
@@ -27,7 +27,6 @@ kullanılması bu nedenle kasıtlıdır.
 ## Ortam değişkenleri
 
 ```env
-TARGET_AGENT_ONLY=true
 FLEET_ENABLED=true
 GROQ_API_KEY=...
 GROQ_API_KEY_2=...
@@ -97,15 +96,66 @@ Ek yetenekler:
 - Görev-bazlı sanal modeller (`config/models.yaml`): `fleet` (dengeli), `web` (canlı arama), `fast` (`/hizli`), `deep` (`/derin`), `code` (`/kod`), `vision` (multimodal `image_url` / Telegram fotoğraf analizi).
 - `POST /v1/audio/transcriptions`: Groq Whisper (`whisper-large-v3-turbo`, `groq-1` → `groq-2` failover); Telegram sesli notları otomatik yazıya dökülüp özetlenir.
 - Telegram komuta merkezi: `/depo` canlı komuta kartı (inline butonlar), son 6 tur kayan sohbet hafızası (`/yeni` ile sıfırlama), `/kisalt`, `/cevir`, `/hizli`, `/derin`, `/kod`, `/oku <url>`, `/not`, `/takip`, `/web`, `/kullanim`, fotoğraf ve `.txt/.log/.md/.csv` analizi.
-- Kalıcılık: `AUTOPILOT_STATE_DIR` tanımlıysa `/v1/ask` günlük kotası (`ask_budget.json`), `/takip` (`briefings.json`) ve `/not` (`notes.json`) restart sonrası korunur.
+- Kalıcılık: `/v1/ask` günlük kotası (`ask_budget.json`), `/takip` (`briefings.json`), `/not` (`notes.json`) ve sağlayıcı günlük kotası (`fleet_quota.json`) `STATE_DIR` altına yazılır. `STATE_DIR` boş bırakılırsa `/tmp/apiwrapper-state` kullanılır — o da süreçle birlikte gider, gerçek kalıcılık için Render'da disk bağlayın.
 
 Ortak 8.192 çıktı-token ve 240.000 karakter prompt zarfı, model sınırı
 farklarının failover sırasında 400 üretmesini önler. Sağlayıcı kendi tavanını
 daha düşük tutuyorsa (NVIDIA NIM: `max_tokens` 1..4096) gerçek tavan ikisinin
 küçüğüdür — `output_cap()`. Model kimlikleri, bağlam/çıktı sınırları ve ücretsiz
-katman kotaları: [`MODELS.md`](MODELS.md). Provider başına kod
-varsayılanları Groq 10, NVIDIA 5, Cloudflare 10, Gemini 5 RPM'dir; bilinmeyen
-sağlayıcı fallback'i 20 RPM'dir. Bunlar Render Environment'a ayrıca girilmez.
+katman kotaları: [`MODELS.md`](MODELS.md) §5.
+
+## Kapasite, kota ve eşzamanlılık
+
+Filo yalnız "hangi sağlayıcı ayakta" sorusunu değil, "kota kaldı mı" sorusunu da
+yanıtlar. Üç ayrı fren vardır ve üçü de env ile ayarlanır:
+
+| Ayar | Ne yapar | Varsayılan |
+|---|---|---|
+| `<SAĞLAYICI>_RPM_PER_SLOT` | Yuva başına **dakikalık** istek tavanı (kayan 60 sn pencere) | Groq 20 · NVIDIA 20 · Cloudflare 10 · Gemini 10 · OpenRouter 15 |
+| `<SAĞLAYICI>_DAILY_PER_SLOT` | **Anahtar** başına günlük istek tavanı (0 = tavan yok) | Groq 1000 · NVIDIA 0 · Cloudflare 0 · Gemini 500 · OpenRouter 50 |
+| `FLEET_CONCURRENCY_PER_SLOT` | Aynı yuvaya eşzamanlı akış tavanı (0 = sınırsız) | 3 |
+| `FLEET_MAX_ATTEMPTS_PER_REQUEST` | Tek istemci isteği için en fazla sağlayıcı/model denemesi | 6 |
+
+Dakikalık tavan aşılınca yuva kısa süre cooldown'a girer ve sıradaki yuva denenir.
+Günlük tavan dolduğunda yuva **gün bitene kadar** atlanır. Tüm yuvalar günlük
+tavandaysa API `502` değil **`429`** döner ve `retry-after` başlığı UTC gece
+yarısına kalan saniyeyi verir — istemci "birazdan tekrar dene" diye boşuna
+dönmez.
+
+Sayılar anahtar başına tutulur, yuva adına göre değil: iki yuva aynı API
+anahtarını paylaşıyorsa sağlayıcı da tek kota uygular. Bu yüzden defter anahtarın
+SHA-256 parmak izini (`k_1a2b3c4d5e6f`) kullanır; **dosyada ham anahtar yoktur**.
+Defter `STATE_DIR/fleet_quota.json` dosyasına atomik yazılır. `STATE_DIR` boşsa
+kod `/tmp/apiwrapper-state` kullanır: Render free planı uyuduğunda `/tmp` de
+gider, yani **gerçek** kalıcılık için disk bağlı bir yol gerekir; `/tmp` en azından
+uyanış/uyku döngüsü içindeki restart'larda sayacı korur.
+
+**Deneme bütçesi neden gerekli?** Katalog 26 model içeriyor. Bütçe olmadan,
+tüm yuvalar bozukken **tek** istemci isteği 26 upstream çağrısı yapıyordu (canlı
+denemede ölçüldü): dakikalık kota tek istekte tükeniyor, istemci yine cevap
+alamıyordu. Artık istek en fazla `FLEET_MAX_ATTEMPTS_PER_REQUEST` deneme yapar.
+Aynı denemede **boş akış** (HTTP 200 + görünür metin yok) dönen yuva bugünkü
+sayacına yazar; `3` boş akıştan sonra o yuva gün içinde bir daha denenmez
+(`quarantined` alanı panelde görünür). Reasoning modeli `max_tokens` ile
+kesildiğinde tipik olan bu durum, aksi hâlde her istekte tekrar tekrar
+deneniyordu.
+
+**Hata kodu seçimi:** hiçbir yuva cevap veremediğinde dönen kod, hatanın
+türüne bağlıdır. Sağlayıcılar bizi **reddettiyse** (401/403/404/429 — hepsi
+cooldown'da veya günlük tavanda) cevap `429` + `retry-after` olur: istemci ne
+zaman tekrar deneyeceğini bilir. Altyapı gerçekten arızalıysa (5xx veya ağ
+hatası) `502` döner. Böylece "kota dolu" ile "sağlayıcı çöktü" ayrılır.
+
+Bağlantı yönetimi: tüm yuvalar tek `httpx.AsyncClient` havuzunu paylaşır
+(`FLEET_MAX_CONNECTIONS=32`, `FLEET_MAX_KEEPALIVE_CONNECTIONS=16`). Zaman aşımı
+istek başına verildiği için yuvalar farklı `timeout` ile aynı havuzu kullanabilir;
+havuzu kapanışta router kapatır.
+
+Panelde görünenler: `GET /v1/admin/providers` yanıtındaki her yuva için
+`daily_used`, `daily_cap`, `daily_remaining`, `daily_exhausted`,
+`daily_reset_in_seconds`, `concurrency_limit` alanları; ayrıca `/metrics`
+üzerinde `apiwrapper_fleet_daily_attempts` ve `apiwrapper_fleet_daily_cap`
+göstergeleri. Telegram `/kullanim` ve `/saglayicilar` bu alanları gösterir.
 
 Anahtar veya model boşsa ilgili yuva kurulmaz. Cloudflare'da key ve Account ID
 aynı hesaba ait olmalıdır. Gemini kotası API key'den çok Google Cloud projesi ve
@@ -152,17 +202,27 @@ kullandığından Telegram'ın kullandığı `WRAPPER_API_KEY` yetkisi gerekir.
 Shell'de doğrulama gerekiyorsa:
 
 ```bash
-python scripts/verify_fleet.py
+python scripts/verify_fleet.py            # tüm yuvaları gerçek istekle dene
+python scripts/verify_fleet.py --status   # ağa çıkmadan cooldown + günlük kota
+python scripts/verify_fleet.py --json     # makine okunur çıktı (CI)
+python scripts/verify_fleet.py --name groq-1 --route
+python scripts/test_client.py             # uçtan uca duman testi
 ```
 
-Bağımlılık ağacını yeniden üretmek için:
+`--status` hiç istek atmaz: hangi yuva hazır, cooldown ne kadar, günlük tavan ne
+durumda. `--route` ayrıca `model=fleet` yolunu dener — yuvalar sağlamken
+yönlendirme bozuk olabileceği için ikisi ayrı ölçülür. Çıkış kodu `0` sağlıklı,
+`1` en az bir yuva hatalı, `2` hiç yuva yapılandırılmamış.
+
+Yönetim ucuyla kota harcamadan yapılandırma bakışı:
 
 ```bash
-python scripts/generate_architecture.py
+curl -X POST -H "Authorization: Bearer $WRAPPER_API_KEY" \
+  "$BASE/v1/admin/providers/test?dry_run=true"
 ```
 
-Merkez artefakt `architecture.svg`, kaynak ağ `architecture.dot` dosyasıdır.
-Referans araç: [pydeps](https://github.com/thebjorn/pydeps).
+`dry_run=true` yalnız hangi yuvanın hangi modelle ve hangi günlük tavanla
+planlandığını döner; ağa çıkmaz.
 
 ## Seçilebilir metin kataloğu
 
@@ -202,7 +262,7 @@ Dağıtımdan sonra hem model listesi hem gerçek chat/stream akışı doğrulan
 
 ## Dış istemci anahtarları ve sınırlar
 
-`API_KEYS` sohbet, model listesi, ses, ask, admin ve otopilot uçlarında geçerlidir.
+`API_KEYS` sohbet, model listesi, ses, ask ve admin uçlarında geçerlidir.
 Bu anahtar yönetici yetkisi de taşır; yalnız güvendiğiniz istemcilerde kullanın ve
 sızarsa değiştirin. `ASK_API_KEYS` ayrıca tanımlanırsa yalnız `/v1/ask` ve
 `/ask` için geçerlidir. Mevcut istemciler için yeni bir chat anahtarı gerekmez.

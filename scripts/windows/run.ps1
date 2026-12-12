@@ -53,12 +53,9 @@ if (-not (Test-Path $VenvPython)) {
 if (-not $SkipInstall) {
     Write-Host "Bagimliliklar yukleniyor..." -ForegroundColor Cyan
     & $VenvPython -m pip install --upgrade pip --quiet
-    # dev ekstrasi pytest/respx/ruff/mypy, browser ekstrasi Enterprise CAPTCHA
-    # icin Playwright icerir. Tek dogru yer .venv oldugu icin birlikte kurulur.
-    & $VenvPython -m pip install -e ".[dev,tokens,browser]" --quiet
+    # dev ekstrasi pytest/respx/ruff/mypy; tarayici yigini bu surumde yok.
+    & $VenvPython -m pip install -e ".[dev,tokens]" --quiet
     if ($LASTEXITCODE -ne 0) { Write-Host "Kurulum basarisiz." -ForegroundColor Red; exit 1 }
-    & $VenvPython -m playwright install chromium
-    if ($LASTEXITCODE -ne 0) { Write-Host "Chromium kurulumu basarisiz." -ForegroundColor Red; exit 1 }
 }
 
 # --- .env kontrolu -----------------------------------------------------------
@@ -66,11 +63,9 @@ if (-not (Test-Path ".env")) {
     Copy-Item ".env.example" ".env"
     Write-Host ""
     Write-Host ".env olusturuldu. Devam etmeden once doldurun:" -ForegroundColor Yellow
-    Write-Host "  TARGET_DOMAIN            = hedef domain (semasiz)" -ForegroundColor Yellow
-    Write-Host "  UPSTREAM_COOKIE          = tarayicidan aldiginiz ham Cookie" -ForegroundColor Yellow
-    Write-Host "  UPSTREAM_RECAPTCHA_FIELD = recaptchaV3Token" -ForegroundColor Yellow
-    Write-Host "  RECAPTCHA_PROVIDER       = static (token'i setup-from-curl.ps1 cURL'den yazar)" -ForegroundColor Yellow
-    Write-Host "  config\models.yaml       = Max upstream_id hazir" -ForegroundColor Yellow
+    Write-Host "  API_KEYS                 = en az bir yerel anahtar" -ForegroundColor Yellow
+    Write-Host "  GROQ_API_KEY             = ucretsiz filo anahtari (biri yeterli)" -ForegroundColor Yellow
+    Write-Host "  NVIDIA_API_KEY / CLOUDFLARE_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY" -ForegroundColor Yellow
     Write-Host ""
     notepad .env
     Read-Host "Duzenlemeyi bitirince Enter'a basin"

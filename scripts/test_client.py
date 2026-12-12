@@ -1,12 +1,10 @@
 """Yerel API'yi uçtan uca doğrulayan elle çalıştırılabilir istemci.
 
 Kullanım:
-    # 1) (opsiyonel) sahte upstream
-    python scripts/mock_upstream.py &
-    # 2) servis
+    # 1) servis (ücretsiz filo anahtarı .env'de olmalı)
     make run &
-    # 3) doğrulama
-    python scripts/test_client.py --model gpt-4o-mini
+    # 2) doğrulama
+    python scripts/test_client.py --model fleet
 
 Ortam değişkenleri: BASE_URL (vars. http://127.0.0.1:8000/v1), API_KEY.
 """
@@ -71,21 +69,17 @@ def main() -> int:
     check("model listesi dolu", bool(ids), str(ids))
     model = args.model or (ids[0] if ids else "")
 
-    # 1b) upstream kimlik teşhisi
-    print("\n[1b] GET /admin/auth (upstream kimlik teşhisi)")
+    # 1b) filo sağlığı
+    print("\n[1b] GET /admin/providers (filo sağlığı)")
     try:
-        diag = request("/admin/auth")
-        token = diag.get("token", {})
-        if diag.get("authorization_header_will_be_sent"):
-            check("Authorization başlığı gönderilecek", True,
-                  f"kaynak={diag.get('source')}, jwt={token.get('is_jwt')}, "
-                  f"kalan={token.get('expires_in_seconds')}s")
-            check("token süresi dolmamış", not token.get("expired"))
-        else:
-            print(f"{DIM}    Authorization gönderilmiyor "
-                  f"(cookie/token yapılandırılmamış olabilir){RESET}")
+        diag = request("/admin/providers")
+        providers = diag.get("providers", [])
+        ready = [p for p in providers if p.get("available")]
+        check("en az bir yuva hazır", bool(ready), f"{len(ready)}/{len(providers)}")
+        for item in ready[:4]:
+            print(f"{DIM}    {item['name']}: {item.get('model')}{RESET}")
     except urllib.error.HTTPError as exc:
-        print(f"{DIM}    /admin/auth kullanılamadı: HTTP {exc.code}{RESET}")
+        print(f"{DIM}    /admin/providers kullanılamadı: HTTP {exc.code}{RESET}")
 
     # 2) non-stream
     print("\n[2] POST /chat/completions (stream=false)")
@@ -141,7 +135,7 @@ def main() -> int:
     check("ilk chunk role=assistant",
           bool(chunks) and chunks[0]["choices"][0]["delta"].get("role") == "assistant")
     if stream_error is not None:
-        # HTTP 200 ile başlayan SSE içindeki upstream hatasını "boş cevap" gibi
+        # HTTP 200 ile başlayan SSE içindeki sağlayıcı hatasını "boş cevap" gibi
         # göstermemek için asıl kod ve mesajı doğrudan yüzeye çıkar.
         check("stream sırasında hata yok", False,
               json.dumps(stream_error, ensure_ascii=False))

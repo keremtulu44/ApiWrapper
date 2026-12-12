@@ -39,7 +39,6 @@ class _CaptureFleetProvider(BaseProvider):
 def test_ask_emits_80pct_alert_once_and_applies_output_cap() -> None:
     app = create_app(
         make_settings(
-            target_agent_only=True,
             fleet_enabled=True,
             models_file="config/models.yaml",
             groq_api_key="g1",
@@ -79,7 +78,6 @@ def test_ask_emits_80pct_alert_once_and_applies_output_cap() -> None:
 def test_audio_transcriptions_fails_over_to_second_groq_key() -> None:
     app = create_app(
         make_settings(
-            target_agent_only=True,
             fleet_enabled=True,
             models_file="config/models.yaml",
             groq_api_key="g1",
@@ -319,7 +317,8 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
                             "configured": True,
                             "available": True,
                             "cooldown_seconds": 0,
-                            "daily_attempts": 3,
+                            "daily_used": 3,
+                            "daily_cap": 1000,
                             "successes": 66,
                             "failures": 8,
                         }
@@ -347,7 +346,7 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
         wrapper_api_key="wrap-key",
         wrapper_base_url="https://wrapper.test",
         telegram_allowed_chat_ids="42",
-        autopilot_state_dir=str(tmp_path),
+        state_dir=str(tmp_path),
     )
     async with (
         httpx.AsyncClient(transport=httpx.MockTransport(telegram_handler)) as telegram,
@@ -407,7 +406,9 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
     assert len(acks) == 7
     texts = [str(m.get("text") or "") for m in sent]
     assert any("Ücretsiz sağlayıcı filosu" in t for t in texts)
-    assert any("bugün 3 deneme · toplam başarı 66 · toplam hata 8" in t for t in texts)
+    assert any(
+        "bugün 3/1000 · toplam başarı 66 · toplam hata 8" in t for t in texts
+    )
     assert any("API Deposu Günlük Kullanım Özeti" in t for t in texts)
     assert any("Otomatik /web Brifingi" in t for t in texts)
     assert any("Kişisel Not Kasası" in t for t in texts)
@@ -417,3 +418,42 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
         assert "**" not in str(msg.get("text") or "")
         assert "`/" not in str(msg.get("text") or "")
 
+
+
+@pytest.mark.asyncio
+async def test_second_poller_gets_409_and_warns_once_without_spinning() -> None:
+    """Aynı token iki süreçte: 409 ayrı olayla loglanır, saniyede bir dönmez.
+
+    Dağıtım denetiminde bulundu: gömülü bot (web servisi) ile ayrı
+    `Dockerfile.telegram` worker'ı aynı token'ı kullanırsa ikisi de "çalışıyor"
+    görünür, komutlar rastgele birine gider.
+    """
+    calls = {"n": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if "getUpdates" in str(request.url):
+            calls["n"] += 1
+            return httpx.Response(409, json={"ok": False, "error_code": 409,
+                                             "description": "Conflict"})
+        return httpx.Response(200, json={"ok": True, "result": None})
+
+    telegram = httpx.AsyncClient(base_url="https://telegram.test",
+                                 transport=httpx.MockTransport(handler))
+    wrapper = httpx.AsyncClient(base_url="http://wrapper.test",
+                                transport=httpx.MockTransport(handler))
+    settings = TelegramSettings(
+        _env_file=None,
+        telegram_bot_token="123:abc",
+        wrapper_base_url="http://wrapper.test",
+        wrapper_api_key="k",
+        state_dir="",
+    )
+    bot = TelegramBot(settings, telegram, wrapper)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        await bot.poll_once(None)
+
+    assert "conflict" in str(excinfo.value).lower()
+    assert calls["n"] == 1
+    await telegram.aclose()
+    await wrapper.aclose()

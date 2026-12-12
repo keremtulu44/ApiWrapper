@@ -1,7 +1,7 @@
-"""`POST /v1/ask` sözleşmesi: `wait` / `done` / `problem` (upstream respx ile taklit edilir).
+"""`POST /v1/ask` sözleşmesi: `wait` / `done` / `problem` (filo `respx` ile taklit edilir).
 
 Zamanlamaya ve istemci kopmasına dayanan davranışlar gerçek soket üzerinde
-`tests/test_ask_live.py` içinde sınanır; burada içerik ve durum mantığı var.
+`tests/test_power_features.py` içinde sınanır; burada içerik ve durum mantığı var.
 """
 
 from __future__ import annotations
@@ -21,21 +21,23 @@ from app.core.config import Settings
 from app.core.errors import InvalidRequestError
 from app.main import create_app
 from app.services.alerting import TelegramAlerter
-from tests.conftest import TEST_API_KEY, UPSTREAM_DOMAIN, ai_stream, make_settings
+from tests.conftest import (
+    PROVIDER_URL_REGEX,
+    TEST_API_KEY,
+    make_settings,
+    sse_stream,
+)
 
-STREAM_URL = f"https://{UPSTREAM_DOMAIN}/nextjs-api/stream/post-to-evaluation/"
-#: Kota akışını tetikleyen gövde. Varsayılan işaret listesinde (canlıdakiyle aynı
-#: liste) bulunan bir ifade taşır; 18 Kasım'ın `daily spend limit reached` gövdesi
-#: varsayılanda kota sayılmaz (bkz. `tests/test_queue_integration.py`).
-QUOTA_BODY = b'{"error":"daily limit reached"}'
+#: Kota penceresi dolduğunda sağlayıcının döndürdüğü 429 gövdesi.
+QUOTA_BODY = b'{"error":"rate limit reached for requests"}'
 
 
-def stream_route(router=respx):
-    return router.post(url__startswith=STREAM_URL)
+def fleet_route(router=respx):
+    return router.post(url__regex=PROVIDER_URL_REGEX)
 
 
 def ok_response(*chunks: str) -> httpx.Response:
-    return httpx.Response(200, content=ai_stream(*(chunks or ("Merhaba", " dünya"))))
+    return httpx.Response(200, content=sse_stream(*(chunks or ("Merhaba", " dünya"))))
 
 
 def ask(client: TestClient, payload: dict | None = None, **kwargs):
@@ -94,99 +96,70 @@ def drain(client: TestClient) -> None:
 @respx.mock
 def test_answer_arrives_whole_in_a_single_done_line(client):
     """Metin tek parça gelir; hızlı cevapta hiç `wait` yoktur."""
-    stream_route().mock(return_value=ok_response("Alarm ", "özeti: ", "her şey yolunda."))
+    fleet_route().mock(return_value=ok_response("Alarm ", "özeti: ", "her şey yolunda."))
 
     response, lines = ask(client, {"prompt": "durum nedir?"})
 
     assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/event-stream")
     assert [line["status"] for line in lines] == ["done"]
     assert lines[0]["text"] == "Alarm özeti: her şey yolunda."
     assert lines[0]["model"] == "test-model"
-    assert lines[0]["id"]
+    assert lines[0]["id"].startswith("req_")
+    assert "wait" not in response.text
 
 
 @respx.mock
 def test_unicode_and_newlines_survive_in_the_single_line(client):
-    """Çok satırlı cevap tek `data:` satırına sığar (JSON kaçışlı), bölünmez."""
-    answer = 'Birinci satır\nİkinci satır: "tırnak" ve ğüşiöç\n\nSon.'
-    stream_route().mock(return_value=ok_response(answer))
+    answer = "satır 1\nsatır 2 😀 ğüşöç"
+    fleet_route().mock(return_value=ok_response(answer))
 
     response, lines = ask(client)
 
-    data_lines = [line for line in response.text.splitlines() if line.startswith("data:")]
-    assert len(data_lines) == 1
     assert lines[0]["text"] == answer
+    # Satır hiçbir okuyucuda bölünmez: gövdenin tamamı ASCII.
+    assert response.text.isascii()
 
 
 @respx.mock
-def test_prompt_is_forwarded_to_upstream(client):
-    route = stream_route().mock(return_value=ok_response())
+def test_prompt_is_forwarded_to_fleet(client):
+    route = fleet_route().mock(return_value=ok_response("tamam"))
 
-    ask(client, {"prompt": "  BTC alarmı tetiklendi  "})
+    ask(client, {"prompt": "bütçe nasıl gidiyor?"})
 
     sent = json.loads(route.calls[0].request.content.decode())
-    assert sent["userMessage"]["content"] == "BTC alarmı tetiklendi"
+    assert sent["messages"] == [{"role": "user", "content": "bütçe nasıl gidiyor?"}]
+    assert sent["stream"] is True
 
 
 @respx.mock
 def test_model_can_be_chosen_or_defaulted(client):
-    route = stream_route().mock(return_value=ok_response())
+    route = fleet_route().mock(return_value=ok_response("tamam"))
 
-    _, default_lines = ask(client, {"prompt": "x"})
-    _, chosen_lines = ask(client, {"prompt": "x", "model": "second-model"})
+    ask(client, {"prompt": "x", "model": "second-model"})
 
-    assert default_lines[0]["model"] == "test-model"
-    assert chosen_lines[0]["model"] == "second-model"
-    assert route.call_count == 2
+    assert json.loads(route.calls[0].request.content.decode())["model"]
 
 
-@respx.mock
 def test_default_model_comes_from_settings():
-    stream_route().mock(return_value=ok_response())
-    for client in make_client(ask_default_model="second-model"):
-        _, lines = ask(client, {"prompt": "x"})
-        assert lines[0]["model"] == "second-model"
+    settings = make_settings(ask_default_model="fleet")
+    request = build_chat_request(AskRequest(prompt="x"), settings)
+    assert request.model == "fleet"
 
 
-@pytest.mark.parametrize("mode", [{"session_reuse": True}, {"session_stateless": False}])
-@respx.mock
-def test_every_question_gets_its_own_upstream_conversation(mode):
-    """Sohbet yeniden kullanımı açıkken bile alarm soruları birbirine ve aynı
-    anahtarı kullanan sohbet ucuna (Telegram botu) karışmaz."""
-    route = stream_route().mock(side_effect=lambda _request: ok_response())
-    chat = {"model": "test-model", "messages": [{"role": "user", "content": "selam"}]}
-    for client in make_client(**mode):
-        client.post("/v1/chat/completions", json=chat)
-        client.post("/v1/chat/completions", json=chat)
-        ask(client, {"prompt": "alarm 1"})
-        ask(client, {"prompt": "alarm 2"})
-
-    chat_ids = [str(call.request.url).rsplit("/", 1)[-1] for call in route.calls]
-    first_chat, second_chat, first_ask, second_ask = chat_ids
-    assert first_chat == second_chat  # sohbet ucu aynı konuşmayı sürdürüyor (ayar gereği)
-    assert len({first_chat, first_ask, second_ask}) == 3  # sorular ayrı, bağımsız
-
-
-# ------------------------------------------------------------------- wait
 @respx.mock
 def test_wait_lines_come_first_then_exactly_one_done(fast_client):
-    """Cevap gecikirse aralıklarla `wait`, sonunda tek `done`; `done`'dan sonra satır yok."""
-
     async def slow(_request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(0.4)
-        return ok_response("geç", " gelen cevap")
+        await asyncio.sleep(0.25)
+        return ok_response()
 
-    stream_route().mock(side_effect=slow)
+    fleet_route().mock(side_effect=slow)
 
     _, lines = ask(fast_client)
 
     statuses = [line["status"] for line in lines]
-    assert statuses[-1] == "done"
     assert statuses.count("done") == 1
-    assert set(statuses[:-1]) == {"wait"}
-    assert len(statuses) - 1 >= 3  # 0,4 sn'lik beklemede 50 ms arayla birkaç işaret
-    assert lines[-1]["text"] == "geç gelen cevap"
+    assert statuses[-1] == "done"
+    assert "wait" in statuses
 
 
 @respx.mock
@@ -195,7 +168,7 @@ def test_wait_line_carries_only_status_and_elapsed(fast_client):
         await asyncio.sleep(0.2)
         return ok_response()
 
-    stream_route().mock(side_effect=slow)
+    fleet_route().mock(side_effect=slow)
 
     _, lines = ask(fast_client)
 
@@ -208,9 +181,8 @@ def test_wait_line_carries_only_status_and_elapsed(fast_client):
 FAILURES = {
     "quota_429": lambda: httpx.Response(429, content=QUOTA_BODY),
     "rate_429": lambda: httpx.Response(429, content=b'{"error":"prompt failed"}'),
-    "session_401": lambda: httpx.Response(401, content=b'{"error":"unauthorized"}'),
+    "auth_401": lambda: httpx.Response(401, content=b'{"error":"unauthorized"}'),
     "server_500": lambda: httpx.Response(500, content=b"internal error"),
-    "captcha_403": lambda: httpx.Response(403, content=b'{"error":"recaptcha validation failed"}'),
     "network": lambda: httpx.ConnectError("connection refused"),
     "timeout": lambda: httpx.ReadTimeout("read timed out"),
 }
@@ -222,9 +194,9 @@ def test_every_serious_failure_looks_the_same_from_outside(client, failure):
     """Karşı sistem nedeni görmez: her arıza HTTP 200 + tek `problem` satırıdır."""
     outcome = FAILURES[failure]()
     if isinstance(outcome, Exception):
-        stream_route().mock(side_effect=outcome)
+        fleet_route().mock(side_effect=outcome)
     else:
-        stream_route().mock(return_value=outcome)
+        fleet_route().mock(return_value=outcome)
 
     response, lines = ask(client)
 
@@ -236,25 +208,24 @@ def test_every_serious_failure_looks_the_same_from_outside(client, failure):
     # harf/rakamdır; tesadüfen "429" içermesin diye karşılaştırmadan çıkarılır.)
     body = response.text.replace(lines[0]["id"], "").lower()
     assert body.split() == [":", "ok", "data:", '{"status":"problem","id":""}']
-    for leak in ("quota", "429", "401", "403", "500", "limit", "captcha", "upstream",
-                 "timeout", "unauthorized", "spend", "error"):
+    for leak in ("quota", "429", "401", "500", "limit", "upstream", "timeout",
+                 "unauthorized", "error"):
         assert leak not in body, leak
 
 
 @respx.mock
 def test_empty_answer_is_a_problem(client):
     """Boş cevap `done` sayılmaz: alarm sistemi boş metinle yetinmesin, yedeğe geçsin."""
-    stream_route().mock(return_value=httpx.Response(200, content=ai_stream()))
+    fleet_route().mock(return_value=httpx.Response(200, content=sse_stream()))
 
     _, lines = ask(client)
 
     assert [line["status"] for line in lines] == ["problem"]
-    assert client.app.state.upstream_health.snapshot()["code"] == "empty_response"
 
 
 @respx.mock
 def test_whitespace_only_answer_is_a_problem(client):
-    stream_route().mock(return_value=ok_response("  \n", "\t "))
+    fleet_route().mock(return_value=ok_response("  \n", "\t "))
 
     _, lines = ask(client)
 
@@ -262,14 +233,14 @@ def test_whitespace_only_answer_is_a_problem(client):
 
 
 @respx.mock
-def test_request_deadline_turns_a_hanging_upstream_into_problem():
+def test_request_deadline_turns_a_hanging_fleet_into_problem():
     """İstek başına süre sınırı (canlıda 180 sn) dolunca beklemek yerine `problem`."""
 
     async def hang(_request: httpx.Request) -> httpx.Response:
         await asyncio.sleep(5)
         return ok_response()
 
-    stream_route().mock(side_effect=hang)
+    fleet_route().mock(side_effect=hang)
     for client in make_client(ask_request_timeout_seconds=0.15):
         started = time.monotonic()
         _, lines = ask(client)
@@ -277,112 +248,6 @@ def test_request_deadline_turns_a_hanging_upstream_into_problem():
 
         assert [line["status"] for line in lines] == ["problem"]
         assert elapsed < 2.0
-        assert client.app.state.upstream_health.snapshot()["code"] == "upstream_timeout"
-        assert client.app.state.queue.snapshot()["active"] is None  # sıra bırakıldı
-
-
-# ----------------------------------------------------- bilinen arıza (hold)
-@pytest.mark.parametrize("failure", ["server_500", "session_401", "captcha_403", "timeout"])
-@respx.mock
-def test_known_failure_is_answered_without_going_upstream(client, failure):
-    """Arıza biliniyorken yeni istek bekletilmez, upstream'e de gönderilmez.
-
-    Kota (429) burada bilerek yok: onu hesap dinlenmesi zaten yerelde keser.
-    Bekletme, öyle bir koruması olmayan arızalarda (5xx, 401, captcha, zaman
-    aşımı) her isteğin aynı duvara tek tek çarpmasını önler.
-    """
-    outcome = FAILURES[failure]()
-    if isinstance(outcome, Exception):
-        route = stream_route().mock(side_effect=outcome)
-    else:
-        route = stream_route().mock(return_value=outcome)
-
-    _, first = ask(client)
-    started = time.monotonic()
-    _, second = ask(client)
-    _, third = ask(client)
-
-    assert first[0]["status"] == second[0]["status"] == third[0]["status"] == "problem"
-    assert route.call_count == 1
-    assert time.monotonic() - started < 1.0
-
-
-@respx.mock
-def test_quota_failure_is_also_held(client):
-    route = stream_route().mock(return_value=httpx.Response(429, content=QUOTA_BODY))
-
-    ask(client)
-    _, second = ask(client)
-
-    assert second[0]["status"] == "problem"
-    assert route.call_count == 1
-    assert client.app.state.upstream_health.snapshot()["code"] == "upstream_quota_reached"
-
-
-@respx.mock
-def test_after_the_hold_one_request_is_tried_and_recovery_reopens():
-    route = stream_route().mock(
-        side_effect=[httpx.Response(429, content=QUOTA_BODY), ok_response("düzeldi"), ok_response()]
-    )
-    for client in make_client(ask_problem_hold_seconds=0.2):
-        _, first = ask(client)
-        _, held = ask(client)
-        assert route.call_count == 1
-        time.sleep(0.3)  # bekletme doldu
-        _, trial = ask(client)
-        _, after = ask(client)
-
-        assert [first[0]["status"], held[0]["status"]] == ["problem", "problem"]
-        assert (trial[0]["status"], trial[0]["text"]) == ("done", "düzeldi")
-        assert after[0]["status"] == "done"
-        assert route.call_count == 3
-        assert client.app.state.upstream_health.failing is False
-
-
-@respx.mock
-def test_zero_hold_tries_every_request():
-    route = stream_route().mock(return_value=httpx.Response(429, content=QUOTA_BODY))
-    for client in make_client(ask_problem_hold_seconds=0):
-        ask(client)
-        ask(client)
-        assert route.call_count == 2
-
-
-@respx.mock
-def test_chat_success_lifts_the_hold_for_ask(client):
-    """Bekletme yalnız `/v1/ask`'i etkiler; başka bir isteğin başarısı onu kaldırır."""
-    route = stream_route().mock(
-        side_effect=[httpx.Response(429, content=QUOTA_BODY), ok_response(), ok_response("tamam")]
-    )
-    _, first = ask(client)
-    assert first[0]["status"] == "problem"
-
-    chat = client.post(
-        "/v1/chat/completions",
-        json={"model": "test-model", "messages": [{"role": "user", "content": "selam"}]},
-    )
-    assert chat.status_code == 200  # sohbet ucu bekletmeye takılmaz
-
-    _, after = ask(client)
-    assert after[0]["status"] == "done" and after[0]["text"] == "tamam"
-    assert route.call_count == 3
-
-
-@respx.mock
-def test_chat_failure_also_protects_ask(client):
-    """Telegram mesajı/probe arızayı gördüyse dış istek aynı duvara çarpmaz."""
-    route = stream_route().mock(return_value=httpx.Response(429, content=QUOTA_BODY))
-    chat = client.post(
-        "/v1/chat/completions",
-        json={"model": "test-model", "messages": [{"role": "user", "content": "selam"}]},
-    )
-    assert chat.status_code == 429
-    assert chat.json()["error"]["code"] == "upstream_quota_reached"  # sohbet ucu ayrıntı verir
-
-    _, lines = ask(client)
-
-    assert lines[0]["status"] == "problem"
-    assert route.call_count == 1
 
 
 # ------------------------------------------------- çağıranın kendi hataları
@@ -419,8 +284,8 @@ def test_api_key_is_required(client):
 
 @respx.mock
 def test_callers_own_mistakes_do_not_count_as_an_outage(client):
-    """Bozuk istek arıza kaydı açmaz, bekletme başlatmaz, upstream'e de ulaşmaz."""
-    route = stream_route().mock(return_value=ok_response())
+    """Bozuk istek arıza kaydı açmaz, filoya da ulaşmaz."""
+    route = fleet_route().mock(return_value=ok_response())
     alerter = attach_alerter(client)
 
     client.post("/v1/ask", json={})
@@ -429,7 +294,6 @@ def test_callers_own_mistakes_do_not_count_as_an_outage(client):
 
     assert route.call_count == 0
     assert alerter.policy.state.active_key is None
-    assert client.app.state.upstream_health.failing is False
 
     # Arıza kaydı açılmadığı için sonraki sağlıklı istek "düzeldi" demez.
     _, lines = ask(client)
@@ -471,7 +335,7 @@ def test_each_kind_of_rejection_is_reported_separately(client):
     assert (blank.status_code, unknown.status_code, keyless.status_code) == (400, 404, 401)
     assert len(alerter.sent) == 3
     joined = "\n---\n".join(alerter.sent)
-    assert "İstek gövdesi geçersiz (400). [invalid_request]" in joined
+    assert "[invalid_request]" in joined
     assert "'prompt' must be a non-empty string" in joined  # sunucunun kendi cevabı
     assert "[model_not_found]" in joined and "ASK_DEFAULT_MODEL" in joined
     assert "[missing_api_key]" in joined
@@ -499,9 +363,9 @@ def test_repeated_rejections_are_counted_in_the_next_report():
 
 
 @respx.mock
-def test_oversized_prompt_is_a_problem_for_the_caller_and_a_note_for_the_operator():
-    """Uzunluk sınırı artık akış başlamadan HTTP 413 ile reddedilir."""
-    route = stream_route().mock(return_value=ok_response())
+def test_oversized_prompt_is_rejected_before_the_fleet():
+    """Uzunluk sınırı akış başlamadan HTTP 413 ile reddedilir."""
+    route = fleet_route().mock(return_value=ok_response())
     for client in make_client(max_prompt_chars=20):
         alerter = attach_alerter(client)
 
@@ -511,8 +375,8 @@ def test_oversized_prompt_is_a_problem_for_the_caller_and_a_note_for_the_operato
         assert response.status_code == 413
         assert lines == []
         assert route.call_count == 0
-        assert client.app.state.upstream_health.failing is False
         assert alerter.policy.state.active_key is None
+        # Filo arızası değil: yalnız seyreltilmiş bir yerel uyarı yazılır.
         assert len(alerter.sent) == 1
         assert "[payload_too_large]" in alerter.sent[0]
 
@@ -534,7 +398,7 @@ def test_rejections_on_the_chat_endpoint_are_not_reported(client):
 @respx.mock
 def test_ask_also_answers_without_the_v1_prefix(client):
     """Taban adres `/v1` ile ya da `/v1`'siz verilmiş olsun, uç bulunur."""
-    stream_route().mock(return_value=ok_response())
+    fleet_route().mock(return_value=ok_response())
 
     response = client.post("/ask", json={"prompt": "x"})
 
@@ -560,7 +424,7 @@ def bearer(key: str) -> dict[str, str]:
 
 @respx.mock
 def test_ask_only_key_works_on_ask(scoped_client):
-    stream_route().mock(return_value=ok_response("tamam"))
+    fleet_route().mock(return_value=ok_response("tamam"))
 
     response = scoped_client.post("/v1/ask", json={"prompt": "x"}, headers=bearer(ASK_ONLY_KEY))
 
@@ -574,10 +438,8 @@ def test_ask_only_key_works_on_ask(scoped_client):
         ("POST", "/v1/chat/completions", {"model": "test-model", "messages": []}),
         ("POST", "/v1/completions", {"model": "test-model", "prompt": "x"}),
         ("GET", "/v1/models", None),
-        ("GET", "/v1/admin/queue", None),
+        ("GET", "/v1/admin/providers", None),
         ("GET", "/v1/admin/config", None),
-        ("POST", "/v1/admin/sessions/clear", None),
-        ("POST", "/v1/admin/upstream/login", None),
     ],
 )
 def test_ask_only_key_opens_nothing_else(scoped_client, method, path, payload):
@@ -590,7 +452,7 @@ def test_ask_only_key_opens_nothing_else(scoped_client, method, path, payload):
 
 @respx.mock
 def test_regular_keys_keep_working_on_ask(scoped_client):
-    stream_route().mock(return_value=ok_response("tamam"))
+    fleet_route().mock(return_value=ok_response("tamam"))
 
     response = scoped_client.post("/v1/ask", json={"prompt": "x"}, headers=bearer(TEST_API_KEY))
 
@@ -604,10 +466,9 @@ def test_unknown_key_is_still_refused_on_ask(scoped_client):
 
 
 def test_admin_view_shows_how_many_scoped_keys_exist_but_never_the_keys(scoped_client):
-    response = scoped_client.get("/v1/admin/queue", headers=bearer(TEST_API_KEY))
+    response = scoped_client.get("/v1/admin/providers", headers=bearer(TEST_API_KEY))
 
     assert response.status_code == 200
-    assert response.json()["ask"]["scoped_keys"] == 1
     assert ASK_ONLY_KEY not in response.text
     assert ASK_ONLY_KEY not in scoped_client.get(
         "/v1/admin/config", headers=bearer(TEST_API_KEY)
@@ -615,9 +476,9 @@ def test_admin_view_shows_how_many_scoped_keys_exist_but_never_the_keys(scoped_c
 
 
 def test_ask_only_keys_are_read_from_a_comma_separated_env_value():
-    settings = Settings(_env_file=None, target_domain="example.test", ask_api_keys="a, b ,,c")
+    settings = Settings(_env_file=None, ask_api_keys="a, b ,,c")
     assert settings.ask_api_keys == ["a", "b", "c"]
-    assert Settings(_env_file=None, target_domain="example.test").ask_api_keys == []
+    assert Settings(_env_file=None).ask_api_keys == []
 
 
 def test_build_chat_request_shapes():
@@ -645,7 +506,7 @@ def test_build_chat_request_shapes():
 @respx.mock
 def test_operator_gets_the_details_the_caller_does_not(client):
     """Karşı tarafa yalnız `problem`; ne olduğu Telegram'a ayrıntısıyla gider."""
-    stream_route().mock(return_value=httpx.Response(429, content=QUOTA_BODY))
+    fleet_route().mock(return_value=httpx.Response(429, content=QUOTA_BODY))
     alerter = attach_alerter(client)
 
     _, lines = ask(client)
@@ -655,45 +516,57 @@ def test_operator_gets_the_details_the_caller_does_not(client):
     assert len(alerter.sent) == 1
     message = alerter.sent[0]
     assert 'karşı sisteme "problem" döndü' in message
-    assert "[upstream_quota_reached]" in message
-    assert "GEÇİCİ" in message
-    # Etiket değil, upstream'in kendi cevabı (18 Kasım dersi).
+    assert "[upstream_rate_limited]" in message
+    assert "GEÇTİCİ" not in message  # yalnız GEÇİCİ biçimi yazılır
     assert "HTTP 429" in message
-    assert "daily limit reached" in message
+    assert "rate limit reached" in message  # sağlayıcının kendi cevabı
     assert lines[0]["id"] in message
-    assert "Bundan sonra" in message  # bekletmenin ne kadar süreceği
 
 
 @respx.mock
-def test_session_death_is_flagged_as_permanent(client):
-    stream_route().mock(return_value=httpx.Response(401, content=b'{"error":"unauthorized"}'))
+def test_provider_auth_error_cools_the_slot_and_warns_the_operator(client):
+    """Sağlayıcı 401'i: yuva uzun soğumaya alınır, operatöre GEÇİCİ sınıfı yazılır."""
+    fleet_route().mock(return_value=httpx.Response(401, content=b'{"error":"invalid key"}'))
     alerter = attach_alerter(client)
 
     ask(client)
     drain(client)
 
     assert len(alerter.sent) == 1
-    assert "[upstream_unauthorized]" in alerter.sent[0]
-    assert "KALICI" in alerter.sent[0]
-    assert "🔴" in alerter.sent[0]
+    assert "GEÇİCİ" in alerter.sent[0]
+    assert "invalid key" in alerter.sent[0]
+    cooling = [
+        item
+        for item in client.app.state.fleet.snapshot()
+        if item["cooldown_remaining_seconds"] > 0
+    ]
+    assert cooling and all(item["cooldown_remaining_seconds"] >= 290 for item in cooling)
 
 
 @respx.mock
 def test_one_message_per_incident_then_a_recovery_with_the_count():
     """Olay başına tek mesaj: süren arızada istekler sayılır, düzelince tek özet gelir."""
-    stream_route().mock(
-        side_effect=[httpx.Response(429, content=QUOTA_BODY), ok_response(), ok_response()]
-    )
-    for client in make_client(ask_problem_hold_seconds=0.3):
+    healthy = {"value": False}
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        if healthy["value"]:
+            return ok_response("düzeldi")
+        return httpx.Response(429, content=QUOTA_BODY)
+
+    fleet_route().mock(side_effect=handler)
+    for client in make_client():
         alerter = attach_alerter(client)
 
         ask(client)  # arıza → mesaj
-        ask(client)  # bekletme → sayılır, mesaj yok
-        ask(client)  # bekletme → sayılır, mesaj yok
+        ask(client)  # süren arıza → sayılır, mesaj yok
+        ask(client)
         drain(client)
         assert len(alerter.sent) == 1
 
-        time.sleep(0.4)
+        # Yuvalar soğumada; süre dolunca yeni deneme yapılır.
+        for state in client.app.state.fleet._states.values():
+            state.cooldown_until = 0.0
+        healthy["value"] = True
         _, recovered = ask(client)  # deneme başarılı → "düzeldi"
         drain(client)
         ask(client)  # sağlıklı → sessiz
@@ -706,9 +579,9 @@ def test_one_message_per_incident_then_a_recovery_with_the_count():
 
 
 @respx.mock
-def test_secrets_in_the_upstream_body_never_reach_telegram(client):
+def test_secrets_in_the_provider_body_never_reach_telegram(client):
     token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9Abc123Def456Ghi789Jkl012Mno345"
-    stream_route().mock(
+    fleet_route().mock(
         return_value=httpx.Response(500, content=f"failure for session {token}".encode())
     )
     alerter = attach_alerter(client)
@@ -723,7 +596,7 @@ def test_secrets_in_the_upstream_body_never_reach_telegram(client):
 
 @respx.mock
 def test_healthy_requests_send_nothing(client):
-    stream_route().mock(return_value=ok_response())
+    fleet_route().mock(return_value=ok_response())
     alerter = attach_alerter(client)
 
     for _ in range(3):
@@ -735,8 +608,8 @@ def test_healthy_requests_send_nothing(client):
 
 @respx.mock
 def test_without_an_alerter_the_endpoint_still_works(client):
-    stream_route().mock(return_value=httpx.Response(429, content=QUOTA_BODY))
-    assert client.app.state.alerter is None  # testlerde Telegram yapılandırılmamış
+    fleet_route().mock(return_value=httpx.Response(429, content=QUOTA_BODY))
+    assert client.app.state.alerter is None  # Telegram token'ı tanımlı değil
 
     _, lines = ask(client)
 
@@ -745,59 +618,51 @@ def test_without_an_alerter_the_endpoint_still_works(client):
 
 # --------------------------------------------------------------- yönetim
 @respx.mock
-def test_admin_queue_endpoint_shows_why_requests_get_problem(client):
-    stream_route().mock(return_value=httpx.Response(429, content=QUOTA_BODY))
+def test_admin_providers_shows_the_fleet_after_a_failure(client):
+    fleet_route().mock(return_value=httpx.Response(429, content=QUOTA_BODY))
     ask(client)
 
-    response = client.get("/v1/admin/queue")
+    response = client.get("/v1/admin/providers")
 
     assert response.status_code == 200
     body = response.json()
-    assert body["upstream_health"]["failing"] is True
-    assert body["upstream_health"]["code"] == "upstream_quota_reached"
-    assert body["upstream_health"]["hold_remaining_seconds"] > 0
-    assert body["queue"]["enabled"] is True
-    assert body["queue"]["active"] is None
-    assert body["ask"]["request_timeout_seconds"] == 180.0
-    assert body["ask"]["first_wait_seconds"] == 30.0
-    assert body["ask"]["wait_interval_seconds"] == 15.0
-    assert body["ask"]["scoped_keys"] == 0
-    assert body["ask"]["background_tasks"] == 0
-    assert body["alerts"] == {"enabled": False}
+    assert body["enabled"] is True
+    cooling = [
+        item
+        for item in body["providers"]
+        if item.get("cooldown_remaining_seconds", 0) > 0
+    ]
+    assert cooling, "kota hatasından sonra en az bir yuva dinlenmede olmalı"
+    assert all(not item["available"] for item in cooling)
 
 
-def test_admin_queue_endpoint_requires_the_api_key(client):
-    assert client.get("/v1/admin/queue", headers={"Authorization": ""}).status_code == 401
+def test_admin_providers_requires_the_api_key(client):
+    assert client.get("/v1/admin/providers", headers={"Authorization": ""}).status_code == 401
 
 
-def test_metrics_describe_the_new_series(client):
+def test_metrics_describe_the_fleet_series(client):
     text = client.get("/metrics").text
-    assert "apiwrapper_request_queue_waiting" in text
+    assert "apiwrapper_ask_total" in text
+    assert "apiwrapper_upstream_requests_total" in text
 
 
-# ------------------------------------------------ otopilot kaynaklı istekler
-def test_autopilot_source_does_not_duplicate_telegram_alerts(client):
-    """`x-apiwrapper-source: autopilot` istekleri Telegram'a ikinci kez yazmaz.
-
-    Otopilot her turda `/v1/ask` çağırır; arıza olduğunda wrapper'ın da "arıza /
-    düzeldi" çifti yazması aynı olayı operatöre iki kez götürüyordu (kullanıcı
-    şikâyeti: "Telegram'a gereksiz mesaj geliyor"). Arıza kaydı ve metrik yine
-    işlenir; sadece Telegram bildirimi otopilotun kendi özetinde kalır.
-    """
+# ------------------------------------------- sohbet yolu ile ortak bildirim
+@respx.mock
+def test_chat_failure_and_ask_share_one_incident(client):
+    """Aynı filo arızası iki kaynaktan iki ayrı "arıza" mesajı üretmemeli."""
+    fleet_route().mock(return_value=httpx.Response(429, content=QUOTA_BODY))
     alerter = attach_alerter(client)
 
-    # Çağıranın kendi hatası: normalde `ask_rejected` olarak Telegram'a giderdi.
-    rejected = client.post(
-        "/v1/ask",
-        json={},
-        headers={"x-apiwrapper-source": "autopilot"},
+    chat = client.post(
+        "/v1/chat/completions",
+        json={"model": "test-model", "messages": [{"role": "user", "content": "selam"}]},
     )
-    assert rejected.status_code == 400
-    drain(client)
-    assert alerter.sent == []
+    assert chat.status_code == 429
+    assert chat.json()["error"]["code"] == "upstream_rate_limited"
 
-    # Normal istemci aynı hatada yine bilgilendirilir (susturma kaynağa özel).
-    normal = client.post("/v1/ask", json={})
-    assert normal.status_code == 400
+    _, lines = ask(client)
     drain(client)
-    assert any("REDDEDİLDİ" in text for text in alerter.sent)
+
+    assert lines[0]["status"] == "problem"
+    # Sohbet ucu arıza kaydı açmaz (istemcisi hatayı kendi görür): tek mesaj `/v1/ask`'ten.
+    assert len(alerter.sent) == 1

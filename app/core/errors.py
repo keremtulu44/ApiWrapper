@@ -128,29 +128,6 @@ class UpstreamQuotaError(UpstreamError):
     code = "upstream_quota_reached"
 
 
-class RecaptchaError(APIWrapperError):
-    status_code = 503
-    err_type = "upstream_error"
-    code = "recaptcha_unavailable"
-
-
-class QueueFullError(RateLimitError):
-    """İstek sırası dolu: yeni istek beklemeye alınmadan reddedildi.
-
-    Upstream arızası değildir; wrapper'ın kendi yük sınırıdır.
-    """
-
-    code = "queue_full"
-
-
-class QueueTimeoutError(APIWrapperError):
-    """İstek, sırası gelmeden izin verilen bekleme süresini doldurdu."""
-
-    status_code = 503
-    err_type = "overloaded_error"
-    code = "queue_timeout"
-
-
 class ClientClosedRequestError(APIWrapperError):
     """İstemci cevabı beklemeden bağlantıyı kapattı; iş iptal edildi.
 
