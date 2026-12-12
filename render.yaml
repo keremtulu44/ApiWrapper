@@ -113,6 +113,8 @@ services:
         sync: false
       - key: TELEGRAM_MODEL
         value: fleet
-      # `/v1/ask` günlük bütçesinin kalıcı yazılacağı klasör (boş = yalnız bellek).
+      # Kalıcı JSON durumunun klasörü. Boş bırakılırsa kod varsayılanı
+      # /tmp/apiwrapper-state kullanılır; Render disk bağlandığında buraya
+      # diskin yolunu yazın (örn. /var/data).
       - key: STATE_DIR
         sync: false

@@ -77,7 +77,7 @@ Yalnız iki şey gerekir: `API_KEYS` ve **en az bir** sağlayıcı anahtarı.
 | `PROVIDER_ORDER` | Yuva sırası; varsayılan `groq-1,nvidia-1,cloudflare-1,gemini-1,groq-2,…`. |
 | `EXA_API_KEY` / `TAVILY_API_KEY` / `SERPER_API_KEY` | `model=web` için; hiçbiri yoksa `web` 503 döner. |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_ALERT_CHAT_ID` | Gömülü bot ve arıza bildirimi (isteğe bağlı). |
-| `STATE_DIR` | `ask_budget.json` gibi küçük durum dosyalarının klasörü (boşsa yalnız bellek). |
+| `STATE_DIR` | `ask_budget.json`, `fleet_quota.json` gibi küçük durum dosyalarının klasörü (boşsa `/tmp/apiwrapper-state`). |
 
 Model kimlikleri koda gömülü değildir: `config/models.yaml` (sanal modeller) ve
 `*_MODEL` / `*_MODEL_2` ortam değişkenleri (gerçek sağlayıcı modelleri) kullanılır.

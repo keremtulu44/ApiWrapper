@@ -31,6 +31,21 @@ for _field in TelegramSettings.model_fields:
 
 TEST_API_KEY = "sk-test-key"
 
+
+@pytest.fixture(autouse=True)
+def _isolated_state_dir(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Her test kendi durum klasörünü kullanır.
+
+    `STATE_DIR` kodda `/tmp/apiwrapper-state` varsayılanına sahip; testler bu
+    dizini paylaşırsa `/v1/ask` günlük sayacı ve filo kota defteri testler
+    arasında birikir ("43/2" gibi anlamsız 429'lar). Testler bu yüzden kendi
+    geçici klasörüne yazar; açıkça `state_dir=...` veren testler etkilenmez.
+    """
+    # Varsayılanı FieldInfo üzerinden değiştirmek işe yaramaz (Pydantic şemayı
+    # sınıf oluşturulurken dondurur); env değişkeni init argümanından sonra
+    # geldiği için açıkça `state_dir=...` veren testler etkilenmez.
+    monkeypatch.setenv("STATE_DIR", str(tmp_path / "state"))
+
 #: Testlerde filo yuvaları sahte anahtarlarla "configured" görünür; gerçek ağa
 #: çıkılmaz (`respx` her testte kullanılır veya `fleet_enabled=False`).
 _FAKE_FLEET_KEYS: dict[str, str] = {

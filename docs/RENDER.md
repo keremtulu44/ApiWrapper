@@ -74,7 +74,7 @@ curl -s -H "Authorization: Bearer $API_KEY" \
 | `default_development_api_key` | `sk-local-dev-key` hâlâ geçerli | Üretim anahtarı gir |
 | `default_model_missing` | Varsayılan model çözülemiyor | `config/models.yaml` / `MODELS_FILE` |
 | `default_upstream_model_placeholder` | Model kimliği `REPLACE_WITH_…` | Gerçek kimlik gir |
-| `state_dir_not_writable` | `STATE_DIR` yazılamıyor | Yolu düzelt ya da boşalt |
+| `state_dir_not_writable` | `STATE_DIR` yazılamıyor (boşsa `/tmp/apiwrapper-state`) | Yolu düzelt ya da boşalt |
 
 `/readyz` **ağa çıkmaz**: sağlayıcı kesintisi readiness'i değiştirmez. Böylece
 geçici bir sağlayıcı arızası Render restart döngüsü oluşturamaz.
@@ -89,7 +89,7 @@ geçici bir sağlayıcı arızası Render restart döngüsü oluşturamaz.
 | 429 `upstream_rate_limited` | Sağlayıcı hız/kota | `GET /v1/admin/providers` → `cooldown_remaining_seconds` |
 | 502 `upstream_failure` | Sağlayıcı 5xx / ağ | `stream_failed` logu, `POST /v1/admin/providers/test` |
 | SSE 200 ama metin yok | Akış içinde sağlayıcı hatası | SSE `error.code` + aynı `request_id`'li log |
-| Restart sonrası sayaçlar sıfır | Bellek içi durum | Beklenen davranış; kalıcılık için `STATE_DIR` |
+| Restart sonrası sayaçlar sıfır | `/tmp` de süreçle gider | Beklenen davranış; gerçek kalıcılık için Render disk bağlayıp `STATE_DIR`'ı o yola verin |
 | İstek uzun sürüyor, sonra cevap | Free sleep / cold start | Servis uyanıyor; loglarda ilk istek gecikmesi |
 | Telegram bildirimi gelmiyor | Token/sohbet yok | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALERT_CHAT_ID` |
 
@@ -112,9 +112,9 @@ Aynı servis içinde gömülü bot vardır; ayrı worker gerekmez.
 | Render'ın yazdığı | Bu servis için anlamı |
 |---|---|
 | 15 dk istek almayan Free servis uyur | Uyanış yeni süreçtir: cooldown'lar ve saatlik sayaçlar sıfırlanır |
-| "Render might restart a Free web service at any time" | Elde olmayan restart kaynağı; `STATE_DIR` yoksa `/v1/ask` günlük sayacı da sıfırlanır |
+| "Render might restart a Free web service at any time" | Elde olmayan restart kaynağı; disk bağlı değilse `/v1/ask` günlük sayacı ve filo kota defteri sıfırlanır (`/tmp` varsayılanı yalnız kısa ömürlü koruma) |
 | Ayda 750 Free saat | 7/24 çalışan tek servis en çok 744 saat kullanır: sığar |
-| Kalıcı disk yok | `STATE_DIR` kalıcı değildir; gerçek kalıcılık için ücretli disk gerekir |
+| Kalıcı disk yok | Varsayılan `STATE_DIR=/tmp/apiwrapper-state` kalıcı değildir; gerçek kalıcılık için ücretli disk gerekir |
 
 ## 8. JSON logları ve SSE hata ayıklama
 

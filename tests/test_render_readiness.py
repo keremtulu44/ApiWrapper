@@ -181,6 +181,22 @@ def test_unwritable_state_dir_is_reported_instead_of_silent_data_loss(tmp_path):
     assert "state_dir_not_writable" in issues
 
 
+def test_empty_state_dir_falls_back_to_tmp_instead_of_memory_only(monkeypatch):
+    """Boş `STATE_DIR` kalıcılığı tamamen kapatmamalı (Render free uykusu)."""
+    from app.core.config import DEFAULT_STATE_DIR
+
+    # `conftest.py` testleri izole etmek için `STATE_DIR` env'ini geçici bir
+    # klasöre çeker; burada env'siz davranışı görmek için onu kaldırıyoruz.
+    monkeypatch.delenv("STATE_DIR", raising=False)
+    assert make_settings().state_dir == DEFAULT_STATE_DIR
+    assert make_settings(state_dir="   ").state_dir == DEFAULT_STATE_DIR
+
+
+def test_explicit_state_dir_is_preserved():
+    assert make_settings(state_dir="/var/data").state_dir == "/var/data"
+    assert make_settings(state_dir="~/data").state_dir.endswith("/data")
+
+
 def test_writable_state_dir_is_accepted(tmp_path):
     target = tmp_path / "runs"
     settings = make_settings(state_dir=str(target))

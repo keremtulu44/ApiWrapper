@@ -96,7 +96,7 @@ Ek yetenekler:
 - Görev-bazlı sanal modeller (`config/models.yaml`): `fleet` (dengeli), `web` (canlı arama), `fast` (`/hizli`), `deep` (`/derin`), `code` (`/kod`), `vision` (multimodal `image_url` / Telegram fotoğraf analizi).
 - `POST /v1/audio/transcriptions`: Groq Whisper (`whisper-large-v3-turbo`, `groq-1` → `groq-2` failover); Telegram sesli notları otomatik yazıya dökülüp özetlenir.
 - Telegram komuta merkezi: `/depo` canlı komuta kartı (inline butonlar), son 6 tur kayan sohbet hafızası (`/yeni` ile sıfırlama), `/kisalt`, `/cevir`, `/hizli`, `/derin`, `/kod`, `/oku <url>`, `/not`, `/takip`, `/web`, `/kullanim`, fotoğraf ve `.txt/.log/.md/.csv` analizi.
-- Kalıcılık: `STATE_DIR` tanımlıysa `/v1/ask` günlük kotası (`ask_budget.json`), `/takip` (`briefings.json`), `/not` (`notes.json`) ve sağlayıcı günlük kotası (`fleet_quota.json`) restart sonrası korunur.
+- Kalıcılık: `/v1/ask` günlük kotası (`ask_budget.json`), `/takip` (`briefings.json`), `/not` (`notes.json`) ve sağlayıcı günlük kotası (`fleet_quota.json`) `STATE_DIR` altına yazılır. `STATE_DIR` boş bırakılırsa `/tmp/apiwrapper-state` kullanılır — o da süreçle birlikte gider, gerçek kalıcılık için Render'da disk bağlayın.
 
 Ortak 8.192 çıktı-token ve 240.000 karakter prompt zarfı, model sınırı
 farklarının failover sırasında 400 üretmesini önler. Sağlayıcı kendi tavanını
@@ -124,8 +124,10 @@ dönmez.
 Sayılar anahtar başına tutulur, yuva adına göre değil: iki yuva aynı API
 anahtarını paylaşıyorsa sağlayıcı da tek kota uygular. Bu yüzden defter anahtarın
 SHA-256 parmak izini (`k_1a2b3c4d5e6f`) kullanır; **dosyada ham anahtar yoktur**.
-`STATE_DIR` tanımlıysa defter `fleet_quota.json` dosyasına atomik yazılır; Render
-free planı uyuduğu için bu kalıcılık zorunludur.
+Defter `STATE_DIR/fleet_quota.json` dosyasına atomik yazılır. `STATE_DIR` boşsa
+kod `/tmp/apiwrapper-state` kullanır: Render free planı uyuduğunda `/tmp` de
+gider, yani **gerçek** kalıcılık için disk bağlı bir yol gerekir; `/tmp` en azından
+uyanış/uyku döngüsü içindeki restart'larda sayacı korur.
 
 Bağlantı yönetimi: tüm yuvalar tek `httpx.AsyncClient` havuzunu paylaşır
 (`FLEET_MAX_CONNECTIONS=32`, `FLEET_MAX_KEEPALIVE_CONNECTIONS=16`). Zaman aşımı

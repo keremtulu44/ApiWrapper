@@ -7,10 +7,15 @@ adresleri ve model kimlikleri KODA GÖMÜLMEZ; config'den gelir.
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+#: `STATE_DIR` boşken kullanılan varsayılan. Render free planda `/tmp` süreçle
+#: birlikte gider; kalıcılık garantisi yoktur ama hiç yazmamaktan iyidir.
+DEFAULT_STATE_DIR = "/tmp/apiwrapper-state"
 
 UnsupportedParamPolicy = Literal["ignore", "hint", "error"]
 
@@ -208,7 +213,28 @@ class Settings(BaseSettings):
     #: Kalıcılık gerektiren küçük durum dosyalarının (ör. `/v1/ask` günlük
     #: bütçesi) yazılacağı klasör. Boşsa durum yalnız bellekte tutulur ve süreç
     #: yeniden başlayınca sıfırlanır. Render Free'de kalıcı disk yoktur.
+    #: Kalıcı JSON durumunun yazılacağı klasör (`ask_budget.json`, `briefings.json`,
+    #: `notes.json`, `fleet_quota.json`). Boş = `/tmp/apiwrapper-state`: Render free
+    #: planda `/tmp` süreçle birlikte gider (kalıcılık garantisi yok) ama en az
+    #: geçici bir uyanış/uyku döngüsünde sayaç korunur. **Gerçek** kalıcılık için
+    #: Render'da disk bağlayıp `STATE_DIR` env'ini o yola çevirin.
     state_dir: str = ""
+
+    @field_validator("state_dir")
+    @classmethod
+    def default_state_dir(cls, value: str) -> str:
+        """Boş `STATE_DIR` sessizce bellek moduna düşmesin.
+
+        Önceki davranış: boş değer → kalıcılık kapalı. Render free planda bu,
+        günlük sayaçların her uyanışta sıfırlanması demekti. Artık boş değer
+        `/tmp` altındaki bir klasöre çözülür: kolay ezilebilir ama sıfırdan iyidir.
+        Dolu değer `expanduser` edilir (Render disk yolu gibi mutlak yollar aynen
+        kalır).
+        """
+        cleaned = (value or "").strip()
+        if not cleaned:
+            return DEFAULT_STATE_DIR
+        return str(Path(cleaned).expanduser())
 
     # ----------------------------------------------------------- validators
     @field_validator(

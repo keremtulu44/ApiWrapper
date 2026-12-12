@@ -91,7 +91,7 @@ sınırı `ASK_*` ayarlarındadır. Sözleşme ayrıntısı: [`ASK_API.md`](ASK_
 | Durum | Nerede | Kalıcı mı |
 |---|---|---|
 | Yuva cooldown / RPM sayaçları | `FleetRouter._states` | ❌ (restart'ta sıfırlanır) |
-| `/v1/ask` günlük bütçesi | `AskBudgetTracker` | ✅ `STATE_DIR` verilirse `ask_budget.json` |
+| `/v1/ask` günlük bütçesi | `AskBudgetTracker` | ✅ `STATE_DIR/ask_budget.json` (`STATE_DIR` boşsa `/tmp/apiwrapper-state`) |
 | Telegram brifing / notlar | `BriefingStore`, `NoteStore` | ✅ `STATE_DIR` altında JSON |
 | Bildirim seyreltme | `AlertPolicy` | ❌ |
 

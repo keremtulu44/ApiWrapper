@@ -205,7 +205,7 @@ yapılandırılmış yuva sayısı, hız sınırı, gövde/prompt sınırları.
 | `ASK_DAILY_LIMIT` | `0` | UTC gün başına istek sınırı (`0` = sınırsız) |
 | `ASK_MAX_OUTPUT_TOKENS` | `0` | Çıktı token sınırı (`0` = filo zarfı) |
 | `ASK_API_KEYS` | boş | **Yalnız `/v1/ask`'te** geçerli ek anahtarlar |
-| `STATE_DIR` | boş | Günlük kotanın kalıcı yazılacağı klasör (boşsa yalnız bellek) |
+| `STATE_DIR` | `/tmp/apiwrapper-state` | Günlük kotanın yazılacağı klasör; boş bırakılırsa `/tmp/apiwrapper-state` (süreçle birlikte gider, gerçek kalıcılık için bağlı disk yolu verin) |
 
 `ASK_DAILY_LIMIT` dolarsa istek `429 ask_daily_limit_reached` alır. Günlük sayaç
 `STATE_DIR/ask_budget.json` dosyasına yazılır; restart aynı UTC gününde sayaca
