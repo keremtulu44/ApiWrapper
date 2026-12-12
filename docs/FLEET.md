@@ -114,6 +114,7 @@ yanıtlar. Üç ayrı fren vardır ve üçü de env ile ayarlanır:
 | `<SAĞLAYICI>_RPM_PER_SLOT` | Yuva başına **dakikalık** istek tavanı (kayan 60 sn pencere) | Groq 20 · NVIDIA 20 · Cloudflare 10 · Gemini 10 · OpenRouter 15 |
 | `<SAĞLAYICI>_DAILY_PER_SLOT` | **Anahtar** başına günlük istek tavanı (0 = tavan yok) | Groq 1000 · NVIDIA 0 · Cloudflare 0 · Gemini 500 · OpenRouter 50 |
 | `FLEET_CONCURRENCY_PER_SLOT` | Aynı yuvaya eşzamanlı akış tavanı (0 = sınırsız) | 3 |
+| `FLEET_MAX_ATTEMPTS_PER_REQUEST` | Tek istemci isteği için en fazla sağlayıcı/model denemesi | 6 |
 
 Dakikalık tavan aşılınca yuva kısa süre cooldown'a girer ve sıradaki yuva denenir.
 Günlük tavan dolduğunda yuva **gün bitene kadar** atlanır. Tüm yuvalar günlük
@@ -128,6 +129,22 @@ Defter `STATE_DIR/fleet_quota.json` dosyasına atomik yazılır. `STATE_DIR` bo�
 kod `/tmp/apiwrapper-state` kullanır: Render free planı uyuduğunda `/tmp` de
 gider, yani **gerçek** kalıcılık için disk bağlı bir yol gerekir; `/tmp` en azından
 uyanış/uyku döngüsü içindeki restart'larda sayacı korur.
+
+**Deneme bütçesi neden gerekli?** Katalog 26 model içeriyor. Bütçe olmadan,
+tüm yuvalar bozukken **tek** istemci isteği 26 upstream çağrısı yapıyordu (canlı
+denemede ölçüldü): dakikalık kota tek istekte tükeniyor, istemci yine cevap
+alamıyordu. Artık istek en fazla `FLEET_MAX_ATTEMPTS_PER_REQUEST` deneme yapar.
+Aynı denemede **boş akış** (HTTP 200 + görünür metin yok) dönen yuva bugünkü
+sayacına yazar; `3` boş akıştan sonra o yuva gün içinde bir daha denenmez
+(`quarantined` alanı panelde görünür). Reasoning modeli `max_tokens` ile
+kesildiğinde tipik olan bu durum, aksi hâlde her istekte tekrar tekrar
+deneniyordu.
+
+**Hata kodu seçimi:** hiçbir yuva cevap veremediğinde dönen kod, hatanın
+türüne bağlıdır. Sağlayıcılar bizi **reddettiyse** (401/403/404/429 — hepsi
+cooldown'da veya günlük tavanda) cevap `429` + `retry-after` olur: istemci ne
+zaman tekrar deneyeceğini bilir. Altyapı gerçekten arızalıysa (5xx veya ağ
+hatası) `502` döner. Böylece "kota dolu" ile "sağlayıcı çöktü" ayrılır.
 
 Bağlantı yönetimi: tüm yuvalar tek `httpx.AsyncClient` havuzunu paylaşır
 (`FLEET_MAX_CONNECTIONS=32`, `FLEET_MAX_KEEPALIVE_CONNECTIONS=16`). Zaman aşımı

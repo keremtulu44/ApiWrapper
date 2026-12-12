@@ -236,6 +236,7 @@ def build_fleet_router(
         quota_ledger=ledger,
         concurrency_per_slot=settings.fleet_concurrency_per_slot,
         shared_client=client,
+        max_attempts_per_request=settings.fleet_max_attempts_per_request,
     )
     return router
 

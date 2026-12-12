@@ -795,3 +795,99 @@ def test_dry_run_provider_test_does_not_spend_quota() -> None:
     assert body["dry_run"] is True
     assert body["probed"] is False
     assert all(item["kind"] in {"llm", "web"} for item in body["results"])
+
+
+# ===== Canlı denemede bulunan iki hata (2026-12-12) ========================
+
+
+@pytest.mark.asyncio
+async def test_empty_stream_provider_is_quarantined_after_threshold() -> None:
+    """HTTP 200 + boş akış dönen yuva gün içinde sınırsız denenmemeli.
+
+    Canlı denemede reasoning modeli `max_tokens` ile kesildiğinde yuva HTTP 200
+    ve boş akış döndürüyordu; katalog her modeli tekrar denediği için tek istek
+    24 upstream çağrısına çıkıyordu.
+    """
+    empty = FakeProvider("groq")  # hiç event yok → boş akış
+    router = FleetRouter([empty], ["groq"], daily_caps={key_fingerprint(""): 0})
+
+    for _ in range(4):
+        with pytest.raises(APIWrapperError):
+            async for _ in router.stream(request(), catalog_fallback=True):
+                pass
+
+    # Tek yuva + tek model sınıfı: ilk istek yuvayı boş akışla işaretler,
+    # sonraki istekler karantina yüzünden sağlayıcıyı hiç dövmez.
+    threshold = FleetRouter.EMPTY_ATTEMPTS_BEFORE_QUARANTINE
+    calls = empty.calls
+    state = router._states["groq"]
+    assert state.empty_today >= 1
+    assert calls < threshold, "boş akış hemen karantinaya alınmalı"
+    with pytest.raises(APIWrapperError):
+        async for _ in router.stream(request(), catalog_fallback=True):
+            pass
+    assert empty.calls == calls, "karantinadaki yuva yeniden denenmemeli"
+
+
+@pytest.mark.asyncio
+async def test_all_slots_busy_returns_429_with_retry_after_not_502() -> None:
+    """Tüm yuvalar cooldown'dayken 502 değil 429 + retry-after dönmeli."""
+    # 429 (retry-after yok) → 60 sn cooldown; ikinci istek cooldown içinde gelir.
+    failing = FakeProvider("groq", fail=True)
+    router = FleetRouter([failing], ["groq"])
+
+    with pytest.raises(APIWrapperError):
+        async for _ in router.stream(request()):
+            pass
+    with pytest.raises(APIWrapperError) as excinfo:
+        async for _ in router.stream(request()):
+            pass
+
+    error = excinfo.value
+    assert error.status_code == 429
+    assert error.code == "upstream_rate_limited"
+    assert int(error.headers["retry-after"]) > 0
+    # Yuva 60 sn cooldown'da; ikinci istek onu tekrar denememeli (1 çağrı kalır).
+    assert failing.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_sustained_upstream_failure_stays_502() -> None:
+    """Gerçek upstream arızası (500) 429'a yorumlanmamalı."""
+    boom = FakeProvider("groq", fail=True)
+
+    class Boom(FakeProvider):
+        async def stream(self, _request):
+            self.calls += 1
+            raise ProviderError(self.name, "upstream exploded", status_code=500)
+            yield  # pragma: no cover
+
+    boom = Boom("groq")
+    router = FleetRouter([boom], ["groq"], cooldown_seconds=0.01)
+    with pytest.raises(APIWrapperError) as excinfo:
+        async for _ in router.stream(request()):
+            pass
+    assert excinfo.value.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_one_request_never_exceeds_attempt_budget() -> None:
+    """Tek istemci isteği sınırlı sayıda upstream denemesi yapmalı.
+
+    Canlı denemede ölçüldü: tüm yuvalar bozukken tek istek 26 upstream çağrısı
+    yapıyordu (16 model × yuva). Bu, dakikalık kotayı tek istekte yakıyordu.
+    """
+    providers = [FakeProvider(f"groq-{i}", fail=True) for i in (1, 2)]
+    router = FleetRouter(
+        providers,
+        ["groq-1", "groq-2"],
+        max_attempts_per_request=4,
+        cooldown_seconds=0.001,
+    )
+
+    with pytest.raises(APIWrapperError):
+        async for _ in router.stream(request(), catalog_fallback=True):
+            pass
+
+    total_calls = sum(p.calls for p in providers)
+    assert total_calls <= 4, f"bütçe aşıldı: {total_calls} çağrı"

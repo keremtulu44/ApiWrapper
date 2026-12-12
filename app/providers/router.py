@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Collection, Sequence
@@ -62,6 +63,8 @@ class ProviderState:
     last_status: int | None = None
     last_error: str = ""
     last_used_at: float = 0.0
+    #: Bugün boş akış dönen yuvada boş aramaya ara ver (aşağıdaki yorum).
+    empty_today: int = 0
     minute_attempts: deque[float] = field(default_factory=deque)
 
 
@@ -86,6 +89,7 @@ class FleetRouter:
         concurrency_per_slot: int = 0,
         shared_client: httpx.AsyncClient | None = None,
         cooldown_seconds: float = 60.0,
+        max_attempts_per_request: int = 6,
     ) -> None:
         by_name = {provider.name: provider for provider in providers}
         self.providers = [by_name[name] for name in order if name in by_name]
@@ -119,6 +123,8 @@ class FleetRouter:
         self._shared_client = shared_client
         #: Zaman aşımı/ağ hatası gibi `retry-after` bildirmeyen hatalar için taban.
         self._default_cooldown = max(1.0, float(cooldown_seconds))
+        #: İstek başına deneme tavanı (0 = sınırsız). Aşağıdaki gerekçeye bakın.
+        self._max_attempts = max(0, int(max_attempts_per_request))
         self._cursor = 0
         self._model_cooldowns: dict[tuple[str, str], float] = {}
 
@@ -219,6 +225,11 @@ class FleetRouter:
                     # Günlük tavan: yuva ancak UTC gece yarısında açılır.
                     waits.append(seconds_until_utc_midnight())
                     continue
+                if self._empty_quarantined(provider):
+                    # Yuva ayakta ama bugün boş akış döndürdü; denenirse yine boş
+                    # döner. Kısa bir bekleme bildir, sıradaki yuvaya geçilir.
+                    waits.append(self._default_cooldown)
+                    continue
                 available.append(provider)
             else:
                 waits.append(wait)
@@ -255,6 +266,26 @@ class FleetRouter:
                 order_index.get(p.name, 999),
             ),
         )
+
+    #: Bir yuva art arda kaç boş akış dönerse gün içinde bir daha boş denenmez.
+    #: Ölçüm: reasoning modeli `max_tokens` ile kesilince HTTP 200 + görünür metin
+    #: olmadan akış biter; katalog her denemeyi model başına tekrarladığı için
+    #: bu, tek istekte düzinelerce boşa istek demekti (canlı denemede 24 çağrı).
+    EMPTY_ATTEMPTS_BEFORE_QUARANTINE = 3
+
+    def _empty_quarantined(self, provider: BaseProvider) -> bool:
+        """Bugün çok kez boş akış dönen yuva geçici olarak atlanır."""
+        state = self._states[provider.name]
+        if state.day != utc_day():
+            state.day = utc_day()
+            state.empty_today = 0
+        return state.empty_today >= self.EMPTY_ATTEMPTS_BEFORE_QUARANTINE
+
+    def _rate_limited(self, provider: BaseProvider, now: float | None = None) -> bool:
+        """Yuva 429 yüzünden dinleniyor mu? (Bilinen ret: hemen tekrar denenmez.)"""
+        state = self._states[provider.name]
+        current = time.monotonic() if now is None else now
+        return state.last_status == 429 and state.cooldown_until > current
 
     def _hard_dead(self, provider: BaseProvider, now: float | None = None) -> bool:
         """Kimlik/izin hatası almış ve hâlâ dinlenen yuva.
@@ -296,6 +327,10 @@ class FleetRouter:
     def _record_failure(
         self, provider: BaseProvider, state: ProviderState, error: ProviderError
     ) -> None:
+        if error.status_code is None:
+            # Ağ/boş akış: sağlayıcı HTTP kodu vermedi. Boş akış sayacı burada da
+            # artmalı, yoksa katalog dışı yollarda karantina hiç devreye girmez.
+            state.empty_today += 1
         state.failures += 1
         state.last_status = error.status_code
         detail = " ".join(str(error).split())[:220]
@@ -410,13 +445,20 @@ class FleetRouter:
             # Sağlıklı yuva yok. Kimlik hatası almış (401/403/404) yuvaları
             # denemek bilinen bir hatayı tekrarlar; onları at, kalan "en az
             # hasarlı" yuvaları dene, hiçbiri yoksa kapasite hatası dön.
+            now = time.monotonic()
             providers = [
                 provider
                 for provider in self._last_resort_candidates(
                     preferred_order=preferred_order,
                     allowed_names=allowed_names,
                 )
+                # Ayrım: 429/401/403/404 cooldown'ı **bilinen** bir rettir — hemen
+                # tekrar denemek sadece gecikme ve kota harcar, istemciye
+                # `retry-after` ile doğru cevabı veririz. 5xx/ağ hatası ise geçici
+                # olabilir; o yuvalar son çare denenmeye devam eder.
                 if not self._hard_dead(provider)
+                and not self._rate_limited(provider, now)
+                and not self._empty_quarantined(provider)
             ]
         if not providers:
             if earliest_retry is not None:
@@ -424,7 +466,14 @@ class FleetRouter:
             raise UpstreamError("No free fleet provider is configured or available.")
 
         last_error: ProviderError | None = None
+        #: Bu istekte görülen hatalar; hepsi 5xx olmayan (yeniden denenebilir)
+        #: hataysa istemciye 502 yerine 429 + bekleme süresi dönmek daha dürüst.
+        retryable_only = True
+        budget = self._max_attempts
         for provider in providers:
+            if budget == 0:
+                break
+            budget -= 1
             if catalog_fallback:
                 state = self._states[provider.name]
                 now = time.monotonic()
@@ -433,7 +482,8 @@ class FleetRouter:
                 if (state.cooldown_until > now
                         or len(state.minute_attempts) >= self._rpm_limits[provider.name]
                         or self._model_cooldowns.get((provider.name, model_id), 0) > now
-                        or self._daily_exhausted(provider)):
+                        or self._daily_exhausted(provider)
+                        or self._empty_quarantined(provider)):
                     continue
             visible = False
             pending_ws: list[str] = []
@@ -478,6 +528,10 @@ class FleetRouter:
                     self._record_catalog_failure(provider, state, model_id, exc)
                 else:
                     self._record_failure(provider, state, exc)
+                # Ağ hatası (status yok) veya 5xx: altyapı arızası → 502.
+                # 401/403/404/429: sağlayıcı ayakta ama bizi reddediyor → 429.
+                if exc.status_code is None or exc.status_code >= 500:
+                    retryable_only = False
                 # İstemciye metin gittikten sonra başka yanıtla karıştırma.
                 if visible or not exc.retryable:
                     raise self._api_error(exc) from exc
@@ -489,6 +543,17 @@ class FleetRouter:
             ):
                 yield event
             return
+        # Hiçbir yuva cevap vermedi. Hata **kapasite** kaynaklıysa (hepsi
+        # cooldown'da / günlük tavanda) istemciye 502 değil, ne zaman tekrar
+        # deneyeceğini söyleyen 429 dön. 502 yalnız gerçek bir upstream arızası
+        # için ayrılır. Ölçüldü: elle denemede dört yuva da doluyken 502 +
+        # `retry-after` yok dönüyordu; istemci ne zaman deneyeceğini bilemiyordu.
+        _, retry_wait = self._ordered_available(
+            preferred_order=preferred_order,
+            allowed_names=allowed_names,
+        )
+        if retry_wait is not None and retryable_only:
+            raise self._capacity_error(retry_wait) from last_error
         if last_error is not None:
             raise self._api_error(last_error) from last_error
         raise UpstreamError("No free fleet provider is available.")
@@ -496,7 +561,8 @@ class FleetRouter:
     @staticmethod
     def _capacity_error(wait: float) -> APIWrapperError:
         """Kapasite yok: 502 değil 429. İstemci bekleyip tekrar denemelidir."""
-        seconds = max(1, int(wait))
+        # `ceil`: istemciye asla erken "tekrar dene" demeyelim (44.9 → 45).
+        seconds = max(1, math.ceil(wait))
         return UpstreamError(
             "Every free provider slot is cooling down or has reached its daily cap; "
             f"retry in {seconds} seconds.",
@@ -542,9 +608,19 @@ class FleetRouter:
         state.failures += 1
         state.last_status = exc.status_code
         state.last_error = f"http_{exc.status_code}" if exc.status_code else "empty"
+        if exc.status_code is None:
+            # Boş akış: sağlayıcı "sağlıklı" görünür (HTTP 200) ama işe yaramaz.
+            # Bugünkü sayacı artır; eşik aşılınca yuva bir daha boş denenmez.
+            state.empty_today = getattr(state, "empty_today", 0) + 1
         self._model_cooldowns[(provider.name, model_id)] = (
             time.monotonic() + self._cooldown_seconds(exc)
         )
+        if exc.status_code is None:
+            # Boş akış: sağlayıcı HTTP 200 döndü, yani "sağlıklı" görünür ama işe
+            # yaramaz (reasoning modeli `max_tokens` ile kesilince tipik).
+            # Katalog her modeli tek tek denediği için sayaç olmadan tek istek
+            # düzinelerce boş çağrı üretiyordu (canlı denemede 6 Gemini çağrısı).
+            state.empty_today += 1
         metrics.inc("apiwrapper_fleet_failures_total",
                     labels={"provider": provider.name, "reason": state.last_error})
         logger.warning("fleet_model_failed", provider=provider.name,
@@ -572,14 +648,19 @@ class FleetRouter:
         attempts = [(p, m) for m in models for p in catalog_providers
                     if p.name.rsplit("-", 1)[0] == m.provider]
         last_error: ProviderError | None = None
+        budget = self._max_attempts
         for provider, model in attempts:
+            if budget == 0:
+                break
+            budget -= 1
             state = self._states[provider.name]
             now = time.monotonic()
             self._prune_minute(state, now)
             if (state.cooldown_until > now
                     or len(state.minute_attempts) >= self._rpm_limits[provider.name]
                     or self._model_cooldowns.get((provider.name, model.id), 0) > now
-                    or self._daily_exhausted(provider)):
+                    or self._daily_exhausted(provider)
+                    or self._empty_quarantined(provider)):
                 continue
             self._record_attempt(provider)
             visible = False
@@ -631,13 +712,18 @@ class FleetRouter:
             remaining = max(0.0, state.cooldown_until - now)
             quota = self.quota.snapshot(self._fingerprints[provider.name])
             exhausted = bool(quota["daily_exhausted"])
+            # Karantinadaki yuva "hazır" görünmemeli: HTTP 200 döner ama boş
+            # akış üretir, yani isteği karşılayamaz (panelde yalan olurdu).
+            quarantined = self._empty_quarantined(provider)
             result.append(
                 {
                     "name": provider.name,
                     "model": getattr(provider, "model", None),
                     "output_cap": getattr(provider, "output_cap", None),
                     "configured": True,
-                    "available": remaining <= 0 and not exhausted,
+                    "available": remaining <= 0 and not exhausted and not quarantined,
+                    "empty_today": state.empty_today,
+                    "quarantined": quarantined,
                     "cooldown_remaining_seconds": round(remaining, 1),
                     "attempts": state.attempts,
                     "minute_attempts": len([t for t in state.minute_attempts

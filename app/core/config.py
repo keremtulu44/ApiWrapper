@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     gemini_daily_per_slot: int = 500  # flash-lite 500 RPD (preview 20 RPD)
     cloudflare_daily_per_slot: int = 0  # neuron ile ölçülür, istek tavanı yok
     openrouter_daily_per_slot: int = 50  # kredisiz hesap 50 RPD
+    #: Tek bir istemci isteği için en fazla kaç sağlayıcı/model denemesi yapılır.
+    #: Katalog ~26 model içeriyor; sınırsız deneme tek istekte düzinelerce upstream
+    #: çağrısı (ve kota) harcıyordu. 0 = sınırsız.
+    fleet_max_attempts_per_request: int = 6
     #: Seçili modellerin ortak, güvenli çıktı zarfı. İstemcinin daha yüksek
     #: isteği sağlayıcıya gitmeden kırpılır; böylece failover 400 ile bozulmaz.
     fleet_max_output_tokens: int = 8192
