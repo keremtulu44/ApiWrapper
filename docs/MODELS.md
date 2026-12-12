@@ -70,7 +70,7 @@ failover'ı boşa harcatırdı). Artık çıktı tavanı sağlayıcı başına h
 | Sağlayıcı | Ücretsiz sınır | Pratik anlamı |
 |---|---|---|
 | Groq | 30 RPM · 1.000 istek/gün · **8.000 token/dk** · 200.000 token/gün | 8K TPM en bağlayıcı olan: ~24.000 karakterlik prompt tek başına dakikalık kotayı doldurur. Uzun promptlar burada 429 alır → failover devreye girer. |
-| NVIDIA | build.nvidia.com hesabı, kredi paneli | Panelde kalan kredi görünür; sabit RPM iddiası yok. Yerel varsayılan 5 RPM. |
+| NVIDIA | Yayımlanmamış rate limit; **günlük tavan yok** | Kredi paneli 2025-09'da kaldırıldı. Topluluk gözlemi ~40 RPM; ToS yalnız prototip/test için. |
 | Cloudflare | **10.000 neuron/gün** (00:00 UTC) | GLM-4.7-Flash 1M giriş = 5.500 neuron, 1M çıkış = 36.400 neuron; günde ~1,8M giriş token karşılığı. Kota biterse 429 / Cloudflare kodu 3036. |
 | Gemini | Proje bazlı; AI Studio'da görünür | Aynı projedeki iki anahtar bağımsız kota **değildir**. |
 
@@ -84,10 +84,52 @@ failover'ı boşa harcatırdı). Artık çıktı tavanı sağlayıcı başına h
    `python scripts/verify_fleet.py` (Render Shell) ya da
    `curl -H "Authorization: Bearer …" $BASE/v1/admin/providers`.
 
-## 5. Değişiklik geçmişi
+## 5. Sağlayıcı limitleri ve kod varsayılanları
+
+Bu tablo **2026-12-12** tarihinde sağlayıcı belgelerinden okunmuştur. Sayılar
+sözleşme değil gözlemdir: sağlayıcı değiştirirse env ile güncellenir.
+
+| Sağlayıcı | Dakikalık (ücretsiz) | Günlük (ücretsiz) | Hesap/anahtar | Kod varsayılanı |
+|---|---|---|---|---|
+| Groq | 30 RPM · 8K TPM | 1.000 RPD · 200K TPD | **Organizasyon** (anahtar çoğaltmak kotayı çoğaltmaz) | `GROQ_RPM_PER_SLOT=20` · `GROQ_DAILY_PER_SLOT=1000` |
+| NVIDIA NIM | ~40 RPM (yayımlanmamış) | tavan yok | Hesap | `NVIDIA_RPM_PER_SLOT=20` · `NVIDIA_DAILY_PER_SLOT=0` |
+| Cloudflare Workers AI | istek sayısı değil **neuron** | 10.000 neuron/gün | Hesap | `CLOUDFLARE_RPM_PER_SLOT=10` · `CLOUDFLARE_DAILY_PER_SLOT=0` |
+| Gemini (flash-lite) | 15 RPM · 250K TPM | 500 RPD | **Proje** (Pasifik gece yarısı sıfırlanır) | `GEMINI_RPM_PER_SLOT=10` · `GEMINI_DAILY_PER_SLOT=500` |
+| Gemini (3.x flash / preview) | 5 RPM | **20 RPD** | Proje | aynı env, yuva bazlı istisna yok → küçük tavanı olan yuvayı ayrı anahtar/projeye koyun |
+| OpenRouter (`:free`) | 20 RPM | 50 RPD (ömür boyu ≥$10 kredide 1.000) | Hesap, UTC sıfırlama | `OPENROUTER_RPM_PER_SLOT=15` · `OPENROUTER_DAILY_PER_SLOT=50` |
+
+**Neden kod varsayılanı belgeden düşük?** Aynı anahtar iki yuvada
+kullanılabildiği ve iki yuva aynı süreçte koştuğu için toplam hız
+`2 × RPM_PER_SLOT` olur. Belgedeki tavana dayanmak yerine ~%30 pay bırakılır;
+böylece iki yuva birlikte çalışırken de sağlayıcı limitine çarpılmaz.
+
+**Günlük tavan kime uygulanır?** Yuva adına değil **anahtar parmak izine**
+(SHA-256 ilk 12 karakter). İki yuva aynı anahtarı paylaşıyorsa tek tavan geçerli
+olur — sağlayıcı da öyle sayar. Defter `STATE_DIR/fleet_quota.json` dosyasına
+atomik yazılır; Render free planı uyuduğu için bu kalıcılık **zorunludur**,
+aksi yoksa her uyanışta sayaç sıfırlanır.
+
+**Neden Cloudflare günlük tavanı 0?** Cloudflare istek değil *neuron* sayar;
+istek sayacı ile neuron bütçesi arasında model ve token uzunluğuna bağlı bir
+dönüşüm vardır (~1K giriş + 300 çıkış ≈ 191 gpt-oss-120b isteği). Yanlış bir
+istek tavanı yazmak ya kotayı erken keser ya da hiç korumaz. Neuron tüketimi
+`last_error`/`429` üzerinden görülür ve yuva cooldown'a alınır.
+
+**Hiçbir sağlayıcı "günlük kota bitti" durumunu ayrı kodla bildirmiyor.**
+Hepsi `429` döner. Günlük/dakikalık ayrımı yerel sayaçla yapılır: tüm yuvalar
+günlük tavanda ise istemciye `429` + `retry-after: <UTC gece yarısına kalan
+saniye>` döner (502 değil). Dakikalık tavan aşımında `retry-after` sağlayıcıdan
+gelir, yoksa kısa bir bekleme uygulanır.
+
+**Kaynaklar.** `console.groq.com/docs/rate-limits` ·
+`openrouter.ai/docs/api-reference/limits` · `ai.google.dev/gemini-api/docs/rate-limits`
+· `developers.cloudflare.com/workers-ai/platform/pricing` · `build.nvidia.com`.
+
+## 6. Değişiklik geçmişi
 
 | Tarih | Değişiklik |
 |---|---|
+| 2026-12-12 | §5 eklendi: sağlayıcı limitleri belgeden okundu, `*_RPM_PER_SLOT` ve `*_DAILY_PER_SLOT` varsayılanları buna göre kalibre edildi; günlük tavan anahtar parmak izine bağlandı. NVIDIA kredi satırı güncellendi. |
 | 2026-12-08 | Gemini ikinci yuvası için kullanıcı tarafından iki anahtarda test edilen `gemini-3-flash-preview` seçildi. NVIDIA Ultra ve Lightning doğrulanan güçlü/hızlı adaylar olarak korundu. |
 | 2026-12-02 | `*_MODEL_2` ile 2. yuva model ayrımı, opsiyonel `openrouter-1/2` (`:free`) desteği ve Exa/Tavily/Serper tabanlı `model="web"` eklendi |
 | 2026-12-07 | İlk NVIDIA adayının (`llama-3.3-nemotron-super-49b-v1`) de HTTP 410 verdiği canlı rapor sonrası, kullanıcı tarafından kendi anahtarıyla doğrulanmış `nemotron-3-ultra-550b-a55b` ve `nemotron-3.5-lightning-30b-a3b` NVIDIA yuvalarına atandı. |

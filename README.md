@@ -91,6 +91,8 @@ make test                                   # pytest
 make lint                                   # ruff
 python scripts/test_client.py --model fleet # canlı servise karşı akış + akışsız test
 python scripts/verify_fleet.py              # her yuvayı gerçekten dene (kota harcar)
+python scripts/verify_fleet.py --status     # ağa çıkmadan cooldown + günlük kota
+python scripts/verify_fleet.py --json       # CI için JSON çıktı
 curl -s localhost:8000/readyz
 ```
 

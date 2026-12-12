@@ -24,6 +24,7 @@ from app.core.middleware import (
 )
 from app.providers import build_fleet_router
 from app.providers.catalog import MODELS
+from app.providers.router import FleetRouter
 from app.services.alerting import build_alerter
 from app.services.ask_budget import AskBudgetTracker
 from app.services.completion_service import CompletionService
@@ -104,13 +105,25 @@ async def _run_embedded_telegram(settings: TelegramSettings) -> None:
         logger.error("telegram_bot_stopped_unexpectedly", error_type=type(exc).__name__)
 
 
+async def _refresh_fleet_gauges(fleet: FleetRouter, interval: float = 15.0) -> None:
+    """Cooldown/günlük kullanım göstergelerini periyodik tazeler."""
+    while True:
+        try:
+            fleet.refresh_gauges()
+            fleet.quota.maybe_save()
+        except Exception as exc:  # pragma: no cover - gözlem görevi işi durdurmamalı
+            logger.warning("fleet_gauge_refresh_failed", error_type=type(exc).__name__)
+        await asyncio.sleep(interval)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Kaynakları başlatır ve düzgünce kapatır."""
     settings: Settings = app.state.settings
 
     registry = _load_registry(settings)
-    fleet = build_fleet_router(settings)
+    # `STATE_DIR` verilirse günlük sağlayıcı sayaçları süreç yeniden başlasa da sürer.
+    fleet = build_fleet_router(settings, state_dir=settings.state_dir)
     if fleet is not None:
         active_kinds = {p.name.rsplit("-", 1)[0] for p in fleet.providers}
         for item in MODELS:
@@ -152,6 +165,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         web_search=web_search,
     )
 
+    # Filo göstergeleri (cooldown, günlük kullanım) yalnız panel bakılınca
+    # güncellenmesin: küçük bir görev periyodik tazeler ve günlük sayaçları
+    # diske yazar. Sayaçlar ayrıca kapanışta `fleet.shutdown()` ile yazılır.
+    metrics_task: asyncio.Task[None] | None = None
+    if fleet is not None:
+        metrics_task = asyncio.create_task(_refresh_fleet_gauges(fleet), name="fleet-gauges")
+
     telegram_task: asyncio.Task[None] | None = None
     if telegram_settings := _embedded_telegram_settings(settings):
         telegram_task = asyncio.create_task(
@@ -168,6 +188,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        if metrics_task is not None:
+            metrics_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await metrics_task
         if telegram_task is not None:
             telegram_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):

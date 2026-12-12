@@ -128,12 +128,16 @@ async def test_provider_slots(
     request: Request,
     group: Literal["all", "llm", "web"] = "all",
     name: str | None = None,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Run small, direct health probes against configured slots, one at a time.
 
     Each result belongs to the named slot; a failed slot cannot pass because a
     different provider answered. No key is returned. Each probe is a real request
     and may consume quota.
+
+    `dry_run=true` yalnız **yapılandırmayı** döndürür: hangi yuva var, modeli ne,
+    günlük tavanda mı, günlük sayaç ne durumda. Ağa çıkmaz, kota harcamaz.
     """
     settings = request.app.state.settings
     active_fleet = getattr(request.app.state, "fleet", None)
@@ -154,7 +158,8 @@ async def test_provider_slots(
         probe_settings = settings.model_copy(
             update={"fleet_enabled": True, "provider_order": probe_order}
         )
-        probe_fleet = build_fleet_router(probe_settings)
+        # `dry_run` yalnız yapılandırmayı listeler: bağlantı havuzu açmaya gerek yok.
+        probe_fleet = build_fleet_router(probe_settings, with_pool=not dry_run)
         llm_providers = list(getattr(probe_fleet, "providers", []) or [])
 
     if group == "llm":
@@ -172,6 +177,42 @@ async def test_provider_slots(
                 f"Provider slot '{clean_name}' is not configured for group '{group}'.",
                 param="name",
             )
+
+    if dry_run:
+        active_snapshot = {
+            item["name"]: item
+            for item in (active_fleet.snapshot() if active_fleet is not None else [])
+        }
+        planned: list[dict[str, Any]] = []
+        for provider in llm_providers:
+            state = active_snapshot.get(provider.name)
+            planned.append(
+                {
+                    "kind": "llm",
+                    "name": provider.name,
+                    "model": getattr(provider, "model", None),
+                    "output_cap": getattr(provider, "output_cap", None),
+                    "routed": provider.name in active_names,
+                    "daily_cap": (state or {}).get("daily_cap"),
+                    "daily_used": (state or {}).get("daily_used"),
+                    "daily_remaining": (state or {}).get("daily_remaining"),
+                    "cooldown_remaining_seconds": (
+                        state or {}
+                    ).get("cooldown_remaining_seconds"),
+                }
+            )
+        for provider in web_providers:
+            planned.append(
+                {
+                    "kind": "web",
+                    "name": provider.name,
+                    "model": getattr(provider, "model", None),
+                    "routed": True,
+                }
+            )
+        if probe_fleet is not None:
+            await probe_fleet.shutdown()
+        return {"dry_run": True, "probed": False, "results": planned}
 
     results: list[dict[str, Any]] = []
     probe_request = ChatCompletionRequest(

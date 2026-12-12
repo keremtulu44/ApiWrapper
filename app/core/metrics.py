@@ -128,6 +128,16 @@ metrics.describe("apiwrapper_fleet_attempts_total", "counter", "Filo sağlayıc�
 metrics.describe("apiwrapper_fleet_successes_total", "counter", "Başarılı filo istek sayısı.")
 metrics.describe("apiwrapper_fleet_failures_total", "counter", "Başarısız filo deneme sayısı.")
 metrics.describe("apiwrapper_fleet_cooldown", "gauge", "Sağlayıcı dinlenmede mi (0/1).")
+metrics.describe(
+    "apiwrapper_fleet_daily_attempts",
+    "gauge",
+    "Sağlayıcı anahtarı için bugünkü (UTC) deneme sayısı.",
+)
+metrics.describe(
+    "apiwrapper_fleet_daily_cap",
+    "gauge",
+    "Sağlayıcı anahtarı için günlük istek tavanı (tavan yoksa seri yoktur).",
+)
 metrics.describe("apiwrapper_time_to_first_token_seconds", "histogram", "İlk token gecikmesi.")
 metrics.describe("apiwrapper_tokens_total", "counter", "İşlenen token sayısı.")
 metrics.describe("apiwrapper_active_streams", "gauge", "Aktif stream sayısı.")

@@ -8,7 +8,7 @@ Buradan başla. Güncel belgeler bu sayfadaki ilk tabloda; geri kalan her şey
 | Belge | Ne zaman okunur |
 |---|---|
 | [`../README.md`](../README.md) | Kurulum, hızlı başlangıç, uç noktalar, sorun giderme. |
-| [`FLEET.md`](FLEET.md) | Sağlayıcı filosu: yuvalar, sıra, cooldown, RPM, failover, `/testapi`. |
+| [`FLEET.md`](FLEET.md) | Sağlayıcı filosu: yuvalar, sıra, cooldown, RPM, günlük kota, eşzamanlılık, failover, `/testapi`. |
 | [`MODELS.md`](MODELS.md) | Model kimlikleri, bağlam/çıktı sınırları, ücretsiz katman kotaları. |
 | [`ASK_API.md`](ASK_API.md) | `/v1/ask` sözleşmesi (`wait`/`done`/`problem`), dış sistem entegrasyonu. |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Katmanlar, istek akışı, süreç içi durum, sağlık uçları. |

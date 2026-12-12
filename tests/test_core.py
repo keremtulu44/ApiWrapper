@@ -146,12 +146,16 @@ def test_cooldown_seconds_classifies_provider_errors():
     from app.providers.base import ProviderError
     from app.providers.router import FleetRouter
 
+    # Cooldown süresi artık yuva tabanına (varsayılan 60 sn) göre ölçekleniyor.
+    router = FleetRouter([], [], cooldown_seconds=60.0)
     rate = ProviderError("groq-1", "429", status_code=429, retry_after="90")
-    assert FleetRouter._cooldown_seconds(rate) == 90.0
+    assert router._cooldown_seconds(rate) == 90.0
     auth = ProviderError("groq-1", "401", status_code=401)
-    assert FleetRouter._cooldown_seconds(auth) == 300.0
+    assert router._cooldown_seconds(auth) == 300.0
     network = ProviderError("groq-1", "boom")
-    assert FleetRouter._cooldown_seconds(network) == 30.0
+    assert router._cooldown_seconds(network) == 30.0
+    tight = FleetRouter([], [], cooldown_seconds=5.0)
+    assert tight._cooldown_seconds(network) == 5.0
 
 
 # ----------------------------------------------------------------- tokens

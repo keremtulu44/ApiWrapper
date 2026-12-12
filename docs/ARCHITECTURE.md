@@ -55,7 +55,8 @@ sağlayıcı API'lerine gider.
 | `app/adapters/prompt_builder.py` | Mesaj listesi → tek prompt (token sayımı için). |
 | `app/adapters/upstream_to_openai.py` | İç olaylar → OpenAI yanıt/SSE parçaları. |
 | `app/providers/openai_compat.py` | OpenAI-uyumlu sağlayıcı adaptörü (SSE ayrıştırma, hata sınıflandırma). |
-| `app/providers/router.py` | Filo: sıra, cooldown, RPM, failover, `snapshot()`. |
+| `app/providers/router.py` | Filo: sıra, cooldown, dakikalık RPM, günlük tavan, eşzamanlılık, failover, `snapshot()`; paylaşılan HTTP havuzunun sahibi. |
+| `app/providers/daily_quota.py` | Anahtar parmak izi başına günlük deneme defteri; `STATE_DIR/fleet_quota.json` dosyasına atomik yazım, UTC gece yarısı sıfırlama. |
 | `app/providers/catalog.py` | Seçilebilir model kataloğu ve görev profilleri. |
 | `app/services/completion_service.py` | Sohbet/`ask` orkestrasyonu, token sayımı, loglama. |
 | `app/services/alerting.py` | Telegram arıza bildirimi (`AlertPolicy` + `TelegramAlerter`). |

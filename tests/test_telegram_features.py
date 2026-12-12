@@ -317,7 +317,8 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
                             "configured": True,
                             "available": True,
                             "cooldown_seconds": 0,
-                            "daily_attempts": 3,
+                            "daily_used": 3,
+                            "daily_cap": 1000,
                             "successes": 66,
                             "failures": 8,
                         }
@@ -405,7 +406,9 @@ async def test_depo_hub_card_and_inline_callbacks(tmp_path) -> None:
     assert len(acks) == 7
     texts = [str(m.get("text") or "") for m in sent]
     assert any("Ücretsiz sağlayıcı filosu" in t for t in texts)
-    assert any("bugün 3 deneme · toplam başarı 66 · toplam hata 8" in t for t in texts)
+    assert any(
+        "bugün 3/1000 · toplam başarı 66 · toplam hata 8" in t for t in texts
+    )
     assert any("API Deposu Günlük Kullanım Özeti" in t for t in texts)
     assert any("Otomatik /web Brifingi" in t for t in texts)
     assert any("Kişisel Not Kasası" in t for t in texts)

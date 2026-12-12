@@ -1023,11 +1023,15 @@ class TelegramBot:
             else:
                 wait = float(item.get("cooldown_remaining_seconds") or 0.0)
                 status = f"cooldown {int(wait + 0.999)} sn" if wait > 0 else "kullanılamıyor"
-            attempts = int(item.get("daily_attempts") or 0)
+            attempts = int(item.get("daily_used") or 0)
+            cap = item.get("daily_cap")
+            quota = f"bugün {attempts}/{cap}" if cap else f"bugün {attempts} (tavan yok)"
+            if item.get("daily_exhausted"):
+                quota += " · tavan doldu, UTC gece yarısı sıfırlanır"
             successes = int(item.get("successes") or 0)
             failures = int(item.get("failures") or 0)
             lines.append(
-                f"• {name}{model_tag}: {status} · bugün {attempts} deneme · "
+                f"• {name}{model_tag}: {status} · {quota} · "
                 f"toplam başarı {successes} · toplam hata {failures}"
             )
         if len(lines) == 1:
@@ -1078,7 +1082,7 @@ class TelegramBot:
             return
         providers = [p for p in (data.get("providers") or []) if isinstance(p, dict)]
         configured = [p for p in providers if p.get("configured")]
-        total_today = sum(int(p.get("daily_attempts") or 0) for p in configured)
+        total_today = sum(int(p.get("daily_used") or 0) for p in configured)
         lines = [
             "📊 API Deposu Günlük Kullanım Özeti (UTC)",
             (
@@ -1088,12 +1092,14 @@ class TelegramBot:
         ]
         for p in configured:
             model_id = str(p.get("model") or "-")
-            attempts = int(p.get("daily_attempts") or 0)
+            attempts = int(p.get("daily_used") or 0)
+            cap = p.get("daily_cap")
+            used_txt = f"{attempts}/{cap}" if cap else str(attempts)
             successes = int(p.get("successes") or 0)
             failures = int(p.get("failures") or 0)
             lines.append(
                 f"  - {str(p.get('name') or '?').upper()} [{model_id}]: "
-                f"bugün {attempts} · toplam {successes} ok / {failures} hata"
+                f"bugün {used_txt} · toplam {successes} ok / {failures} hata"
             )
         ask_budget = data.get("ask_budget")
         if isinstance(ask_budget, dict):

@@ -68,11 +68,31 @@ class Settings(BaseSettings):
     #: Resmî limitler modele/hesaba göre değişir; hesap yuvası başına yerel tavan.
     fleet_rpm_per_slot: int = 20
     #: Sağlayıcıların ücretsiz katmanları aynı değildir; yuva başına dakikalık tavan.
-    groq_rpm_per_slot: int = 10
-    nvidia_rpm_per_slot: int = 5
-    cloudflare_rpm_per_slot: int = 10
-    gemini_rpm_per_slot: int = 5
-    openrouter_rpm_per_slot: int = 10
+    #: Doğrulama tarihi ve kaynak: `docs/MODELS.md` §6 (2026-12-12).
+    groq_rpm_per_slot: int = 20  # ücretsiz katman 30 RPM; %35 pay bırakılır
+    nvidia_rpm_per_slot: int = 20  # yaygın gözlem ~40 RPM, resmî sayı yok
+    cloudflare_rpm_per_slot: int = 10  # asıl kısıt günlük neuron
+    gemini_rpm_per_slot: int = 10  # flash-lite 15 RPM, preview 5 RPM
+    openrouter_rpm_per_slot: int = 15  # :free 20 RPM
+    #: Yuva başına **eşzamanlı** istek tavanı. 429 fırtınasında aynı yuvaya on
+    #: istek gitmesi cooldown'ı uzatıyordu; 0 = sınırsız.
+    fleet_concurrency_per_slot: int = 3
+    #: Ortak HTTP bağlantı havuzu sınırları (tüm yuvalar tek havuzu paylaşır).
+    fleet_max_connections: int = 32
+    fleet_max_keepalive_connections: int = 16
+
+    # ------------------------------------------------------ günlük sağlayıcı kotası
+    #: Yuva başına **günlük** istek tavanı; 0 = yalnız keşif (tavan yok).
+    #: Değerler API anahtarı parmak izine göre sayılır: iki yuva aynı anahtarı
+    #: paylaşırsa çift sayım olmaz. Kaynaklar: `docs/MODELS.md` §6.
+    groq_daily_per_slot: int = 1000  # ücretsiz katman 1.000 RPD
+    nvidia_daily_per_slot: int = 0  # yayımlanmış günlük tavan yok
+    gemini_daily_per_slot: int = 500  # flash-lite 500 RPD (preview 20 RPD)
+    cloudflare_daily_per_slot: int = 0  # neuron ile ölçülür, istek tavanı yok
+    openrouter_daily_per_slot: int = 50  # kredisiz hesap 50 RPD
+    #: Tüm yuvalar günlük tavanda iken dönen `retry-after` üst sınırı (saniye);
+    #: gerçek değer gece yarısına (UTC) kalan süredir.
+    fleet_daily_cooldown_max_seconds: float = 3600.0
     #: Seçili modellerin ortak, güvenli çıktı zarfı. İstemcinin daha yüksek
     #: isteği sağlayıcıya gitmeden kırpılır; böylece failover 400 ile bozulmaz.
     fleet_max_output_tokens: int = 8192

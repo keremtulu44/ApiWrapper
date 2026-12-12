@@ -57,7 +57,8 @@ def _deployment_issues(settings: Settings, registry: ModelRegistry) -> list[str]
     # Cloudflare account ID dahil. Ağ çağrısı yapılmaz.
     from app.providers import build_fleet_router
 
-    fleet = build_fleet_router(settings)
+    # Havuz açmadan kur: her `/readyz` çağrısı bağlantı havuzu sızdırmamalı.
+    fleet = build_fleet_router(settings, with_pool=False)
     configured_fleet = bool(fleet is not None and fleet.enabled)
     if not settings.fleet_enabled:
         issues.append("fleet_disabled")

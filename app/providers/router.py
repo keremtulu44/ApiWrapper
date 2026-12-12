@@ -1,8 +1,23 @@
-"""Ücretsiz sağlayıcılar arasında dengeli ve durum-farkındalıklı yönlendirme."""
+"""Ücretsiz sağlayıcılar arasında dengeli ve durum-farkındalıklı yönlendirme.
+
+Karar mercii tek yerde toplanır; `stream()` üç kapıdan geçer:
+
+1. **Cooldown ve dakikalık pencere** — sağlayıcının kendi söylediği sınır
+   (`Retry-After`, `429`, `5xx`). Bellekte, süreç ömürlü.
+2. **Günlük tavan** — ücretsiz katmanların asıl kısıtı; `DailyQuotaLedger`
+   sayesinde `STATE_DIR` verildiğinde süreç yeniden başlasa da sürer.
+3. **Eşzamanlılık** — yuva başına eşzamanlı istek sınırı. 429 fırtınasında aynı
+   yuvaya on istek gitmesi cooldown'ı uzatıyordu.
+
+Hepsi doluysa istek içeride öldürülmez: en erken açılacak yuva beklenir. Hiç
+sağlıklı yuva yoksa `429` + `retry-after` döner (502 değil): bu bir **kapasite**
+durumudur, sağlayıcı arızası değil — istemci bekleyip tekrar denemelidir.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Collection, Sequence
@@ -10,16 +25,28 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
+import httpx
+
 from app.core.errors import APIWrapperError, UpstreamError
 from app.core.logging import get_logger
 from app.core.metrics import metrics
 from app.providers.base import BaseProvider, ProviderError
 from app.providers.catalog import MODELS, CatalogModel
+from app.providers.daily_quota import (
+    DailyQuotaLedger,
+    key_fingerprint,
+    seconds_until_utc_midnight,
+    utc_day,
+)
 from app.providers.openai_compat import OpenAICompatProvider
 from app.schemas.openai import ChatCompletionRequest
 from app.schemas.upstream import EventType, StreamEvent
 
 logger = get_logger(__name__)
+
+#: Sağlıklı yuva kalmadığında beklenecek en uzun süre. Daha uzaksa istek burada
+#: asılı kalmaz; `429` + `retry-after` ile geri döner.
+_MAX_INLINE_WAIT_SECONDS = 10.0
 
 
 @dataclass(slots=True)
@@ -54,6 +81,11 @@ class FleetRouter:
         *,
         rpm_per_slot: int = 20,
         rpm_limits: dict[str, int] | None = None,
+        daily_caps: dict[str, int] | None = None,
+        quota_ledger: DailyQuotaLedger | None = None,
+        concurrency_per_slot: int = 0,
+        shared_client: httpx.AsyncClient | None = None,
+        cooldown_seconds: float = 60.0,
     ) -> None:
         by_name = {provider.name: provider for provider in providers}
         self.providers = [by_name[name] for name in order if name in by_name]
@@ -64,6 +96,29 @@ class FleetRouter:
             provider.name: max(1, int(limits.get(provider.name, fallback_rpm)))
             for provider in self.providers
         }
+        #: Yuva adı → anahtar parmak izi (asla ham anahtar değil).
+        self._fingerprints = {
+            provider.name: key_fingerprint(getattr(provider, "api_key", ""))
+            for provider in self.providers
+        }
+        #: Parmak izi → günlük istek tavanı (0 = tavan yok).
+        self._daily_caps = {
+            fingerprint: max(0, int((daily_caps or {}).get(fingerprint, 0)))
+            for fingerprint in set(self._fingerprints.values())
+        }
+        self.quota = quota_ledger or DailyQuotaLedger()
+        if quota_ledger is None:
+            self.quota.caps = dict(self._daily_caps)
+        else:
+            merged = dict(quota_ledger.caps)
+            merged.update(self._daily_caps)
+            quota_ledger.caps = merged
+        self._concurrency_limit = max(0, int(concurrency_per_slot))
+        self._semaphores: dict[str, asyncio.Semaphore] = {}
+        #: Tüm yuvaların paylaştığı HTTP havuzu; kapanışı router yapar.
+        self._shared_client = shared_client
+        #: Zaman aşımı/ağ hatası gibi `retry-after` bildirmeyen hatalar için taban.
+        self._default_cooldown = max(1.0, float(cooldown_seconds))
         self._cursor = 0
         self._model_cooldowns: dict[tuple[str, str], float] = {}
 
@@ -71,6 +126,7 @@ class FleetRouter:
     def enabled(self) -> bool:
         return bool(self.providers)
 
+    # ------------------------------------------------------------- sınırlar
     @staticmethod
     def _retry_after_seconds(raw: str | None, default: float) -> float:
         if not raw:
@@ -86,15 +142,31 @@ class FleetRouter:
             except (TypeError, ValueError, OverflowError):
                 return default
 
-    @classmethod
-    def _cooldown_seconds(cls, error: ProviderError) -> float:
+    def _cooldown_seconds(self, error: ProviderError) -> float:
         if error.status_code == 429:
-            return cls._retry_after_seconds(error.retry_after, 60.0)
+            return self._retry_after_seconds(error.retry_after, self._default_cooldown)
         if error.status_code in {401, 403, 404}:
             return 300.0
         if error.status_code in {400, 422}:
             return 120.0
-        return 30.0
+        return min(30.0, self._default_cooldown)
+
+    def _semaphore(self, name: str) -> asyncio.Semaphore | None:
+        if self._concurrency_limit <= 0:
+            return None
+        semaphore = self._semaphores.get(name)
+        if semaphore is None:
+            semaphore = asyncio.Semaphore(self._concurrency_limit)
+            self._semaphores[name] = semaphore
+        return semaphore
+
+    def _daily_exhausted(self, provider: BaseProvider) -> bool:
+        return self.quota.exhausted(self._fingerprints[provider.name])
+
+    # ------------------------------------------------------------- seçim
+    def _prune_minute(self, state: ProviderState, now: float) -> None:
+        while state.minute_attempts and now - state.minute_attempts[0] >= 60.0:
+            state.minute_attempts.popleft()
 
     def _ordered_available(
         self,
@@ -102,6 +174,7 @@ class FleetRouter:
         preferred_order: Sequence[str] | None = None,
         allowed_names: Collection[str] | None = None,
     ) -> tuple[list[BaseProvider], float | None]:
+        """Sıraya dizilmiş **kullanılabilir** yuvalar ve en erken açılma süresi."""
         candidates = self.providers
         if allowed_names is not None:
             allowed = set(allowed_names)
@@ -132,8 +205,7 @@ class FleetRouter:
         waits: list[float] = []
         for provider in rotated:
             state = self._states[provider.name]
-            while state.minute_attempts and now - state.minute_attempts[0] >= 60.0:
-                state.minute_attempts.popleft()
+            self._prune_minute(state, now)
             cooldown_wait = max(0.0, state.cooldown_until - now)
             rpm_limit = self._rpm_limits[provider.name]
             rpm_wait = (
@@ -143,14 +215,65 @@ class FleetRouter:
             )
             wait = max(cooldown_wait, rpm_wait)
             if wait <= 0:
+                if self._daily_exhausted(provider):
+                    # Günlük tavan: yuva ancak UTC gece yarısında açılır.
+                    waits.append(seconds_until_utc_midnight())
+                    continue
                 available.append(provider)
             else:
                 waits.append(wait)
         return available, min(waits) if waits else None
 
+    def _last_resort_candidates(
+        self,
+        *,
+        preferred_order: Sequence[str] | None = None,
+        allowed_names: Collection[str] | None = None,
+    ) -> list[BaseProvider]:
+        """Sağlıklı yuva kalmadığında en erken açılacak yuvaları sıraya koyar.
+
+        Günlük tavanı dolmuş ve kimlik hatası (401/403/404) almış yuvalar sona
+        atılır: hiçbiri çalışmıyorsa en az kotayı boşa harcayan denenir.
+        """
+        candidates = self.providers
+        if allowed_names is not None:
+            allowed = set(allowed_names)
+            candidates = [p for p in candidates if p.name in allowed]
+        if not candidates:
+            return []
+        order_index = (
+            {name: idx for idx, name in enumerate(preferred_order)}
+            if preferred_order
+            else {}
+        )
+        return sorted(
+            candidates,
+            key=lambda p: (
+                1 if self._daily_exhausted(p) else 0,
+                1 if self._states[p.name].last_status in {401, 403, 404} else 0,
+                self._states[p.name].cooldown_until,
+                order_index.get(p.name, 999),
+            ),
+        )
+
+    def _hard_dead(self, provider: BaseProvider, now: float | None = None) -> bool:
+        """Kimlik/izin hatası almış ve hâlâ dinlenen yuva.
+
+        Böyle bir yuvayı "son çare" diye denemek bilinen bir `401` üretir: kota da
+        gecikme de boşa gider. Sağlıklı yuva yoksa doğru cevap `429` + bekleme
+        süresidir, sağlayıcıyı yeniden dövmek değil.
+        """
+        state = self._states[provider.name]
+        current = time.monotonic() if now is None else now
+        return (
+            state.last_status in {401, 403, 404}
+            and state.cooldown_until > current
+        )
+
+    # ------------------------------------------------------------- kayıt
     def _record_attempt(self, provider: BaseProvider) -> ProviderState:
         state = self._states[provider.name]
-        day = datetime.now(timezone.utc).date().isoformat()
+        day = utc_day()
         if state.day != day:
             state.day = day
             state.daily_attempts = 0
@@ -158,6 +281,7 @@ class FleetRouter:
         state.daily_attempts += 1
         state.minute_attempts.append(time.monotonic())
         state.last_used_at = time.time()
+        self.quota.record(self._fingerprints[provider.name])
         metrics.inc("apiwrapper_fleet_attempts_total", labels={"provider": provider.name})
         return state
 
@@ -167,6 +291,7 @@ class FleetRouter:
         state.last_error = ""
         state.cooldown_until = 0.0
         metrics.inc("apiwrapper_fleet_successes_total", labels={"provider": provider.name})
+        metrics.set_gauge("apiwrapper_fleet_cooldown", 0.0, {"provider": provider.name})
 
     def _record_failure(
         self, provider: BaseProvider, state: ProviderState, error: ProviderError
@@ -196,32 +321,59 @@ class FleetRouter:
             detail=detail,
         )
 
-    def _last_resort_candidates(
-        self,
-        *,
-        preferred_order: Sequence[str] | None = None,
-        allowed_names: Collection[str] | None = None,
-    ) -> list[BaseProvider]:
-        """Sağlıklı yuva kalmadığında en erken açılacak yuvaları sırayla hazırlar."""
-        candidates = self.providers
-        if allowed_names is not None:
-            allowed = set(allowed_names)
-            candidates = [p for p in candidates if p.name in allowed]
-        if not candidates:
-            return []
-        order_index = (
-            {name: idx for idx, name in enumerate(preferred_order)}
-            if preferred_order
-            else {}
-        )
-        return sorted(
-            candidates,
-            key=lambda p: (
-                1 if self._states[p.name].last_status in {401, 403, 404} else 0,
-                self._states[p.name].cooldown_until,
-                order_index.get(p.name, 999),
-            ),
-        )
+    def refresh_gauges(self) -> None:
+        """Cooldown göstergesini gerçek duruma göre tazeler.
+
+        Gösterge yalnız hata anında `1` yazılsaydı, kimse `snapshot()` çağırmadığı
+        sürece metrik sonsuza dek `1` kalırdı. Lifespan'daki küçük görev bu
+        yöntemi periyodik çağırır; ayrıca her `snapshot()` da çağırır.
+        """
+        now = time.monotonic()
+        for provider in self.providers:
+            state = self._states[provider.name]
+            remaining = max(0.0, state.cooldown_until - now)
+            metrics.set_gauge(
+                "apiwrapper_fleet_cooldown",
+                1.0 if remaining > 0 else 0.0,
+                {"provider": provider.name},
+            )
+            metrics.set_gauge(
+                "apiwrapper_fleet_daily_attempts",
+                float(self.quota.used_today(self._fingerprints[provider.name])),
+                {"provider": provider.name},
+            )
+            cap = self.quota.cap_for(self._fingerprints[provider.name])
+            if cap > 0:
+                metrics.set_gauge(
+                    "apiwrapper_fleet_daily_cap",
+                    float(cap),
+                    {"provider": provider.name},
+                )
+
+    def flush_state(self) -> None:
+        """Günlük sayaçları diske yazar (kapanışta ve periyodik görevde)."""
+        self.quota.save()
+
+    # ------------------------------------------------------------- akış
+    async def _guarded_stream(
+        self, provider: BaseProvider, request: ChatCompletionRequest
+    ) -> AsyncIterator[StreamEvent]:
+        """Sağlayıcı akışı; yuva başına eşzamanlılık sınırı uygulanır.
+
+        Sınır akışın **tamamı** boyunca tutulur: amaç aynı yuvaya eşzamanlı
+        yüklenmeyi engellemek, istek sayısını değil.
+        """
+        semaphore = self._semaphore(provider.name)
+        if semaphore is None:
+            async for event in provider.stream(request):
+                yield event
+            return
+        await semaphore.acquire()
+        try:
+            async for event in provider.stream(request):
+                yield event
+        finally:
+            semaphore.release()
 
     async def stream(
         self,
@@ -241,20 +393,34 @@ class FleetRouter:
             preferred_order=preferred_order,
             allowed_names=allowed_names,
         )
-        if not providers and earliest_retry is not None and earliest_retry <= 10.0:
-            await asyncio.sleep(max(0.05, earliest_retry))
+        short_wait = earliest_retry if earliest_retry is not None else None
+        if not providers and short_wait is not None and short_wait <= _MAX_INLINE_WAIT_SECONDS:
+            # Kısa bir bekleme isteği kurtarabilir; uzun beklemeyi istemciye bırak.
+            await asyncio.sleep(max(0.05, short_wait))
             providers, earliest_retry = self._ordered_available(
                 preferred_order=preferred_order,
                 allowed_names=allowed_names,
             )
         if not providers and not catalog_fallback:
-            # Ne olursa olsun yapılandırılmış dış yuva varken isteği içeride öldürme:
-            # son çare olarak en erken açılacak/en az hasarlı yuvaları dışarı dene.
-            providers = self._last_resort_candidates(
-                preferred_order=preferred_order,
-                allowed_names=allowed_names,
-            )
+            # Tüm yuvalar günlük tavanda: sağlayıcıyı boşuna dövmek yerine
+            # gece yarısını işaret eden 429 dön.
+            exhaustion = self._exhaustion_error(allowed_names)
+            if exhaustion is not None:
+                raise exhaustion
+            # Sağlıklı yuva yok. Kimlik hatası almış (401/403/404) yuvaları
+            # denemek bilinen bir hatayı tekrarlar; onları at, kalan "en az
+            # hasarlı" yuvaları dene, hiçbiri yoksa kapasite hatası dön.
+            providers = [
+                provider
+                for provider in self._last_resort_candidates(
+                    preferred_order=preferred_order,
+                    allowed_names=allowed_names,
+                )
+                if not self._hard_dead(provider)
+            ]
         if not providers:
+            if earliest_retry is not None:
+                raise self._capacity_error(earliest_retry)
             raise UpstreamError("No free fleet provider is configured or available.")
 
         last_error: ProviderError | None = None
@@ -262,18 +428,18 @@ class FleetRouter:
             if catalog_fallback:
                 state = self._states[provider.name]
                 now = time.monotonic()
-                while state.minute_attempts and now - state.minute_attempts[0] >= 60:
-                    state.minute_attempts.popleft()
+                self._prune_minute(state, now)
                 model_id = f"{provider.name.rsplit('-', 1)[0]}/{getattr(provider, 'model', '')}"
                 if (state.cooldown_until > now
                         or len(state.minute_attempts) >= self._rpm_limits[provider.name]
-                        or self._model_cooldowns.get((provider.name, model_id), 0) > now):
+                        or self._model_cooldowns.get((provider.name, model_id), 0) > now
+                        or self._daily_exhausted(provider)):
                     continue
             visible = False
             pending_ws: list[str] = []
             state = self._record_attempt(provider)
             try:
-                async for event in provider.stream(request):
+                async for event in self._guarded_stream(provider, request):
                     if event.type is EventType.TEXT and event.text:
                         if not visible:
                             if not event.text.strip():
@@ -282,8 +448,10 @@ class FleetRouter:
                             visible = True
                             if catalog_fallback and isinstance(provider, OpenAICompatProvider):
                                 model_id = f"{provider.name.rsplit('-', 1)[0]}/{provider.model}"
-                                yield StreamEvent(EventType.START, data={"model": model_id,
-                                                                         "provider": provider.name})
+                                yield StreamEvent(
+                                    EventType.START,
+                                    data={"model": model_id, "provider": provider.name},
+                                )
                             if pending_ws:
                                 yield StreamEvent(
                                     EventType.TEXT,
@@ -324,6 +492,42 @@ class FleetRouter:
         if last_error is not None:
             raise self._api_error(last_error) from last_error
         raise UpstreamError("No free fleet provider is available.")
+
+    @staticmethod
+    def _capacity_error(wait: float) -> APIWrapperError:
+        """Kapasite yok: 502 değil 429. İstemci bekleyip tekrar denemelidir."""
+        seconds = max(1, int(wait))
+        return UpstreamError(
+            "Every free provider slot is cooling down or has reached its daily cap; "
+            f"retry in {seconds} seconds.",
+            status_code=429,
+            err_type="rate_limit_error",
+            code="upstream_rate_limited",
+            headers={"retry-after": str(seconds)},
+        )
+
+    def _exhaustion_error(
+        self,
+        allowed_names: Collection[str] | None = None,
+    ) -> APIWrapperError | None:
+        """Tüm yuvalar günlük tavanda ise gece yarısını işaret eden `429` üretir."""
+        candidates = self.providers
+        if allowed_names is not None:
+            allowed = set(allowed_names)
+            candidates = [p for p in candidates if p.name in allowed]
+        if not candidates:
+            return None
+        if not all(self._daily_exhausted(p) for p in candidates):
+            return None
+        remaining = int(seconds_until_utc_midnight())
+        return UpstreamError(
+            "Every free provider slot has reached its daily quota; "
+            f"quota resets in {remaining} seconds (UTC midnight).",
+            status_code=429,
+            err_type="rate_limit_error",
+            code="upstream_quota_reached",
+            headers={"retry-after": str(remaining)},
+        )
 
     def _record_catalog_failure(
         self, provider: BaseProvider, state: ProviderState, model_id: str, exc: ProviderError
@@ -371,11 +575,11 @@ class FleetRouter:
         for provider, model in attempts:
             state = self._states[provider.name]
             now = time.monotonic()
-            while state.minute_attempts and now - state.minute_attempts[0] >= 60:
-                state.minute_attempts.popleft()
+            self._prune_minute(state, now)
             if (state.cooldown_until > now
                     or len(state.minute_attempts) >= self._rpm_limits[provider.name]
-                    or self._model_cooldowns.get((provider.name, model.id), 0) > now):
+                    or self._model_cooldowns.get((provider.name, model.id), 0) > now
+                    or self._daily_exhausted(provider)):
                 continue
             self._record_attempt(provider)
             visible = False
@@ -406,35 +610,46 @@ class FleetRouter:
                     raise self._api_error(exc) from exc
         if last_error:
             raise self._api_error(last_error) from last_error
+        exhaustion = self._exhaustion_error(allowed_names)
+        if exhaustion is not None:
+            raise exhaustion
         raise UpstreamError("No configured catalog model is currently available.")
 
+    # ------------------------------------------------------------ görünüm
     def snapshot(self) -> list[dict[str, object]]:
+        """Panel/telegram için gizli değer içermeyen yuva durumu."""
+        self.refresh_gauges()
         now = time.monotonic()
         result: list[dict[str, object]] = []
         for provider in self.providers:
             state = self._states[provider.name]
+            day = utc_day()
+            if state.day != day:
+                # Gece yarısından sonra ilk istek gelene kadar panel dünü göstermesin.
+                state.day = day
+                state.daily_attempts = 0
             remaining = max(0.0, state.cooldown_until - now)
-            if remaining <= 0:
-                metrics.set_gauge(
-                    "apiwrapper_fleet_cooldown", 0.0, {"provider": provider.name}
-                )
+            quota = self.quota.snapshot(self._fingerprints[provider.name])
+            exhausted = bool(quota["daily_exhausted"])
             result.append(
                 {
                     "name": provider.name,
                     "model": getattr(provider, "model", None),
                     "output_cap": getattr(provider, "output_cap", None),
                     "configured": True,
-                    "available": remaining <= 0,
+                    "available": remaining <= 0 and not exhausted,
                     "cooldown_remaining_seconds": round(remaining, 1),
                     "attempts": state.attempts,
-                    "daily_attempts": state.daily_attempts,
-                    "minute_attempts": len(state.minute_attempts),
+                    "minute_attempts": len([t for t in state.minute_attempts
+                                            if now - t < 60.0]),
                     "rpm_limit": self._rpm_limits[provider.name],
+                    "concurrency_limit": self._concurrency_limit or None,
                     "successes": state.successes,
                     "failures": state.failures,
                     "last_status": state.last_status,
                     "last_error": state.last_error or None,
                     "last_used_at": state.last_used_at or None,
+                    **quota,
                 }
             )
         return result
@@ -457,5 +672,14 @@ class FleetRouter:
         )
 
     async def shutdown(self) -> None:
+        """Sayaçları yazar, yuvaları ve (varsa) paylaşılan havuzu kapatır.
+
+        Birden çok kez çağrılabilir: havuz yalnız ilk çağrıda kapatılır.
+        """
+        self.flush_state()
         for provider in self.providers:
             await provider.shutdown()
+        client, self._shared_client = self._shared_client, None
+        if client is not None:
+            with contextlib.suppress(Exception):
+                await client.aclose()

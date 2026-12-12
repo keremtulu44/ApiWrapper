@@ -8,10 +8,32 @@
 > düzeltir, eksikleri ekler. Hiçbir dosya bu inceleme sırasında silinmedi/değiştirilmedi.
 >
 > **Durum (2026-12-12, sonradan eklendi):** A bölümü `arena/853ed5d1-apiwrapper`
-> dalında **uygulandı**. Bu yüzden aşağıdaki satır numaraları ve dosya listeleri
-> `f72f460` anına aittir; sökülen dosyalar artık yoktur. Bölüm B (filo
-> iyileştirmeleri) hâlâ açıktır ve uygulanmadı. Güncel mimari:
-> [`ARCHITECTURE.md`](ARCHITECTURE.md).
+> dalında **uygulandı**; B bölümü de aynı dalda **uygulandı**. Bu yüzden
+> aşağıdaki satır numaraları ve dosya listeleri `f72f460` anına aittir; sökülen
+> dosyalar artık yoktur. Güncel mimari: [`ARCHITECTURE.md`](ARCHITECTURE.md),
+> filo davranışı: [`FLEET.md`](FLEET.md).
+
+## B uygulama durumu (2026-12-12)
+
+| Madde | Durum | Nerede |
+|---|---|---|
+| B1 dakikalık kota penceresi | ✅ | `FleetRouter._prune_minute` + `rpm_limits` |
+| B2 paylaşılan HTTP havuzu | ✅ | `build_shared_http_pool`, `FLEET_MAX_CONNECTIONS` / `..._KEEPALIVE_...` |
+| B3 429 + `retry-after` | ✅ | `_capacity_error`, `_exhaustion_error` |
+| B4 sağlayıcı limitleri env'den | ✅ | `*_RPM_PER_SLOT`, `*_DAILY_PER_SLOT` (kaynak: `MODELS.md` §5) |
+| B5 yuva eşzamanlılığı | ✅ | `FLEET_CONCURRENCY_PER_SLOT`, `_guarded_stream` |
+| B6 `verify_fleet` durum/JSON | ✅ | `--status`, `--json`, `--name`, `--route` |
+| B7 bağlantı havuzu ömrü | ✅ | `FleetRouter.shutdown`, `attach_client`, `_owns_client` |
+| B8 günlük sayaç kalıcılığı | ✅ | `app/providers/daily_quota.py`, `STATE_DIR/fleet_quota.json` |
+| B9 panel alanları | ✅ | `snapshot()` + `admin.py` + `bot.py` |
+| B10 metrikler | ✅ | `apiwrapper_fleet_daily_attempts`, `..._daily_cap`, `refresh_gauges` görevi |
+| B11 `dry_run` | ✅ | `POST /v1/admin/providers/test?dry_run=true` |
+| B12 testler | ✅ | `tests/test_fleet_providers.py` (günlük kota, kalıcılık, semafor, havuz, 401) |
+
+**Bilinçli eklemeler (planda yoktu):** kimlik hatası almış (401/403/404) yuva
+"sıra dışı son çare" olarak **tekrar denenmez**; aksi halde her istek bilinen bir
+hatayı yinelerdi. `/readyz` ve `dry_run` yolları `with_pool=False` ile bağlantı
+havuzu açmaz.
 
 ---
 

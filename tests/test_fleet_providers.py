@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 
@@ -12,6 +13,7 @@ from app.core.errors import APIWrapperError
 from app.main import create_app
 from app.providers import build_fleet_router, output_cap
 from app.providers.base import BaseProvider, ProviderError
+from app.providers.daily_quota import key_fingerprint, seconds_until_utc_midnight
 from app.providers.openai_compat import OpenAICompatProvider
 from app.providers.router import FleetRouter
 from app.schemas.openai import ChatCompletionRequest
@@ -393,7 +395,8 @@ def test_gemini_builds_two_independent_slots() -> None:
         for provider in router.providers
         if isinstance(provider, OpenAICompatProvider)
     )
-    assert [item["rpm_limit"] for item in router.snapshot()] == [5, 5]
+    # Varsayılan dakikalık tavan: Gemini flash-lite 15 RPM'in altında, 10.
+    assert [item["rpm_limit"] for item in router.snapshot()] == [10, 10]
 
 
 def test_provider_output_cap_respects_smaller_provider_ceiling() -> None:
@@ -632,3 +635,163 @@ async def test_router_last_resort_never_drops_request_when_all_cooling_down() ->
     # İkisi de cooldown'da olmasına rağmen ikinci istek içeride düşmez, dışarı çıkar.
     events = [e async for e in router.stream(request())]
     assert [e.text for e in events if e.type is EventType.TEXT] in [["ok:groq-1"], ["ok:nvidia-1"]]
+
+
+# ===== B12: günlük kota, eşzamanlılık, paylaşılan havuz ====================
+
+
+@pytest.mark.asyncio
+async def test_daily_cap_raises_429_with_retry_after_midnight() -> None:
+    """Günlük tavan dolduğunda 502 değil, gece yarısını gösteren 429 dönmeli."""
+    provider = FakeProvider("groq", [StreamEvent(EventType.TEXT, text="ok")])
+    router = FleetRouter(
+        [provider],
+        ["groq"],
+        daily_caps={key_fingerprint(""): 1},
+    )
+    router.quota.record(router._fingerprints["groq"], tokens=1)
+
+    with pytest.raises(APIWrapperError) as excinfo:
+        async for _ in router.stream(request()):
+            pass
+
+    error = excinfo.value
+    assert error.status_code == 429
+    assert error.code == "upstream_quota_reached"
+    assert abs(int(error.headers["retry-after"]) - int(seconds_until_utc_midnight())) <= 2
+    assert provider.calls == 0
+    await router.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_daily_ledger_survives_restart(tmp_path) -> None:
+    """Defter diske yazılınca yeni süreç günlük tavanı hatırlamalı (B8)."""
+    from app.providers.daily_quota import DailyQuotaLedger
+
+    path = tmp_path / "fleet_quota.json"
+    first = DailyQuotaLedger(caps={"abc123": 2}, state_file=path, save_interval=0)
+    first.record("abc123", tokens=10)
+    first.record("abc123", tokens=5)
+    assert first.exhausted("abc123") is True
+    first.save()
+    assert path.exists()
+
+    second = DailyQuotaLedger(caps={"abc123": 2}, state_file=path)
+    assert second.remaining("abc123") == 0
+    assert second.exhausted("abc123") is True
+    assert second.snapshot("abc123")["daily_tokens"] == 15
+
+
+@pytest.mark.asyncio
+async def test_daily_ledger_ignores_previous_day(tmp_path) -> None:
+    """Yeni UTC günü sayacı sıfırlar; dünkü tüketim bugünü kilitlemez."""
+    path = tmp_path / "fleet_quota.json"
+    path.write_text(
+        json.dumps(
+            {
+                "day": "2000-01-01",
+                "slots": {"abc123": {"used": 99, "tokens": 1234}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    from app.providers.daily_quota import DailyQuotaLedger
+
+    ledger = DailyQuotaLedger(caps={"abc123": 5}, state_file=path)
+    assert ledger.remaining("abc123") == 5
+    assert ledger.exhausted("abc123") is False
+
+
+@pytest.mark.asyncio
+async def test_key_fingerprint_never_leaks_the_key() -> None:
+    from app.providers.daily_quota import key_fingerprint
+
+    fingerprint = key_fingerprint("gsk_super_secret_value")
+    assert fingerprint.startswith("k_")
+    assert "secret" not in fingerprint
+    assert fingerprint == key_fingerprint("gsk_super_secret_value")
+    assert fingerprint != key_fingerprint("gsk_other")
+
+
+@pytest.mark.asyncio
+async def test_concurrency_per_slot_serialises_same_slot() -> None:
+    """`FLEET_CONCURRENCY_PER_SLOT=1` aynı yuvaya eşzamanlı akış bırakmamalı."""
+    active = 0
+    peak = 0
+
+    class SlowProvider(FakeProvider):
+        async def stream(self, _request: ChatCompletionRequest) -> AsyncIterator[StreamEvent]:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.02)
+            try:
+                yield StreamEvent(EventType.TEXT, text="ok")
+            finally:
+                active -= 1
+
+    provider = SlowProvider("groq")
+    router = FleetRouter([provider], ["groq"], concurrency_per_slot=1)
+
+    async def consume() -> None:
+        async for _ in router.stream(request()):
+            pass
+
+    await asyncio.gather(*(consume() for _ in range(4)))
+    assert peak == 1
+    await router.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shared_pool_client_is_closed_by_router() -> None:
+    """Ortak HTTP havuzu yuvalara verilir ve router kapanışında kapatılır (B2)."""
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200)))
+    provider = OpenAICompatProvider(
+        name="groq-1",
+        base_url="https://groq.test/v1",
+        api_key="secret",
+        model="m",
+        client=client,
+    )
+    router = FleetRouter([provider], ["groq-1"], shared_client=client)
+    await router.shutdown()
+    assert client.is_closed is True
+    # İkinci kapanış hata vermemeli.
+    await router.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dead_slot_is_skipped_instead_of_repeating_401() -> None:
+    """401 almış yuva son çare olarak tekrar denenmez."""
+
+    class Unauth(FakeProvider):
+        async def stream(self, _request: ChatCompletionRequest) -> AsyncIterator[StreamEvent]:
+            self.calls += 1
+            raise ProviderError(self.name, "bad key", status_code=401)
+            yield StreamEvent(EventType.TEXT, text="unreachable")
+
+    provider = Unauth("groq")
+    router = FleetRouter([provider], ["groq"], cooldown_seconds=300)
+    for _ in range(2):
+        with pytest.raises(APIWrapperError):
+            async for _ in router.stream(request()):
+                pass
+    # İkinci istek 401'i tekrarlamak yerine kapasite hatası döndü.
+    assert provider.calls == 1
+    await router.shutdown()
+
+
+def test_dry_run_provider_test_does_not_spend_quota() -> None:
+    """/v1/admin/providers/test?dry_run=true ağa çıkmadan yapılandırmayı döner."""
+    app = create_app(make_settings())
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/admin/providers/test",
+            params={"dry_run": "true"},
+            headers={"Authorization": f"Bearer {TEST_API_KEY}"},
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["dry_run"] is True
+    assert body["probed"] is False
+    assert all(item["kind"] in {"llm", "web"} for item in body["results"])
