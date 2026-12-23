@@ -8,7 +8,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from app.api.v1.health import _deployment_issues
-from app.core.config import Settings
+from app.core.config import MODEL_FIELDS, Settings
 from app.main import create_app
 from app.services.model_registry import ModelEntry, ModelRegistry
 from tests.conftest import make_settings
@@ -122,24 +122,22 @@ def test_render_blueprint_is_single_instance_free_plan_and_secret_free():
     for key in (
         "GROQ_API_KEY",
         "GROQ_API_KEY_2",
-        "GROQ_MODEL",
         "NVIDIA_API_KEY",
         "NVIDIA_API_KEY_2",
-        "NVIDIA_MODEL",
         "CLOUDFLARE_API_KEY",
         "CLOUDFLARE_ACCOUNT_ID",
         "CLOUDFLARE_API_KEY_2",
         "CLOUDFLARE_ACCOUNT_ID_2",
-        "CLOUDFLARE_MODEL",
         "GEMINI_API_KEY",
         "GEMINI_API_KEY_2",
-        "GEMINI_MODEL",
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_ALLOWED_CHAT_IDS",
         "TELEGRAM_ALERT_CHAT_ID",
     ):
         assert env[key]["sync"] is False
         assert "value" not in env[key]
+    # Model adlarının tek kaynağı koddur; panelde ikinci bir kaynak görünmesin.
+    assert not {name.upper() for name in MODEL_FIELDS} & env.keys()
     # Hedef-site oturumu, cURL ve reCAPTCHA tamamen Blueprint'ten çıkarıldı.
     assert not {
         "UPSTREAM_CURL",
@@ -225,8 +223,6 @@ def test_render_blueprint_includes_extended_fleet_and_web_env_vars():
     for key in (
         "OPENROUTER_API_KEY",
         "OPENROUTER_API_KEY_2",
-        "OPENROUTER_MODEL",
-        "OPENROUTER_MODEL_2",
         "EXA_API_KEY",
         "TAVILY_API_KEY",
         "SERPER_API_KEY",

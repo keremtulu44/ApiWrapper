@@ -12,14 +12,16 @@ from app.providers.daily_quota import DailyQuotaLedger, key_fingerprint
 from app.providers.openai_compat import OpenAICompatProvider
 from app.providers.router import FleetRouter
 
-#: Sağlayıcı başına **sert** çıktı tavanı (resmî doküman, 2026-12-01).
+#: Sağlayıcı başına **sert** çıktı tavanı (resmî doküman, 2026-12-01; Groq 2026-12-23).
 #:
 #: `FLEET_MAX_OUTPUT_TOKENS` ortak zarftır; ancak sağlayıcı bundan küçük bir
 #: tavan uygularsa istek 400/422 ile reddedilir (NVIDIA NIM `max_tokens`
 #: 1..4096, varsayılan 1024). Bu yüzden gerçek tavan ikisinin **küçüğüdür**.
 #: Kaynaklar ve doğrulama tarihleri: `docs/MODELS.md`.
 PROVIDER_OUTPUT_CEILING: dict[str, int] = {
-    "groq": 65_536,  # gpt-oss-120b: 131.072 bağlam / 65.536 tamamlama
+    # Groq ücretsiz katmanı dakikada 8.000 token verir ve **istenen** çıktıyı da
+    # sayar: 8.192 istemek tek başına HTTP 413 döndürür. Kalan pay prompt içindir.
+    "groq": 4_096,
     "nvidia": 4_096,  # Muhafazakâr NIM çıktı tavanı; model/hesap limitini aşmamak için
     "cloudflare": 131_072,  # glm-4.7-flash: 131.072 bağlam
     "gemini": 65_536,  # Gemini Flash-Lite ailesi: sağlayıcı tavanı

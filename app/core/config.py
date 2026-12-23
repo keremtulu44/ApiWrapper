@@ -1,23 +1,66 @@
 """Uygulama yapılandırması — tek doğruluk kaynağı.
 
-Tüm ayarlar ortam değişkenlerinden (veya .env dosyasından) okunur. Sağlayıcı
-adresleri ve model kimlikleri KODA GÖMÜLMEZ; config'den gelir.
+Ayarlar ortam değişkenlerinden (veya .env dosyasından) okunur. Tek istisna
+sağlayıcı model adlarıdır: onlar yalnız bu dosyadaki varsayılanlardan gelir
+(`MODEL_FIELDS`), ortam değişkeni onları değiştiremez.
 """
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, ValidationInfo, field_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic.fields import FieldInfo
+from pydantic_settings import (
+    BaseSettings,
+    NoDecode,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 #: `STATE_DIR` boşken kullanılan varsayılan. Render free planda `/tmp` süreçle
 #: birlikte gider; kalıcılık garantisi yoktur ama hiç yazmamaktan iyidir.
 DEFAULT_STATE_DIR = "/tmp/apiwrapper-state"
 
 UnsupportedParamPolicy = Literal["ignore", "hint", "error"]
+
+#: Model adı alanları. Panelde unutulan eski bir `NVIDIA_MODEL` / `GEMINI_MODEL`
+#: değeri kapanmış modeli çağırıp yuvayı 410/404 ile düşürüyordu; bu yüzden bu
+#: alanlar ortamdan ve `.env` dosyasından okunmaz. Model değiştirmek = bu dosyayı
+#: değiştirmek.
+MODEL_FIELDS: frozenset[str] = frozenset(
+    f"{provider}_model{suffix}"
+    for provider in ("groq", "nvidia", "cloudflare", "gemini", "openrouter")
+    for suffix in ("", "_2")
+)
+
+
+class _WithoutModelNames(PydanticBaseSettingsSource):
+    """Sarılan kaynaktan (`os.environ`, `.env`) model adlarını ayıklar."""
+
+    def __init__(
+        self, settings_cls: type[BaseSettings], inner: PydanticBaseSettingsSource
+    ) -> None:
+        super().__init__(settings_cls)
+        self._inner = inner
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        return self._inner.get_field_value(field, field_name)
+
+    def __call__(self) -> dict[str, Any]:
+        return {k: v for k, v in self._inner().items() if k not in MODEL_FIELDS}
+
+
+def ignored_model_env() -> list[str]:
+    """Ortamda tanımlı ama okunmayan model değişkenlerinin adları (değer yok)."""
+    return sorted(
+        name
+        for name, value in os.environ.items()
+        if name.lower() in MODEL_FIELDS and value.strip()
+    )
 
 
 class Settings(BaseSettings):
@@ -29,6 +72,23 @@ class Settings(BaseSettings):
         extra="ignore",
         case_sensitive=False,
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Model adları hariç her ayar ortamdan okunur; adlar yalnız koddan gelir."""
+        return (
+            init_settings,
+            _WithoutModelNames(settings_cls, env_settings),
+            _WithoutModelNames(settings_cls, dotenv_settings),
+            _WithoutModelNames(settings_cls, file_secret_settings),
+        )
 
     # ---------------------------------------------------------------- server
     app_name: str = "ApiWrapper"
@@ -103,17 +163,19 @@ class Settings(BaseSettings):
     #: isteği sağlayıcıya gitmeden kırpılır; böylece failover 400 ile bozulmaz.
     fleet_max_output_tokens: int = 8192
 
+    # Aşağıdaki `*_model` / `*_model_2` alanları model adlarının tek kaynağıdır
+    # (`MODEL_FIELDS`). Seçim gerekçeleri: `docs/MODELS.md`.
     groq_api_key: str = ""
     groq_api_key_2: str = ""
     groq_base_url: str = "https://api.groq.com/openai/v1"
-    groq_model: str = "openai/gpt-oss-120b"
+    groq_model: str = "qwen/qwen3.8-27b"
     groq_model_2: str = "openai/gpt-oss-20b"
 
     nvidia_api_key: str = ""
     nvidia_api_key_2: str = ""
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
-    nvidia_model: str = "nvidia/nemotron-3-ultra-550b-a55b"
-    nvidia_model_2: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    nvidia_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    nvidia_model_2: str = "nvidia/nemotron-3-ultra-550b-a55b"
 
     cloudflare_api_key: str = ""
     cloudflare_account_id: str = ""
@@ -128,14 +190,14 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_api_key_2: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
-    gemini_model: str = "gemini-3.5-flash-lite"
-    gemini_model_2: str = "gemini-3-flash-preview"
+    gemini_model: str = "gemini-helium"
+    gemini_model_2: str = "gemini-4-hydrogen"
 
     openrouter_api_key: str = ""
     openrouter_api_key_2: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
-    openrouter_model: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
-    openrouter_model_2: str = "google/gemma-4-31b-it:free"
+    openrouter_model: str = "nvidia/nemotron-3.5-super-vl:free"
+    openrouter_model_2: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
 
     # ------------------------------------------------------------ web search
     #: `model="web"` (ve Telegram `/web`) için ücretsiz gerçek zamanlı web arama.
@@ -278,7 +340,7 @@ class Settings(BaseSettings):
     def _default_if_blank_primary_model(
         cls, v: object, info: ValidationInfo
     ) -> object:
-        """Render'da boş bırakılan `sync: false` model alanını sistem varsayılanına düşürür."""
+        """Boş verilen birinci yuva modelini koddaki varsayılana düşürür."""
         if isinstance(v, str) and not v.strip() and info.field_name:
             return cls.model_fields[info.field_name].default
         return v

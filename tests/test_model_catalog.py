@@ -129,11 +129,12 @@ async def test_partial_stream_does_not_switch_model() -> None:
 
 def test_fleet_profile_tries_catalog_after_default_model_failure() -> None:
     seen: list[str] = []
+    default_model = Settings.model_fields["groq_model"].default
 
     def handler(req: httpx.Request) -> httpx.Response:
         model = json.loads(req.content)["model"]
         seen.append(model)
-        if model == "openai/gpt-oss-120b":
+        if model == default_model:
             return httpx.Response(404, text="missing")
         return httpx.Response(200, json={"choices": [{"message": {"content": "yedek"},
                                                        "finish_reason": "stop"}]})
@@ -146,12 +147,12 @@ def test_fleet_profile_tries_catalog_after_default_model_failure() -> None:
         body = {"model": "fleet", "messages": [{"role": "user", "content": "Selam"}]}
         response = client.post("/v1/chat/completions", json=body)
         assert response.status_code == 200, response.text
-        assert response.json()["model"] == "groq/openai/gpt-oss-20b"
+        assert response.json()["model"] == "groq/openai/gpt-oss-120b"
         assert response.json()["choices"][0]["message"]["content"] == "yedek"
-        assert seen == ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+        assert seen == [default_model, "openai/gpt-oss-120b"]
         response = client.post("/v1/chat/completions", json=body)
         assert response.status_code == 200
-        assert seen.count("openai/gpt-oss-120b") == 1
+        assert seen.count(default_model) == 1
 
 
 @pytest.mark.asyncio

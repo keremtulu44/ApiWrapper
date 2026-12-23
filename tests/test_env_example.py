@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from app.core.config import Settings
+from app.core.config import MODEL_FIELDS, Settings
 from app.telegram.bot import TelegramSettings
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -116,6 +116,17 @@ def test_env_example_defaults_match_the_code() -> None:
     assert not drift, "\n".join(drift)
     stale = sorted(_TARGET_SPECIFIC - seen)
     assert not stale, f"_TARGET_SPECIFIC içinde şablonda olmayan ad var: {stale}"
+
+
+@pytest.mark.parametrize("template", [".env.example", "env.mobile.example"])
+def test_templates_do_not_offer_model_names(template: str) -> None:
+    """Model adları ortamdan okunmaz; şablondaki satır etkisiz bir ayar olurdu."""
+    names = {
+        match.group(1).lower()
+        for _, line in _lines(template)
+        if (match := _ACTIVE.match(line))
+    }
+    assert not names & MODEL_FIELDS
 
 
 def test_env_example_contains_no_target_site_credentials() -> None:

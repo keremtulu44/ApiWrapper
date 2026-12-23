@@ -61,28 +61,8 @@ services:
         sync: false
       - key: OPENROUTER_API_KEY_2
         sync: false
-      # Modeller sistem varsayılanından gelir; sync:false mevcut Render değerini korur.
-      # Model değişiminde paneldeki NVIDIA_MODEL(_2)/GEMINI_MODEL(_2) da güncellenmelidir.
-      - key: GROQ_MODEL
-        sync: false
-      - key: GROQ_MODEL_2
-        sync: false
-      - key: NVIDIA_MODEL
-        sync: false
-      - key: NVIDIA_MODEL_2
-        sync: false
-      - key: CLOUDFLARE_MODEL
-        sync: false
-      - key: CLOUDFLARE_MODEL_2
-        sync: false
-      - key: GEMINI_MODEL
-        sync: false
-      - key: GEMINI_MODEL_2
-        sync: false
-      - key: OPENROUTER_MODEL
-        sync: false
-      - key: OPENROUTER_MODEL_2
-        sync: false
+      # Model adları burada YOK: tek kaynak app/core/config.py. Panelde kalmış bir
+      # *_MODEL / *_MODEL_2 değeri okunmaz.
 
       # Canlı web arama (`model="web"`, `/web`, `/takip`)
       - key: EXA_API_KEY

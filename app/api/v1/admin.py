@@ -219,9 +219,9 @@ async def test_provider_slots(
         model="fleet",
         messages=[ChatMessage(role="user", content="Reply with exactly: OK")],
         stream=True,
-        # Reasoning models may spend several tokens internally; 8 tokens can end
-        # before any user-visible text appears and falsely label a live model down.
-        max_tokens=128,
+        # Varsayılan modellerin çoğu cevaptan önce düşünür ve bu da çıktıdan sayılır;
+        # küçük bir tavan görünür metin çıkmadan biter, canlı model bozuk görünür.
+        max_tokens=1024,
         temperature=0,
     )
 

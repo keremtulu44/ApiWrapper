@@ -44,7 +44,7 @@ def _request() -> ChatCompletionRequest:
         model="fleet",
         messages=[ChatMessage(role="user", content="Reply with exactly: OK")],
         stream=True,
-        max_tokens=8,
+        max_tokens=1024,  # düşünen modeller küçük tavanda boş cevap döner
         temperature=0,
     )
 
