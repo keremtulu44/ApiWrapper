@@ -71,16 +71,16 @@ def test_fixed_system_models_work_without_explicit_model_env() -> None:
         if isinstance(p, OpenAICompatProvider)
     }
     assert models == {
-        "groq-1": "openai/gpt-oss-120b",
-        "nvidia-1": "nvidia/nemotron-3-ultra-550b-a55b",
+        "groq-1": "qwen/qwen3.8-27b",
+        "nvidia-1": "nvidia/nemotron-3.5-super-vl-120b-a12b",
         "cloudflare-1": "@cf/zai-org/glm-4.7-flash",
-        "gemini-1": "gemini-3.5-flash-lite",
+        "gemini-1": "gemini-helium",
         "groq-2": "openai/gpt-oss-20b",
-        "nvidia-2": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "nvidia-2": "nvidia/nemotron-3-ultra-550b-a55b",
         "cloudflare-2": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-        "gemini-2": "gemini-3-flash-preview",
-        "openrouter-1": "nvidia/nemotron-3-ultra-550b-a55b:free",
-        "openrouter-2": "google/gemma-4-31b-it:free",
+        "gemini-2": "gemini-4-hydrogen",
+        "openrouter-1": "nvidia/nemotron-3.5-super-vl:free",
+        "openrouter-2": "nvidia/nemotron-3-ultra-550b-a55b:free",
     }
 
 
@@ -111,7 +111,7 @@ def test_second_slot_can_use_distinct_model_or_fallback_to_first() -> None:
 
     snap = {item["name"]: item for item in router.snapshot()}
     assert snap["groq-2"]["model"] == "openai/gpt-oss-20b"
-    assert snap["groq-2"]["output_cap"] == 8192
+    assert snap["groq-2"]["output_cap"] == 4096
 
 
 def test_openrouter_slots_attach_when_configured() -> None:

@@ -1,7 +1,7 @@
 # Dış OpenAI kapısının sanal model kayıt defteri.
 #
-# `fleet` istemcinin gördüğü addır; gerçek sağlayıcı modeli GROQ_MODEL,
-# NVIDIA_MODEL ve CLOUDFLARE_MODEL env değerlerinden seçilir. `upstream_id`
+# `fleet` istemcinin gördüğü addır; gerçek sağlayıcı modelleri
+# `app/core/config.py` içindeki `*_model` alanlarından seçilir. `upstream_id`
 # yalnız kaldırılmamış tarihsel adaptörün şema uyumluluğu için dolu tutulur ve
 # strict filo yolunda ağa gönderilmez.
 
@@ -34,7 +34,7 @@ models:
   - id: deep
     upstream_id: deep
     owned_by: apiwrapper
-    description: Derin akıl yürütme ve uzun bağlam önceliği (120B, DeepSeek/Nemotron, Gemini 3.8).
+    description: Derin akıl yürütme ve uzun bağlam önceliği (Qwen, Nemotron, Gemini).
     aliases:
       - derin
   - id: code

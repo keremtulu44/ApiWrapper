@@ -65,7 +65,8 @@ _HINTS: dict[str, FailureHint] = {
         title="Filo isteği tamamlayamadı (sağlayıcı hatası).",
         action=(
             "/v1/admin/providers/test ile yuvaları tek tek canlı doğrulayın; "
-            "anahtar/model değişmişse Render Environment değerlerini güncelleyin."
+            "anahtar değişmişse Render Environment'ı, model kapanmışsa "
+            "app/core/config.py dosyasını güncelleyin."
         ),
     ),
     "client_closed_request": FailureHint(
@@ -78,8 +79,8 @@ _HINTS: dict[str, FailureHint] = {
     "empty_response": FailureHint(
         title="Sağlayıcı boş cevap döndürdü.",
         action=(
-            "Tek seferlikse yok sayın. Tekrarlıyorsa model adını "
-            "(GROQ_MODEL/NVIDIA_MODEL/...) doğrulayın; reasoning modelleri düşük "
+            "Tek seferlikse yok sayın. Tekrarlıyorsa app/core/config.py "
+            "içindeki model adını doğrulayın; reasoning modelleri düşük "
             "max_tokens ile metin üretmeden kesilebilir."
         ),
     ),

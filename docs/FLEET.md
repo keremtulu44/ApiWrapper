@@ -30,49 +30,33 @@ kullanılması bu nedenle kasıtlıdır.
 FLEET_ENABLED=true
 GROQ_API_KEY=...
 GROQ_API_KEY_2=...
-GROQ_MODEL=...
 NVIDIA_API_KEY=...
 NVIDIA_API_KEY_2=...
-NVIDIA_MODEL=...
 CLOUDFLARE_API_KEY=...
 CLOUDFLARE_ACCOUNT_ID=...
 CLOUDFLARE_API_KEY_2=...
 CLOUDFLARE_ACCOUNT_ID_2=...
-CLOUDFLARE_MODEL=...
 GEMINI_API_KEY=...
 GEMINI_API_KEY_2=...
-GEMINI_MODEL=...
 ```
 
-Önerilen dengeli model seti (1. ve 2. hesaplar farklı veya aynı modelle çalıştırılabilir):
+Model adları ortam değişkeni **değildir**; tek kaynak `app/core/config.py`:
 
-```env
-GROQ_MODEL=openai/gpt-oss-120b
-GROQ_MODEL_2=openai/gpt-oss-20b
-NVIDIA_MODEL=nvidia/nemotron-3-ultra-550b-a55b
-NVIDIA_MODEL_2=nvidia/nemotron-3.5-lightning-30b-a3b
-CLOUDFLARE_MODEL=@cf/zai-org/glm-4.7-flash
-CLOUDFLARE_MODEL_2=@cf/meta/llama-3.3-70b-instruct-fp8-fast
-GEMINI_MODEL=gemini-3.5-flash-lite
-GEMINI_MODEL_2=gemini-3-flash-preview
-# Opsiyonel 5. sağlayıcı (OpenRouter :free):
-OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free
-OPENROUTER_MODEL_2=google/gemma-4-31b-it:free
-```
+| Sağlayıcı | 1. yuva | 2. yuva |
+|---|---|---|
+| Groq | `qwen/qwen3.8-27b` | `openai/gpt-oss-20b` |
+| NVIDIA | `nvidia/nemotron-3.5-super-vl-120b-a12b` | `nvidia/nemotron-3-ultra-550b-a55b` |
+| Cloudflare | `@cf/zai-org/glm-4.7-flash` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` |
+| Gemini | `gemini-helium` | `gemini-4-hydrogen` |
+| OpenRouter (opsiyonel) | `nvidia/nemotron-3.5-super-vl:free` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
 
-NVIDIA Ultra genel/derin işler, Lightning hızlı işler için seçilmiştir; her iki
-model kullanıcı tarafından metin isteğiyle doğrulanmıştır. Gemini Flash Lite ve
-Flash Preview da her iki anahtarla metin testinde başarılıdır. Preview sürümü
-sağlayıcı tarafından değiştirilebilir; görsel girdi ve OpenAI uyumlu streaming
-ayrıca uygulama üzerinden doğrulanmalıdır. Süreler tek testten kalıcı hız
-sıralaması olarak yorumlanmaz.
+Panelde kalmış bir `*_MODEL` / `*_MODEL_2` değeri okunmaz; açılışta adı
+`model_env_ignored` uyarısıyla loglanır ve silinebilir. Seçim gerekçeleri, sınırlar
+ve canlı doğrulama durumu: [`MODELS.md`](MODELS.md).
 
-Bu değerler kod varsayılanıdır; mevcut Render Environment değerleri bunları
-ezer. Dağıtımda `NVIDIA_MODEL`, `NVIDIA_MODEL_2`, `GEMINI_MODEL`,
-`GEMINI_MODEL_2` ve `PROVIDER_ORDER` kontrol edilip güncellenmelidir. İkinci
-yuvalar sırada yoksa normal trafiğe katılmaz. Sıra katı ana/yedek değil,
-round-robin ve görev profillerine göre tercih sırasıdır. Her yuvada tek model
-vardır; aynı anahtarda otomatik model alternatifi henüz yoktur.
+`PROVIDER_ORDER` ise hâlâ ortamdan okunur ve kod varsayılanını ezer. `-2` yuvaları
+sırada yoksa normal trafiğe katılmaz. Sıra katı ana/yedek değil, round-robin ve
+görev profillerine göre tercih sırasıdır.
 
 Canlı haber/durum araması (`model="web"` ve Telegram `/web <soru>`):
 

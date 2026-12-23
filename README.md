@@ -69,7 +69,7 @@ Yalnız iki şey gerekir: `API_KEYS` ve **en az bir** sağlayıcı anahtarı.
 |---|---|
 | `API_KEYS` | İstemcilerin kullanacağı anahtarlar (virgülle). `/v1/admin/*` uçlarını da açar. |
 | `ASK_API_KEYS` | Yalnız `/v1/ask` için geçerli ek anahtarlar (boşsa devre dışı). |
-| `GROQ_API_KEY` / `GROQ_API_KEY_2` | Groq yuvaları; model varsayılanı `openai/gpt-oss-120b`. |
+| `GROQ_API_KEY` / `GROQ_API_KEY_2` | Groq yuvaları; birinci yuva `qwen/qwen3.8-27b`, ikinci `openai/gpt-oss-20b`. |
 | `NVIDIA_API_KEY` / `NVIDIA_API_KEY_2` | NVIDIA NIM yuvaları (çıktı tavanı 4096). |
 | `CLOUDFLARE_API_KEY` (+ `_ACCOUNT_ID`) | Cloudflare Workers AI; hesap kimliği zorunlu. |
 | `GEMINI_API_KEY` / `GEMINI_API_KEY_2` | Google Gemini (OpenAI uyumlu uç). |
@@ -79,10 +79,11 @@ Yalnız iki şey gerekir: `API_KEYS` ve **en az bir** sağlayıcı anahtarı.
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_ALERT_CHAT_ID` | Gömülü bot ve arıza bildirimi (isteğe bağlı). |
 | `STATE_DIR` | `ask_budget.json`, `fleet_quota.json` gibi küçük durum dosyalarının klasörü (boşsa `/tmp/apiwrapper-state`). |
 
-Model kimlikleri koda gömülü değildir: `config/models.yaml` (sanal modeller) ve
-`*_MODEL` / `*_MODEL_2` ortam değişkenleri (gerçek sağlayıcı modelleri) kullanılır.
-Tüm ayarların tek doğruluk kaynağı `app/core/config.py`; şablon `.env.example`
-`tests/test_env_example.py` ile koda karşı denetlenir.
+Gerçek sağlayıcı modellerinin adları yalnız `app/core/config.py` içindeki `*_model` /
+`*_model_2` alanlarından gelir; aynı adlı ortam değişkenleri okunmaz. İstemcinin
+gördüğü sanal modeller `config/models.yaml` dosyasındadır. Tüm ayarların tek doğruluk
+kaynağı `app/core/config.py`; şablon `.env.example` `tests/test_env_example.py` ile
+koda karşı denetlenir.
 
 ### Doğrulama
 

@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
 from app.api.v1 import admin, ask, audio, chat, health, models
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, ignored_model_env
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
 from app.core.middleware import (
@@ -121,6 +121,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Kaynakları başlatır ve düzgünce kapatır."""
     settings: Settings = app.state.settings
 
+    if ignored := ignored_model_env():
+        # Yalnız adlar loglanır. Model adları koddan gelir; panelde kalan eski
+        # değer artık etkisizdir ama operatör silebilsin diye görünür olmalı.
+        logger.warning("model_env_ignored", names=ignored)
     registry = _load_registry(settings)
     # `STATE_DIR` verilirse günlük sağlayıcı sayaçları süreç yeniden başlasa da sürer.
     fleet = build_fleet_router(settings, state_dir=settings.state_dir)

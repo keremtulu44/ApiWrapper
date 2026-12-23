@@ -1,4 +1,7 @@
-"""Kullanıcının metin isteğiyle doğruladığı seçilebilir sağlayıcı modelleri.
+"""Seçilebilir sağlayıcı modelleri: çoğunu kullanıcı metin isteğiyle doğruladı.
+
+`gemini-helium` ve `gemini-4-hydrogen` 2026-12-23'te sağlayıcı belgesinden eklendi;
+canlı doğrulamaları deploy sonrası `/testapi` ile yapılır.
 
 Kimlikler sağlayıcı öneki taşır; aynı modelin farklı API'lerde çakışması önlenir.
 Katalog yetenek veya kota garantisi değildir. Özel amaçlı ses/güvenlik modelleri
@@ -29,6 +32,8 @@ MODELS = (
     CatalogModel("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b", "strong"),
     CatalogModel("nvidia", "poolside/laguna-xs-2.1", "fast"),
     CatalogModel("nvidia", "thinkingmachines/inkling-2-small", "fast"),
+    CatalogModel("gemini", "gemini-helium", "strong"),
+    CatalogModel("gemini", "gemini-4-hydrogen", "strong"),
     CatalogModel("gemini", "gemini-3.5-flash-lite", "fast"),
     CatalogModel("gemini", "gemini-3-flash-preview", "strong"),
     CatalogModel("gemini", "gemini-flash-lite-latest", "fast"),

@@ -13,6 +13,12 @@ from app.providers.base import BaseProvider, ProviderError
 from app.schemas.openai import ChatCompletionRequest
 from app.schemas.upstream import EventType, StreamEvent
 
+#: Groq'ta Qwen'e özgü istek ayarları (kaynak: `docs/MODELS.md` §2). Düşünme de
+#: çıktı tavanından yer; bu yüzden çaba düşük tutulur ve `<think>` metni yanıta
+#: hiç yazdırılmaz.
+GROQ_QWEN_MODEL = "qwen/qwen3.8-27b"
+GROQ_QWEN_EXTRA: dict[str, Any] = {"reasoning_effort": "low", "reasoning_format": "hidden"}
+
 
 class OpenAICompatProvider(BaseProvider):
     """OpenAI Chat Completions SSE protokolünü konuşan sağlayıcı."""
@@ -114,8 +120,9 @@ class OpenAICompatProvider(BaseProvider):
         clean_messages.extend(chat_messages)
 
         requested_tokens = dumped.get("max_completion_tokens") or dumped.get("max_tokens")
+        target_model = model or self.model
         payload: dict[str, Any] = {
-            "model": model or self.model,
+            "model": target_model,
             "messages": clean_messages,
             "max_tokens": min(
                 int(requested_tokens or self._max_output_tokens),
@@ -123,6 +130,8 @@ class OpenAICompatProvider(BaseProvider):
             ),
             "stream": True,
         }
+        if self.name.startswith("groq") and target_model == GROQ_QWEN_MODEL:
+            payload.update(GROQ_QWEN_EXTRA)
         for field in self._OPTIONAL_FIELDS:
             # Yapılandırılmış çıktı veya tool niyeti sessizce kaldırılamaz.
             if (not minimal or field in {"response_format", "tools", "tool_choice"}) and (

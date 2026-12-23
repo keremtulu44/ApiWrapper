@@ -3,12 +3,13 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.config import Settings
+from app.core.config import MODEL_FIELDS, Settings, ignored_model_env
 from app.core.errors import APIWrapperError
 from app.main import create_app
 from app.providers import build_fleet_router, output_cap
@@ -25,10 +26,70 @@ from tests.conftest import TEST_API_KEY, make_settings
 def test_default_models_replace_live_failed_ids() -> None:
     settings = Settings(_env_file=None)
 
-    assert settings.nvidia_model == "nvidia/nemotron-3-ultra-550b-a55b"
-    assert settings.nvidia_model_2 == "nvidia/nemotron-3.5-lightning-30b-a3b"
-    assert settings.gemini_model == "gemini-3.5-flash-lite"
-    assert settings.gemini_model_2 == "gemini-3-flash-preview"
+    assert settings.nvidia_model == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    assert settings.nvidia_model_2 == "nvidia/nemotron-3-ultra-550b-a55b"
+    assert settings.gemini_model == "gemini-helium"
+    assert settings.gemini_model_2 == "gemini-4-hydrogen"
+
+
+def test_model_names_come_only_from_code(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Panelde veya `.env`'de kalan eski model adı yuvayı kapanmış modele döndürmemeli."""
+    defaults = {name: Settings.model_fields[name].default for name in MODEL_FIELDS}
+    for name in MODEL_FIELDS:
+        monkeypatch.setenv(name.upper(), "kapanmis/ortam-modeli")
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("NVIDIA_MODEL=kapanmis/dotenv-modeli\nGROQ_API_KEY=dosyadan\n")
+    monkeypatch.setenv("GEMINI_API_KEY", "ortamdan")
+
+    settings = Settings(_env_file=dotenv)
+
+    assert {name: getattr(settings, name) for name in MODEL_FIELDS} == defaults
+    # Diğer ayarlar iki kaynaktan da okunmaya devam eder.
+    assert settings.groq_api_key == "dosyadan"
+    assert settings.gemini_api_key == "ortamdan"
+    assert ignored_model_env() == sorted(name.upper() for name in MODEL_FIELDS)
+
+
+@pytest.mark.asyncio
+async def test_groq_requests_fit_the_free_token_limit_and_qwen_hides_reasoning() -> None:
+    """Groq ücretsiz katmanı prompt + istenen çıktı > 8.000 ise 413 döndürür."""
+    seen: list[dict] = []
+
+    async def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(req.content))
+        return httpx.Response(200, text="data: [DONE]\n\n")
+
+    settings = Settings(
+        _env_file=None, groq_api_key="g1", groq_api_key_2="g2", openrouter_api_key="o1"
+    )
+    router = build_fleet_router(settings)
+    assert router is not None
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        for provider in router.providers:
+            assert isinstance(provider, OpenAICompatProvider)
+            provider.attach_client(client)
+            _ = [event async for event in provider.stream(request())]
+        # Kısa istek olduğu gibi kalır; tavan yalnız üst sınırdır.
+        short = request().model_copy(update={"max_tokens": 64})
+        _ = [event async for event in router.providers[0].stream(short)]
+    await router.shutdown()
+
+    by_model = {body["model"]: body for body in seen[:3]}
+    qwen = by_model["qwen/qwen3.8-27b"]
+    assert qwen["max_tokens"] == 4096
+    assert qwen["reasoning_effort"] == "low"
+    assert qwen["reasoning_format"] == "hidden"
+    assert seen[3]["max_tokens"] == 64
+    caps = {p.name: p.output_cap for p in router.providers}
+    assert caps["groq-1"] == caps["groq-2"] == 4096
+    # Sınır bütün Groq modellerinde aynı; düşünme ayarı yalnız Qwen'e gider.
+    assert by_model["openai/gpt-oss-20b"]["max_tokens"] == 4096
+    assert by_model["nvidia/nemotron-3.5-super-vl:free"]["max_tokens"] == 8192
+    for model in ("openai/gpt-oss-20b", "nvidia/nemotron-3.5-super-vl:free"):
+        assert "reasoning_format" not in by_model[model]
+        assert "reasoning_effort" not in by_model[model]
 
 
 def request() -> ChatCompletionRequest:
@@ -424,7 +485,7 @@ def test_provider_output_cap_respects_smaller_provider_ceiling() -> None:
         for provider in router.providers
         if isinstance(provider, OpenAICompatProvider)
     }
-    assert caps["groq-1"] == 8192
+    assert caps["groq-1"] == 4096
     assert caps["nvidia-1"] == 4096
     assert caps["cloudflare-1"] == 8192
     assert caps["gemini-1"] == 8192
