@@ -13,11 +13,14 @@ from pathlib import Path
 
 import httpx
 
-from app.core.config import Settings
+from app.core.config import Settings, all_slot_names, unknown_slot_names
+from app.core.logging import get_logger
 from app.providers.base import BaseProvider
 from app.providers.daily_quota import DailyQuotaLedger, slot_fingerprint
 from app.providers.openai_compat import OpenAICompatProvider
 from app.providers.router import FleetRouter
+
+_logger = get_logger(__name__)
 
 #: Sağlayıcı başına **sert** çıktı tavanı (resmî doküman, 2026-12-01; Groq 2026-12-23;
 #: yeni sağlayıcılar 2027-01-01, `docs/FREE_FLEET_ARASTIRMA_2027_01_01.md`).
@@ -259,6 +262,17 @@ def build_fleet_router(
     # uygular; `POST /admin/providers/test` ise **tüm** yuvaları dener.
     configured_names = {provider.name for provider in configured}
     effective_order = list(settings.provider_order)
+    # Sırada hiçbir yuvaya karşılık gelmeyen adlar: imla hatası ya 2026-12 öncesi
+    # çıplak sağlayıcı adı. Bunlar `FleetRouter`da sessizce eleniyordu; şimdi en
+    # azından logda görünüyor (`by_name` süzgeciyle aynı sonucu üretir).
+    ignored = unknown_slot_names(effective_order)
+    if ignored:
+        _logger.warning(
+            "fleet_provider_order_ignored",
+            ignored=ignored,
+            valid=", ".join(all_slot_names()),
+            hint="PROVIDER_ORDER yalnız yuva adı kabul eder: groq-1, zai-2, ...",
+        )
     for spec in FLEET_SLOTS:
         if spec.auto_attach and spec.name in configured_names and spec.name not in effective_order:
             effective_order.append(spec.name)

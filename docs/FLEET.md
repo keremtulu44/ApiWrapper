@@ -9,14 +9,27 @@ ikinci bir yedek yol yoktur.
 Varsayılan sıra:
 
 ```env
-PROVIDER_ORDER=groq-1,nvidia-1,cloudflare-1,gemini-1,groq-2,nvidia-2,cloudflare-2,gemini-2
+PROVIDER_ORDER=groq-1,nvidia-1,cloudflare-1,gemini-1,groq-2,nvidia-2,cloudflare-2,gemini-2,zai-1,requesty-1,zai-2,cohere-1,requesty-2,kilo-1,pollinations-1
 ```
+
+Bu liste `app/core/config.py` içindeki `DEFAULT_PROVIDER_ORDER` ile birebir aynıdır ve
+**boş bırakılırsa** zaten bu varsayılan kullanılır (`PROVIDER_ORDER=` boş = "ayarlanmamış",
+"hiç yuva istemiyorum" değil; trafiği kapatmanın doğru yolu `FLEET_ENABLED=false`).
+
+Panelde 2026-12 öncesinden kalma çıplak adlar (`PROVIDER_ORDER=groq,nvidia`) durabilir:
+bunlar artık otomatik olarak birinci yuvaya çevrilir (`groq` → `groq-1`, `groq 2` →
+`groq-2`). Karşılığı olmayan ad **sessizce elenmez**: `fleet_provider_order_ignored`
+uyarısı loglanır, `/v1/admin/config` içinde `provider_order_ignored` olarak görünür ve
+tüm yuvalar düşüyorsa `/readyz` `fleet_provider_order_excludes_all` der. Mükerrer adlar
+tek kez sayılır (önceden aynı yuva round-robin'de iki ağırlıklıydı).
 
 Her yuva ayrı hesap/API anahtarıdır. İstek başlangıcı yuvalar arasında round-robin
 döner. `401/403` 300 saniye, diğer geçici hata en az 30 saniye; `429` varsa
-`Retry-After` kadar cooldown uygular. Failover yalnız istemciye ilk görünür metin
-gitmeden yapılır; kısmi iki yanıt asla birleştirilmez. Sekiz yuva da beklemedeyse
-503 ve en erken tekrar süresi döner.
+`Retry-After` kadar cooldown uygular (uç yükü `1305` hariç — aşağıdaki 429 tablosu).
+Failover yalnız istemciye ilk görünür metin gitmeden yapılır; kısmi iki yanıt asla
+birleştirilmez. Tüm yuvalar beklemedeyse 503 ve en erken tekrar süresi döner.
+`FLEET_MAX_ATTEMPTS_PER_REQUEST=0` **sınırsız** demektir; sıfır "hiç deneme" olarak
+yorumlanmıyordu, o değeri giren bir kurulumda her istek 503 alırdı.
 
 `FLEET_RPM_PER_SLOT=20`, sağlayıcıların modele ve hesap türüne göre değişen canlı
 limitleri panelden doğrulanana dek muhafazakâr süreç-içi sınırdır. Günlük sayaçlar

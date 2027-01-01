@@ -64,6 +64,14 @@ def _deployment_issues(settings: Settings, registry: ModelRegistry) -> list[str]
         issues.append("fleet_disabled")
     if not configured_fleet:
         issues.append("fleet_provider_missing")
+        # Anahtarlar duruyor ama sıra hiç yuva bırakmıyorsa sorun `PROVIDER_ORDER`
+        # (emekli çıplak adlar ya da boş değer). Bu ayrım olmadan operatör yanlış
+        # yere, yani sağlayıcı anahtarlarına bakıyordu.
+        from app.providers import FLEET_SLOTS, slot_is_usable
+
+        keyed = [spec.name for spec in FLEET_SLOTS if slot_is_usable(settings, spec)]
+        if keyed and not set(keyed) & set(settings.provider_order):
+            issues.append("fleet_provider_order_excludes_all")
 
     if settings.auth_disabled:
         issues.append("authentication_disabled")

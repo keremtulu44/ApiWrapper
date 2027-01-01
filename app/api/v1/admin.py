@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request
 
-from app.core.config import Settings
+from app.core.config import Settings, unknown_slot_names
 from app.core.errors import InvalidRequestError
 from app.core.security import api_key_dependency
 from app.providers import (
@@ -482,6 +482,12 @@ async def effective_config(request: Request) -> dict[str, Any]:
                 for provider in FLEET_PROVIDER_KEYS
             },
             "max_output_tokens": settings.fleet_max_output_tokens,
+            # Geçici uç yükü (Z.ai 1305) davranışı ve yuva bazlı eşzamanlılık:
+            # panelde görünmezse "aynı modeli neden iki kez denedin" sorusu
+            # yanıtsız kalıyordu.
+            "busy_retry": settings.busy_retry(),
+            "slot_concurrency": settings.slot_concurrency(),
+            "provider_order_ignored": unknown_slot_names(settings.provider_order),
             # Sağlayıcı tavanı ortak zarftan küçükse gerçek değer buradadır
             # (NVIDIA NIM: 4096). Kaynak: docs/MODELS.md
             "output_cap": {

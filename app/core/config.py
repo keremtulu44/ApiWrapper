@@ -8,6 +8,8 @@ sağlayıcı model adlarıdır: onlar yalnız bu dosyadaki varsayılanlardan gel
 from __future__ import annotations
 
 import os
+import re
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -42,6 +44,58 @@ PROVIDER_SLOTS: dict[str, int] = {
     "kilo": 1,
     "pollinations": 1,
 }
+
+#: `PROVIDER_ORDER` kod varsayılanı: hız/güç ana yuvaları önde, kartsız
+#: yedekler arkada. `openrouter-1/2` bilinçli olarak **listede yok** — o
+#: yuvalar `auto_attach` sayesinde anahtar göründüğünde kuyruğun sonuna eklenir.
+DEFAULT_PROVIDER_ORDER: tuple[str, ...] = (
+    "groq-1",
+    "nvidia-1",
+    "cloudflare-1",
+    "gemini-1",
+    "groq-2",
+    "nvidia-2",
+    "cloudflare-2",
+    "gemini-2",
+    "zai-1",
+    "requesty-1",
+    "zai-2",
+    "cohere-1",
+    "requesty-2",
+    "kilo-1",
+    "pollinations-1",
+)
+
+#: Yuva adı biçimi: `groq-1`, `groq 2`, `groq` (2026-12 öncesi çıplak sağlayıcı adı).
+_SLOT_NAME = re.compile(r"^([a-z][a-z0-9]*)[ _-]?(\d*)$")
+
+
+def normalize_slot_name(value: str) -> str:
+    """Eski/bozuk yuva yazımını geçerli ada çevirir; çeviremiyorsa aynen döner.
+
+    `FleetRouter` sıradaki adı `by_name` ile süzüyor: eşleşmeyen ad **sessizce**
+    eleniyordu. Panelde 2026-12'den kalma `PROVIDER_ORDER=groq,nvidia,...` duruyorsa
+    sonuç "hiç yuva yok" = her istek 503'tü.
+    """
+    raw = value.strip().lower()
+    match = _SLOT_NAME.match(raw)
+    if not match:
+        return raw
+    provider, index = match.group(1), match.group(2)
+    slots = PROVIDER_SLOTS.get(provider)
+    if slots is None:
+        return raw
+    position = int(index) if index else 1
+    if 1 <= position <= slots:
+        return f"{provider}-{position}"
+    return raw
+
+
+def unknown_slot_names(order: Sequence[str]) -> list[str]:
+    """Sırada olup hiçbir yuvaya karşılık gelmeyen adlar (imla/emekli sağlayıcı)."""
+    known = set(all_slot_names())
+    return [name for name in order if name and name not in known]
+
 
 #: Model adı alanları. Panelde unutulan eski bir `NVIDIA_MODEL` / `GEMINI_MODEL`
 #: değeri kapanmış modeli çağırıp yuvayı 410/404 ile düşürüyordu; bu yüzden bu
@@ -149,23 +203,7 @@ class Settings(BaseSettings):
     #: Yapılandırılmamış yuva `build_fleet_router`da elenir; anahtarsız yuvalar
     #: yalnız `FLEET_ALLOW_ANONYMOUS_SLOTS=true` ile var olur.
     provider_order: Annotated[list[str], NoDecode] = Field(
-        default_factory=lambda: [
-            "groq-1",
-            "nvidia-1",
-            "cloudflare-1",
-            "gemini-1",
-            "groq-2",
-            "nvidia-2",
-            "cloudflare-2",
-            "gemini-2",
-            "zai-1",
-            "requesty-1",
-            "zai-2",
-            "cohere-1",
-            "requesty-2",
-            "kilo-1",
-            "pollinations-1",
-        ]
+        default_factory=lambda: list(DEFAULT_PROVIDER_ORDER)
     )
     # Sağlayıcı başına bağlantı/okuma hareketsizlik sınırı; toplam deadline değildir.
     fleet_timeout_seconds: float = 60.0
@@ -490,6 +528,24 @@ class Settings(BaseSettings):
         if isinstance(v, str) and not v.strip() and info.field_name:
             return cls.model_fields[info.field_name].default
         return v
+
+    @field_validator("provider_order", mode="after")
+    @classmethod
+    def _normalize_provider_order(cls, value: list[str]) -> list[str]:
+        """Çıplak/eski yuva adlarını geçerli ada çevirir, tekilleştirir.
+
+        Boş liste = "ayarlanmamış": kod varsayılanına düşer. Trafikten düşürmek
+        isteyen `FLEET_ENABLED=false` kullanır; boş `PROVIDER_ORDER=` satırı Render
+        panelinde çok kolay, sessiz bir topallama üretiyordu.
+        """
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            name = normalize_slot_name(str(item))
+            if name and name not in seen:
+                seen.add(name)
+                cleaned.append(name)
+        return cleaned or list(DEFAULT_PROVIDER_ORDER)
 
     @field_validator("log_level", mode="before")
     @classmethod

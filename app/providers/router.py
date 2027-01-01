@@ -95,7 +95,15 @@ class FleetRouter:
         busy_retry_seconds: float = 1.5,
     ) -> None:
         by_name = {provider.name: provider for provider in providers}
-        self.providers = [by_name[name] for name in order if name in by_name]
+        # Mükerrer ad tek kez sayılır: `PROVIDER_ORDER=groq-1,groq-1` yuvayı
+        # round-robin'de iki ağırlıklı yapıyor ve panelde iki satır gösteriyordu.
+        ordered: list[BaseProvider] = []
+        seen: set[str] = set()
+        for name in order:
+            if name in by_name and name not in seen:
+                seen.add(name)
+                ordered.append(by_name[name])
+        self.providers = ordered
         self._states = {provider.name: ProviderState() for provider in self.providers}
         fallback_rpm = max(1, int(rpm_per_slot))
         limits = rpm_limits or {}
@@ -135,7 +143,9 @@ class FleetRouter:
         self._max_attempts = max(0, int(max_attempts_per_request))
         #: Sağlayıcı "uç geçici yüklü" (Z.ai 1305) derse aynı (yuva, model) kaç kez
         #: daha denenir. 1305'te `Retry-After` gelmiyor ve kota bizim değil.
-        self._busy_retry_max = max(0, min(2, int(busy_retry_max)))
+        # Tavan `Settings.busy_retry()` ile aynı: 3. Farklı olunca
+              # `FLEET_BUSY_RETRY=3` sessizce 2'ye iniyordu.
+        self._busy_retry_max = max(0, min(3, int(busy_retry_max)))
         self._busy_retry_seconds = max(0.05, float(busy_retry_seconds))
         self._cursor = 0
         self._model_cooldowns: dict[tuple[str, str], float] = {}
@@ -491,11 +501,15 @@ class FleetRouter:
         #: Bu istekte görülen hatalar; hepsi 5xx olmayan (yeniden denenebilir)
         #: hataysa istemciye 502 yerine 429 + bekleme süresi dönmek daha dürüst.
         retryable_only = True
+        # 0 = sınırsız: `FLEET_MAX_ATTEMPTS_PER_REQUEST=0` belgede "sınırsız"
+        # diye tanımlı ama kod `budget == 0` ile **hiç denemeden** dönüyordu —
+        # yani o değeri giren bir kurulumda her istek 503 alırdı.
         budget = self._max_attempts
         for provider in providers:
-            if budget == 0:
+            if budget == 0 and self._max_attempts:
                 break
-            budget -= 1
+            if budget:
+                budget -= 1
             if catalog_fallback:
                 state = self._states[provider.name]
                 now = time.monotonic()
@@ -684,16 +698,17 @@ class FleetRouter:
         attempts = [(p, m) for m in models for p in catalog_providers
                     if p.name.rsplit("-", 1)[0] == m.provider]
         last_error: ProviderError | None = None
-        budget = self._max_attempts
+        budget = self._max_attempts  # 0 = sınırsız
         #: Kalan geçici-yük (1305) tekrar bütçesi; istek boyunca bir kez kullanılır.
         busy_tries = self._busy_retry_max
         index = 0
         while index < len(attempts):
-            if budget == 0:
+            if budget == 0 and self._max_attempts:
                 break
             provider, model = attempts[index]
             index += 1
-            budget -= 1
+            if budget:
+                budget -= 1
             state = self._states[provider.name]
             now = time.monotonic()
             self._prune_minute(state, now)
