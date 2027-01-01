@@ -48,6 +48,9 @@ COHERE_API_KEY=...
 KILO_API_KEY=
 POLLINATIONS_API_KEY=
 FLEET_ALLOW_ANONYMOUS_SLOTS=false
+# Geçici uç yükü (Z.ai 1305) davranışı — bkz. "429 iki ayrı şeydir" bölümü:
+FLEET_BUSY_RETRY=1
+FLEET_SLOT_CONCURRENCY=zai-1=1,zai-2=1
 ```
 
 Model adları ortam değişkeni **değildir**; tek kaynak `app/core/config.py`:
@@ -59,7 +62,7 @@ Model adları ortam değişkeni **değildir**; tek kaynak `app/core/config.py`:
 | Cloudflare | `@cf/zai-org/glm-4.7-flash` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` |
 | Gemini | `gemini-helium` | `gemini-3.5-flash-lite` |
 | OpenRouter (opsiyonel) | `nvidia/nemotron-3.5-super-vl:free` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
-| Z.ai (2027-01) | `glm-4.7-flash` | `glm-4.6v-flash` (görsel) |
+| Z.ai (2027-01) | `glm-4.5-flash` | `glm-4.6v-flash` (görsel) |
 | Requesty (2027-01) | `google/gemma-4-31b-it` (görsel) | `nvidia/nemotron-3.5-lightning-30b-a3b` |
 | Cohere (2027-01, tek yuva) | `command-a-03-2025` | — |
 | Kilo (2027-01, anahtarsız olabilir) | `nvidia/nemotron-3.5-super-vl:free` | — |
@@ -168,12 +171,38 @@ model bazında uygulanabildiğinden ikinci key bağımsız projeye ait değilse 
 sağlamayabilir. Hiç yuva yoksa readiness ve istek 503 verir; hedefe
 düşmez.
 
+## 429 iki ayrı şeydir: hesap kotası mı, uç yükü mü?
+
+Her `429` bizim kotamızın bittiği anlamına gelmiyor. Sağlayıcının gövdesindeki
+**iş kodu** ayrımı veriyor (Z.ai için `docs.z.ai/api-reference/api-code`):
+
+| Kod | Anlam | Filonun tepkisi |
+|---|---|---|
+| `1305` | **Modelin genel yükü** — hesabımızla ilgisi yok | Aynı yuvada 1 ek deneme (`FLEET_BUSY_RETRY`); yalnız **O model** 15 sn çekilir, yuva cooldown'a girmez, kardeş modeller denenmeye devam eder. İstek gerçek olduğu için günlük sayaç tabii ki artar — ama kota **bitmiş** sayılmaz |
+| `1302` | Hesabımızın eşzamanlılık/istek limiti | Yuva 60 sn cooldown (`Retry-After` varsa o), sonraki yuvaya geçilir |
+| `1308` | Dönemsel kullanım tavanı (`reset` zamanı yanıtta) | Yuva cooldown + kardeş yuvaya geçiş |
+| `401/403` | Anahtar/bakiye sorunu | 300 sn cooldown; tekrar denenmez, panelde görünür |
+
+Z.ai ücretsiz flash modeli **model başına ~1 eşzamanlı** istek aldığı için
+`FLEET_SLOT_CONCURRENCY=zai-1=1,zai-2=1` varsayılanı bu tavanı bizden önce uygular;
+üç istek aynı anda göndermek 1305 üretiyordu. Z.ai'ye gönderilen her istek
+`USER_AGENT` (apiwrapper `app/providers/openai_compat.py`) ile gider — rapora göre
+istemci kimliği olmayan istekler de 1305 alabiliyor.
+
+`/testapi` çıktıları artık `upstream_code`, `error_type: upstream_busy` ve
+`retryable` alanlarını taşır; ısrarlı bir `1305` "API bozuk" değil "uç meşgul,
+anahtar sağlam" olarak görünür.
+
 ## Hata matrisi
 
 - Sağlayıcıdan gelen `400/404/410/422` dahil HTTP hataları: görünür metinden
   önce diğer yuva denenir; aynı isteğin diğer sağlayıcılarda kota tüketmesi mümkündür.
 - `401/403`: anahtar/izin hatası, yuva cooldown'a alınır ve sonraki yuva denenir.
 - `408/409/425/429`, `5xx`, bağlantı/okuma/yazma/protokol hatası: sonraki yuva.
+- `429` + sağlayıcı iş kodu `1305`/`overloaded` (ya da mesajda "temporarily
+  overloaded"): **kota değil**. Aynı (yuva, model) bir kez daha denenir, yuva
+  cooldown'a girmeden kardeş modele geçilir; panelde `error_type: upstream_busy`,
+  `retryable: true` ve `upstream_code` görünür. Yukarıdaki 429 tablosuna bak.
 - Bozuk JSON/SSE veya metinsiz bitiş: ilk metinden önceyse sonraki yuva.
 - İlk metinden sonraki timeout/bozuk stream: failover yok; karışık cevap önlenir.
 - Tüm yuvalar kapalı/eksik: açık 503; hedef-site fallback'i hiçbir koşulda yok.
@@ -203,6 +232,21 @@ ayrı gösterilir (⚠️); bu durum tek başına model yuvasının kapalı oldu
 gelmez. API anahtarları yalnızca mevcut environment ayarlarından okunur;
 Telegram'a anahtar gönderilmez. Komut `/v1/admin/providers/test` yönetim ucunu
 kullandığından Telegram'ın kullandığı `WRAPPER_API_KEY` yetkisi gerekir.
+
+Satır anlamları (2027-01-01 sonrası):
+
+| İşaret | Alan | Anlamı |
+|---|---|---|
+| ✅ | `ok: true` | Görünür metin üretildi |
+| ⚠️ | `reachable: true`, `error_type: empty_response` | HTTP 200 ama metin yok (çoğunlukla düşünme token tavanı) |
+| 🕐 | `error_type: upstream_busy`, `upstream_code`, `retryable: true` | Sağlayıcının **geçici yükü** (Z.ai `1305`); anahtar sağlam |
+| ❌ | `probe_timeout` / `HTTP 4xx-5xx` | Gerçek arıza: geç cevap, kimlik hatası veya ölü model kimliği |
+| ⏭️ | `probed: false`, `skipped` sayacı | Yuva **hiç denenmedi**: anahtar yok ya `FLEET_ALLOW_ANONYMOUS_SLOTS=false`. Önceki davranış satırı sessizce düşürüyordu; artık gerekçesi yazılıyor |
+
+Örnek: 14 satırlık bir çıktıda `zai-2`/`requesty-2` yoksa `ZAI_API_KEY_2` ve
+`REQUESTY_API_KEY_2` boş, `pollinations-1` yoksa anahtarsız trafik kapalıdır —
+`kilo-1` geliyorsa `KILO_API_KEY` doldurulmuştur (ya da bayrak açıktır, o durumda
+`pollinations-1` de listelenirdi).
 
 Shell'de doğrulama gerekiyorsa:
 

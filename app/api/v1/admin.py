@@ -22,6 +22,7 @@ from app.providers import (
     slot_base_url,
     slot_is_usable,
 )
+from app.providers.base import ProviderError, is_busy_error
 from app.providers.catalog import tier_counts
 from app.providers.openai_compat import OpenAICompatProvider
 from app.schemas.openai import ChatCompletionRequest, ChatMessage
@@ -32,6 +33,67 @@ router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(api_ke
 #: Canlı probe'un gezdiği yuvalar: `FLEET_SLOTS` ile **aynı** kaynak, elle sayılmaz.
 #: (`/testapi` ve `scripts/verify_fleet.py` bu listeyi kullanır.)
 _ALL_LLM_PROVIDER_SLOTS: tuple[str, ...] = tuple(spec.name for spec in FLEET_SLOTS)
+
+#: Geçici-yük (Z.ai 1305) yanıtında panel için bekle-ve-tekrar aralığı.
+BUSY_RETRY_WAIT_SECONDS = 1.5
+
+
+def _unprobed_slots(settings: Settings, probed: set[str]) -> list[dict[str, Any]]:
+    """Yuva listesi ile gerçekten deneneleri ayırıp **neden** yok olduğunu yazar.
+
+    Sessiz eksik satır paneli yanıltıyordu: 14 satır geldi, `zai-2`/`requesty-2`/
+    `pollinations-1` hiç görünmedi ve "bozuk mu, yok mu" ayrımı yapılamadı.
+    """
+    rows: list[dict[str, Any]] = []
+    for spec in FLEET_SLOTS:
+        if spec.name in probed:
+            continue
+        configured = bool(str(getattr(settings, spec.key_field, "") or "").strip())
+        if not configured and spec.anonymous and not settings.fleet_allow_anonymous_slots:
+            reason = (
+                "anahtarsız trafik kapalı — FLEET_ALLOW_ANONYMOUS_SLOTS=true ile açılır"
+            )
+        elif not configured:
+            reason = f"{spec.key_field.upper()} tanımlı değil"
+        elif spec.name not in settings.provider_order:
+            reason = "PROVIDER_ORDER listesinde değil (yalnız probe edildi)"
+        else:
+            reason = "yuva kurulamadı (hesap kimliği/URL eksik olabilir)"
+        rows.append(
+            {
+                "kind": "llm",
+                "name": spec.name,
+                "model": None,
+                "routed": spec.name in settings.provider_order,
+                "ok": False,
+                "probed": False,
+                "reachable": False,
+                "status_code": None,
+                "error_type": "not_probed",
+                "retryable": False,
+                "detail": reason,
+            }
+        )
+    return rows
+
+
+def _error_fields(exc: BaseException, detail: str) -> dict[str, Any]:
+    """Panel satırına hata sınıflandırması: iş kodu + geçicilik + okunabilir detay.
+
+    Sağlayıcının **iş kodu** HTTP durumundan çok şey anlatır: `1305` = uç meşgul
+    (geçici, anahtar sağlam), `1302` = hesap eşzamanlılığı, `1308` = dönemsel tavan.
+    Kod yoktu; panel üçünü de "API bozuk" diye gösteriyordu.
+    """
+    code = str(getattr(exc, "upstream_code", "") or "") or None
+    busy = is_busy_error(exc)
+    if busy:
+        detail = f"upstream busy (code {code or 'overloaded'}), key is fine: {detail}"
+    return {
+        "error_type": "upstream_busy" if busy else type(exc).__name__,
+        "upstream_code": code,
+        "retryable": busy,
+        "detail": detail,
+    }
 
 
 def _slot_state(settings: Settings) -> dict[str, tuple[bool, str | None]]:
@@ -243,7 +305,20 @@ async def test_provider_slots(
                 return answer, finish_reasons
 
             probe_timeout = max(0.5, float(settings.fleet_probe_timeout_seconds))
-            answer, finish_reasons = await asyncio.wait_for(collect_text(), timeout=probe_timeout)
+            busy_tries = settings.busy_retry()
+            while True:
+                try:
+                    answer, finish_reasons = await asyncio.wait_for(
+                        collect_text(), timeout=probe_timeout
+                    )
+                    break
+                except ProviderError as exc:
+                    # 1305 = modelin genel yükü, anahtarımızın kotası değil. Bir kez
+                    # kısa bekleyip aynı yuvayı denemek paneli "ölü API"den ayırır.
+                    if busy_tries <= 0 or not is_busy_error(exc):
+                        raise
+                    busy_tries -= 1
+                    await asyncio.sleep(BUSY_RETRY_WAIT_SECONDS)
             if answer:
                 results.append(
                     {
@@ -314,13 +389,18 @@ async def test_provider_slots(
                     "reachable": False,
                     "status_code": status_code,
                     "elapsed_ms": round((time.monotonic() - started) * 1000),
-                    "error_type": type(exc).__name__,
-                    "detail": detail,
+                    **_error_fields(exc, detail),
                 }
             )
 
     if probe_fleet is not None:
         await probe_fleet.shutdown()
+
+    # `name` verilmişse kullanıcı tek yuvayı istedi; diğerlerini "yapılandırılmamış"
+    # diye listelemek gürültü olur.
+    if name is None and group in {"all", "llm"}:
+        probed_names = {str(getattr(p, "name", "")) for p in llm_providers}
+        results.extend(_unprobed_slots(settings, probed_names))
 
     for provider in web_providers:
         started = time.monotonic()
@@ -364,17 +444,21 @@ async def test_provider_slots(
                     "reachable": False,
                     "status_code": status_code,
                     "elapsed_ms": round((time.monotonic() - started) * 1000),
-                    "error_type": type(exc).__name__,
-                    "detail": detail,
+                    **_error_fields(exc, detail),
                 }
             )
 
     return {
         "group": group,
         "name": name.strip().lower() if name else None,
-        "tested": len(results),
+        # `probed: false` satırları kotaya sayılmaz; panel "test edilmedi" olarak
+        # gösterir. Özet üçü ayrı ayrı vermeli, yoksa oran yanlış okunur.
+        "tested": sum(1 for item in results if item.get("probed", True)),
         "passed": sum(bool(item["ok"]) for item in results),
-        "failed": sum(not bool(item["ok"]) for item in results),
+        "failed": sum(
+            not bool(item["ok"]) for item in results if item.get("probed", True)
+        ),
+        "skipped": sum(1 for item in results if not item.get("probed", True)),
         "reachable": sum(bool(item.get("reachable")) for item in results),
         "results": results,
         "note": "One direct request per configured slot; provider quota may be consumed.",

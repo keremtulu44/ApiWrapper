@@ -366,3 +366,60 @@ async def test_callback_from_unauthorized_chat_is_refused() -> None:
 
     assert sent == []
     assert answered and answered[0].get("show_alert") is True
+
+
+@pytest.mark.asyncio
+async def test_testapi_output_separates_busy_upstream_from_missing_config() -> None:
+    """/testapi satırları üç durumu ayırmalı: çalışan, uç meşgul, hiç denenmemiş.
+
+    Z.ai 2027-01-01 olayı: `429/1305` (platform yükü) kırmızı "bozuk API" olarak,
+    yapılandırılmamış `pollinations-1` ise başarısızlık gibi göründü.
+    """
+    sent: list[dict[str, Any]] = []
+
+    def telegram_handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return ok_telegram(request)
+
+    def wrapper_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "tested": 2,
+                "passed": 1,
+                "failed": 1,
+                "skipped": 1,
+                "reachable": 1,
+                "results": [
+                    {"kind": "llm", "name": "zai-1", "model": "glm-4.5-flash",
+                     "routed": True, "ok": False, "probed": True, "reachable": False,
+                     "status_code": 429, "error_type": "upstream_busy",
+                     "upstream_code": "1305", "retryable": True, "elapsed_ms": 400,
+                     "detail": "upstream busy (code 1305), key is fine: HTTP 429"},
+                    {"kind": "llm", "name": "groq-1", "model": "qwen", "routed": True,
+                     "ok": True, "probed": True, "reachable": True, "status_code": 200,
+                     "elapsed_ms": 200, "detail": "OK"},
+                    {"kind": "llm", "name": "pollinations-1", "routed": False,
+                     "ok": False, "probed": False, "reachable": False,
+                     "error_type": "not_probed",
+                     "detail": "anahtarsız trafik kapalı — FLEET_ALLOW_ANONYMOUS_SLOTS=true"},
+                ],
+            },
+        )
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(telegram_handler)) as telegram,
+        httpx.AsyncClient(
+            base_url="https://wrapper.test", transport=httpx.MockTransport(wrapper_handler)
+        ) as wrapper,
+    ):
+        await TelegramBot(make_settings(), telegram, wrapper).handle_message(
+            {"chat": {"id": 42}, "text": "/testapi"}
+        )
+
+    # `/testapi` önce "test ediliyor" mesajı, sonra sonuçları yazar.
+    text = "\n".join(str(item.get("text") or "") for item in sent)
+    assert "🕐 ZAI-1" in text, "geçici uç yükü bozuk API gibi gösterilmemeli"
+    assert "✅ GROQ-1" in text
+    assert "⏭️ POLLINATIONS-1" in text, "yapılandırılmamış yuva başarısız sayılmamalı"
+    assert "denenmedi 1" in text

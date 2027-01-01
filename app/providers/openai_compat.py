@@ -1,4 +1,4 @@
-"""Groq, NVIDIA, Cloudflare ve Gemini için OpenAI-uyumlu adaptör."""
+"""OpenAI-uyumlu konuşan tüm filo sağlayıcıları için ortak adaptör."""
 
 from __future__ import annotations
 
@@ -18,6 +18,11 @@ from app.schemas.upstream import EventType, StreamEvent
 #: hiç yazdırılmaz.
 GROQ_QWEN_MODEL = "qwen/qwen3.8-27b"
 GROQ_QWEN_EXTRA: dict[str, Any] = {"reasoning_effort": "low", "reasoning_format": "hidden"}
+
+#: Z.ai/BigModel raporlarında **istemci kimliği olmayan** istekler de 1305
+#: ("temporarily overloaded") alıyor; `python-httpx/…` varsayılanı yerine düz ve
+#: dürüst bir UA gönderiyoruz.  Kaynak: https://docs.bigmodel.cn/cn/faq/api-code
+USER_AGENT = "ApiWrapperFleet/1.0 (+https://github.com/keremtulu44/ApiWrapper)"
 
 
 class OpenAICompatProvider(BaseProvider):
@@ -177,11 +182,40 @@ class OpenAICompatProvider(BaseProvider):
             events.append(StreamEvent(EventType.FINISH, usage=usage))
         return events
 
+    @staticmethod
+    def _error_code(payload: object) -> str | None:
+        """Hata gövdesindeki **iş kodunu** yakala (Z.ai `1305`, Anthropic `overloaded_error`).
+
+        Sağlayıcıların çoğu HTTP durumunu tek başına gönderiyor; "kota bitti" ile
+        "uç şu an meşgul" ayrımı yalnız gövdedeki kodda duruyor. Bu olmadan router
+        geçici bir yoğunluğu kalıcı kota gibi cezalandırıyor.
+        """
+        if not isinstance(payload, dict):
+            return None
+        error = payload.get("error")
+        holder = error if isinstance(error, dict) else payload
+        for key in ("code", "type", "err_code"):
+            value = holder.get(key)
+            if value is None or isinstance(value, (dict, list)):
+                continue
+            text = str(value).strip()
+            if text:
+                return text[:40]
+        return None
+
+    @classmethod
+    def _error_code_from_body(cls, body: str) -> str | None:
+        try:
+            parsed = json.loads(body)
+        except (json.JSONDecodeError, TypeError):
+            return None
+        return cls._error_code(parsed)
+
     async def _stream_once(
         self, request: ChatCompletionRequest, *, minimal: bool = False, model: str | None = None
     ) -> AsyncIterator[StreamEvent]:
         url = f"{self.base_url}/chat/completions"
-        headers = {"accept": "text/event-stream"}
+        headers = {"accept": "text/event-stream", "user-agent": USER_AGENT}
         if self.api_key:
             headers["authorization"] = f"Bearer {self.api_key}"
         metrics.inc("apiwrapper_upstream_requests_total", labels={"provider": self.name})
@@ -211,6 +245,7 @@ class OpenAICompatProvider(BaseProvider):
                         status_code=response.status_code,
                         retryable=True,
                         retry_after=response.headers.get("retry-after"),
+                        upstream_code=self._error_code_from_body(body),
                     )
 
                 content_type = (response.headers.get("content-type") or "").lower()
@@ -232,6 +267,7 @@ class OpenAICompatProvider(BaseProvider):
                                     f"Provider JSON error: {err_msg}",
                                     status_code=502,
                                     retryable=True,
+                                    upstream_code=self._error_code(err_obj),
                                 )
                             for event in self._events_from_json_object(parsed):
                                 yield event
@@ -267,6 +303,7 @@ class OpenAICompatProvider(BaseProvider):
                             f"Provider stream error: {err_msg}",
                             status_code=502,
                             retryable=True,
+                            upstream_code=self._error_code(err_obj),
                         )
                     for event in self._events_from_json_object(chunk):
                         yield event

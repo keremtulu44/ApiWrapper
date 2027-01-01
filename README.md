@@ -72,6 +72,7 @@ Yalnız iki şey gerekir: `API_KEYS` ve **en az bir** sağlayıcı anahtarı.
 | `ASK_API_KEYS` | Yalnız `/v1/ask` için geçerli ek anahtarlar (boşsa devre dışı). |
 | `GROQ_API_KEY` / `GROQ_API_KEY_2` | Groq yuvaları; birinci yuva `qwen/qwen3.8-27b`, ikinci `openai/gpt-oss-20b`. |
 | `ZAI_API_KEY(_2)` · `REQUESTY_API_KEY(_2)` · `COHERE_API_KEY` | 2027-01 eklemeleri: kartsız ücretsiz katmanlar (Z.ai görsel yuvası, Requesty 200/gün, Cohere 1.000/ay). |
+| `FLEET_BUSY_RETRY` · `FLEET_SLOT_CONCURRENCY` | Sağlayıcı "uç geçici yüklü" (Z.ai `1305`) derken ek deneme ve yuva başına eşzamanlılık tavanı. Detay: [`docs/FLEET.md`](docs/FLEET.md). |
 | `KILO_API_KEY` · `POLLINATIONS_API_KEY` · `FLEET_ALLOW_ANONYMOUS_SLOTS` | Anahtar **gerektirmeyen** yuvalar. Bayrak `false` iken filo iznin olmadan üçüncü tarafa gitmez. |
 | `NVIDIA_API_KEY` / `NVIDIA_API_KEY_2` | NVIDIA NIM yuvaları (çıktı tavanı 4096). |
 | `CLOUDFLARE_API_KEY` (+ `_ACCOUNT_ID`) | Cloudflare Workers AI; hesap kimliği zorunlu. |

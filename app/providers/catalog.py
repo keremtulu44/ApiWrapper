@@ -62,7 +62,9 @@ MODELS = (
     CatalogModel("nvidia", "poolside/laguna-xs-2.1", TIER_FAST, code=True),
     CatalogModel("nvidia", "thinkingmachines/inkling-2-small", TIER_FAST),
     CatalogModel("gemini", "gemini-helium", TIER_STRONG, vision=True),
-    CatalogModel("gemini", "gemini-4-hydrogen", TIER_STRONG, vision=True),
+    # `gemini-4-hydrogen` katalogdan çıkarıldı (2027-01-01 `/testapi`): 60 sn içinde
+    # hiç görünür metin üretmedi → `probe_timeout`. Kart durduk yere `/v1/models`da
+    # "seçilebilir" gözüküyordu; `gemini-helium` aynı işi 11 sn'de yapıyor.
     CatalogModel("gemini", "gemini-3.5-flash-lite", TIER_FAST, vision=True),
     CatalogModel("gemini", "gemini-3-flash-preview", TIER_STRONG, vision=True),
     CatalogModel("gemini", "gemini-flash-lite-latest", TIER_FAST, vision=True),
@@ -79,7 +81,10 @@ MODELS = (
     CatalogModel("cloudflare", "@cf/qwen/qwen3.8-27b", TIER_FAST, code=True),
     CatalogModel("cloudflare", "@cf/aisingapore/gemma-sea-lion-v4-27b-it", TIER_FAST),
     CatalogModel("cloudflare", "@cf/ibm-granite/granite-4.0-h-micro", TIER_FAST),
-    # ---- 2027-01 genişlemesi (kartsız/ücretsiz katmanlar; `/testapi` bekliyor) ----
+    # ---- 2027-01 genişlemesi: kartsız/ücretsiz katmanlar (`/testapi` 2027-01-01) ----
+    # Doğrulandı: requesty-1, cohere-1, kilo-1, cloudflare-2, groq-2, nvidia-2,
+    # gemini-2, exa. Z.ai `glm-4.7-flash` ilk istekte 429/1305 (uç yükü) verdi;
+    # kart duruyor ama slot varsayılanı `glm-4.5-flash` (bkz. config.py).
     CatalogModel("zai", "glm-4.7-flash", TIER_FAST, code=True),
     CatalogModel("zai", "glm-4.5-flash", TIER_FAST),
     CatalogModel("zai", "glm-4.6v-flash", TIER_STRONG, vision=True),
@@ -102,6 +107,15 @@ BY_ID = {item.id: item for item in MODELS}
 #: **Canlı doğrulanmış** görsel yuvalar. Katalogda `vision=True` olmak yetenek
 #: iddiasıdır; görsel trafiği yalnız burada adı geçen yuvalara gönderilir. Yeni
 #: satır, `/testapi` fotoğraf denemesi başarılı olduktan sonra eklenir.
+#: Görüntü girdisiyle güvenle denenabilecek yuvalar.
+#:
+#: Buradaki liste katalog `vision=True` kartlarından **dardır**: bir yuvanın
+#: katalogda görsel modeli olması, o yuvanın görüntü isteğini gerçekten
+#: karşıladığını kanıtlamaz (`/testapi` ve `verify_fleet.py` yalnız metin ister).
+#: Yeni yuva eklemek için ölçüt: `python scripts/verify_fleet.py --vision` çıktısında
+#: o yuvanın gerçekten görüntüden metin ürettiği görülmeli.
+#: Adaylar (katalogda görsel, henüz canlı kanıtlanmadı): `nvidia-1`, `zai-2`,
+#: `requesty-1`, `kilo-1`.
 VISION_SLOTS: frozenset[str] = frozenset(
     {"gemini-1", "gemini-2", "openrouter-1", "openrouter-2"}
 )

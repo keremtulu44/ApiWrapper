@@ -22,9 +22,11 @@ Yaptığımız:
 - Zaman aşımı artık **ayrı** `error_type: "probe_timeout"` ve `reachable: true` ile
   döner; detay metni hangi ayarı yükseltmen gerektiğini söyler.
 - Yine de sağlık önceliği kuralı gereği `gemini-2` varsayılanı, aynı anahtarla
-  daha önce **çıktı üretmiş** `gemini-3.5-flash-lite` oldu. `gemini-4-hydrogen`
-  katalogda durur; uzun probe ile tekrar denenabilir
-  (`/testapi gemini-2` + `FLEET_PROBE_TIMEOUT_SECONDS=90`).
+  daha önce **çıktı üretmiş** `gemini-3.5-flash-lite` oldu. 2027-01-01 (2) commitinde
+  `gemini-4-hydrogen` **katalogdan da çıkarıldı**: kart durdukça `/v1/models`
+  ölü bir kimliği "seçilebilir" gösteriyor ve sohbet failover'ı ona da düşüyordu.
+  Uzun probe ile tekrar denenmek istenirse (`/testapi gemini-2` +
+  `FLEET_PROBE_TIMEOUT_SECONDS=90`) kart geri eklenebilir.
 
 ### 1.2 Anahtarsız yuvalar aynı kota kesesini paylaşıyordu
 Günlük kota **anahtar parmak izi** ile sayılıyor (`DailyQuotaLedger`).
@@ -87,6 +89,33 @@ deniyordu; katalogdaki 41 kimliğin geri kalanı (ve 404/410 riski) görülmüyo
 Eklenen bayraklar: `--all` (izin listesi dışındaki yuvalar), `--catalog`
 (yuva başına tüm model kimlikleri), `--vision` (1×1 PNG ile görsel yol).
 Çıkış kodu sözleşmesi aynı.
+
+### 1.9 Her 429 "kota" sayılıyordu (Z.ai 1305 olayı)
+`openai_compat` hata gövdesini **metne gömüyordu** (`Provider returned HTTP 429:
+{"error":{"code":"1305",…}}`) ve router yalnız HTTP durumuna bakıyordu; sağlayıcının
+iş kodu string içinde kayboluyordu. Sonuç: Z.ai'nin platform yükü yanıtı (`1305`) ile
+hesabımızın limiti (`1302`) aynı cezayı alıyordu — sağlıklı bir yuva 60 sn
+cooldown'a giriyor, kardeş modelleri de denenmiyordu.
+
+Düzeltildi:
+- `ProviderError.upstream_code` + `OpenAICompatProvider._error_code()`: HTTP gövdesi,
+  JSON yanıtı ve SSE içi `error` nesnesinden kod çıkarılır (kod yoksa davranış eskisi).
+- `app/providers/base.is_busy_error()`: ölçüt önce **kod**, sonra durum; `401/403`
+  hangi kodla gelirse gelsin kalıcıdır. Tanımadığımız kod en koyu yoruma düşer.
+- `_record_catalog_failure()` busy dalı: yuva cooldown'a girmez, yalnız
+  `(yuva, model)` 15 sn çekilir (`_cooldown_seconds` busy dalı) → katalog failover
+  kardeş modelleri denemeye devam eder.
+- `FLEET_BUSY_RETRY=1`: aynı (yuva, model) bir kez daha denenir (`_stream_catalog`
+  içinde `index -= 1`); tavan 3'te sıkıştırılır, deneme bütçesi `budget`ten düşer.
+- `FLEET_SLOT_CONCURRENCY=zai-1=1,zai-2=1` → `FleetRouter(concurrency_limits=…)`:
+  eşzamanlılık tavanı artık **yuva bazında** ezilebiliyor (Z.ai bedava flash ≈ 1).
+- Z.ai/BigModel raporlarına göre UA'sız istekler de 1305 alabiliyor → tüm
+  OpenAI-uyumlu istekler `USER_AGENT` ile gidiyor (`python-httpx` varsayılanı yerine).
+- Görünürlük: `/testapi` satırları `upstream_code`, `error_type: upstream_busy`,
+  `retryable` taşıyor; `verify_fleet.py` `transient` alanını ve insan çıktısında
+  `· kod 1305 · geçici (uç yükü)` yazısını basıyor.
+- Test: `tests/test_busy_upstream.py` (12 test) — kod ayrıştırma, 1305/1302/1308
+  ayrımı, yuva değil model cezası, yuva bazlı eşzamanlılık, panel satırı.
 
 ---
 

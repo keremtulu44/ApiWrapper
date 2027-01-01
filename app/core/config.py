@@ -175,6 +175,12 @@ class Settings(BaseSettings):
     #: ölüm gibi raporlandı. Artık tavan verili ve hata `probe_timeout` adıyla,
     #: `reachable: true` ile ayrılıyor.
     fleet_probe_timeout_seconds: float = 30.0
+    #: Sağlayıcı "uç geçici yüklü" (429 + 1305/overloaded) derken aynı isteği kaç kez
+    #: aynı yuvada dener. 1305'te `Retry-After` gelmiyor; 0 = tek deneme.
+    fleet_busy_retry: int = 1
+    #: Yuva bazlı eşzamanlılık tavanı; 0 = sınırsız. Boş bırakılırsa
+    #: `FLEET_CONCURRENCY_PER_SLOT` tüm yuvalara uygulanır.
+    fleet_slot_concurrency: str = "zai-1=1,zai-2=1"
     #: Resmî limitler modele/hesaba göre değişir; hesap yuvası başına yerel tavan.
     fleet_rpm_per_slot: int = 20
     #: Sağlayıcıların ücretsiz katmanları aynı değildir; yuva başına dakikalık tavan.
@@ -259,7 +265,12 @@ class Settings(BaseSettings):
     zai_base_url: str = "https://api.z.ai/api/paas/v4"
     zai_rpm_per_slot: int = 8
     zai_daily_per_slot: int = 0  # günlük sayı yayımlanmıyor; eşzamanlılık asıl kısıt
-    zai_model: str = "glm-4.7-flash"
+    # Varsayılan 2027-01-01'de glm-4.7-flash'tan alındı: canlı `/testapi` o modelde
+    # **ilk istekte** HTTP 429 kod 1305 döndürdü ("the service may be temporarily
+    # overloaded" — Z.ai'nin platform yükü yanıtı; docs.z.ai/api-reference/api-code).
+    # Aynı günde `glm-4.6v-flash` da 1305 ile raporlanıyor, `glm-4.5-flash` yanıtlıyor.
+    # Kardeş modeller config üzerinden denenmeye devam edebilir (kod değişmez).
+    zai_model: str = "glm-4.5-flash"
     zai_model_2: str = "glm-4.6v-flash"  # görsel girdi
 
     #: Requesty: kartsız organizasyon, 200 istek/gün + 20 RPM (tüm ücretsiz
@@ -404,6 +415,38 @@ class Settings(BaseSettings):
         if not cleaned:
             return DEFAULT_STATE_DIR
         return str(Path(cleaned).expanduser())
+
+    # ------------------------------------------------------------- yardımcılar
+    def busy_retry(self) -> int:
+        """Geçici-yük (Z.ai 1305) yanıtlarında aynı yuvada kaç ek deneme yapılır.
+
+        `Retry-After` gelmediği için bekleme süresini biz seçiyoruz; tavan 3, çünkü
+        1305 genelde modelin genel yüküdür ve tekrar aynı hatayı üretir.
+        """
+        return max(0, min(3, int(self.fleet_busy_retry)))
+
+    def slot_concurrency(self, default: int | None = None) -> dict[str, int]:
+        """`FLEET_SLOT_CONCURRENCY` ("zai-1=1,...") → {yuva: tavan}; bozuk satır atlanır.
+
+        0 = o yuvada eşzamanlılık sınırı yok. `default` verilirse listelenmeyen
+        yuvalar o değeri alır.
+        """
+        parsed: dict[str, int] = {}
+        for chunk in self.fleet_slot_concurrency.split(","):
+            name, sep, raw = chunk.partition("=")
+            if not sep:
+                continue
+            name = name.strip().lower()
+            try:
+                value = int(raw.strip())
+            except ValueError:
+                continue
+            if name and value >= 0:
+                parsed[name] = value
+        if default is not None:
+            for name in self.provider_order:
+                parsed.setdefault(name, max(0, int(default)))
+        return parsed
 
     # ----------------------------------------------------------- validators
     @field_validator(
