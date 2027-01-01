@@ -35,8 +35,8 @@ from app.providers.base import BaseProvider, ProviderError
 from app.providers.catalog import MODELS, CatalogModel
 from app.providers.daily_quota import (
     DailyQuotaLedger,
-    key_fingerprint,
     seconds_until_utc_midnight,
+    slot_fingerprint,
     utc_day,
 )
 from app.providers.openai_compat import OpenAICompatProvider
@@ -102,8 +102,7 @@ class FleetRouter:
         }
         #: Yuva adı → anahtar parmak izi (asla ham anahtar değil).
         self._fingerprints = {
-            provider.name: key_fingerprint(getattr(provider, "api_key", ""))
-            for provider in self.providers
+            provider.name: slot_fingerprint(provider) for provider in self.providers
         }
         #: Parmak izi → günlük istek tavanı (0 = tavan yok).
         self._daily_caps = {

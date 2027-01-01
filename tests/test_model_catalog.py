@@ -33,6 +33,70 @@ def test_models_endpoint_only_lists_configured_provider_catalog() -> None:
         assert "gemini/gemini-3.5-flash-lite" not in ids
 
 
+def test_models_endpoint_filters_by_capability() -> None:
+    """İstemci modeli hız/güç/görsel ekseninden süzebilir (katalog kartlarında)."""
+    settings = Settings(_env_file=None, groq_api_key="test", zai_api_key="z",
+                        auth_disabled=True)
+    with TestClient(create_app(settings)) as client:
+        cards = {item["id"]: item for item in client.get("/v1/models").json()["data"]}
+        assert cards["groq/openai/gpt-oss-120b"]["tier"] == "strong"
+        assert cards["groq/openai/gpt-oss-120b"]["code"] is True
+        assert cards["zai/glm-4.6v-flash"]["vision"] is True
+        assert cards["zai/glm-4.7-flash"]["vision"] is False
+        assert "vision" in cards["zai/glm-4.6v-flash"]["capabilities"]
+
+        fast = client.get("/v1/models?tier=fast").json()["data"]
+        assert fast and all(item["tier"] == "fast" for item in fast)
+        assert "groq/qwen/qwen3.8-27b" in {item["id"] for item in fast}
+
+        visual = client.get("/v1/models?vision=true").json()["data"]
+        assert {item["id"] for item in visual} == {"zai/glm-4.6v-flash"}
+        assert client.get("/v1/models?provider=groq&vision=true").json()["data"] == []
+        single = client.get("/v1/models/zai/glm-4.7-flash").json()
+        assert single["id"] == "zai/glm-4.7-flash" and single["vision"] is False
+
+
+def test_admin_config_reports_whole_fleet() -> None:
+    """`/admin/config` elle sayılan listeleri değil, yuva tablosunu döndürür."""
+    settings = Settings(_env_file=None, groq_api_key="g", zai_api_key="z",
+                        auth_disabled=True)
+    with TestClient(create_app(settings)) as client:
+        fleet = client.get("/v1/admin/config").json()["fleet"]
+    assert set(fleet["rpm_per_slot"]) >= {"groq", "zai", "requesty", "kilo", "pollinations"}
+    assert fleet["configured_slots"]["groq"] == 1
+    assert fleet["configured_slots"]["zai"] == 1
+    assert fleet["configured_slots"]["kilo"] == 0
+    assert fleet["anonymous_slots_allowed"] is False
+    assert fleet["catalog"]["fast"] + fleet["catalog"]["strong"] == len(MODELS)
+
+
+def test_anonymous_slots_probed_only_when_enabled() -> None:
+    """Kilo/Pollinations filo ve probe listesine yalnız izinle girer."""
+    settings = Settings(_env_file=None, groq_api_key="g", auth_disabled=True)
+    with TestClient(create_app(settings)) as client:
+        rows = {
+            item["name"]: item
+            for item in client.get("/v1/admin/providers").json()["providers"]
+        }
+        # Panel planlanan filosunun tamamını gösterir; anahtarsız yuva `configured: false`.
+        assert rows["kilo-1"]["configured"] is False and rows["groq-1"]["configured"] is True
+        assert [p.name for p in client.app.state.fleet.providers] == ["groq-1"]
+        probe = client.post("/v1/admin/providers/test?dry_run=true").json()["results"]
+        assert "kilo-1" not in {item["name"] for item in probe}
+
+    settings = Settings(_env_file=None, groq_api_key="g", auth_disabled=True,
+                        fleet_allow_anonymous_slots=True)
+    with TestClient(create_app(settings)) as client:
+        rows = {
+            item["name"]: item
+            for item in client.get("/v1/admin/providers").json()["providers"]
+        }
+        assert rows["kilo-1"]["configured"] is True
+        assert {"kilo-1", "pollinations-1"} <= {p.name for p in client.app.state.fleet.providers}
+        probe = client.post("/v1/admin/providers/test?dry_run=true").json()["results"]
+        assert {"kilo-1", "pollinations-1"} <= {item["name"] for item in probe}
+
+
 @pytest.mark.asyncio
 async def test_selected_model_fails_over_and_reports_actual_model() -> None:
     seen: list[str] = []

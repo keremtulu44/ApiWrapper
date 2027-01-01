@@ -14,6 +14,8 @@ Buradan başla. Güncel belgeler bu sayfadaki ilk tabloda; geri kalan her şey
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Katmanlar, istek akışı, süreç içi durum, sağlık uçları. |
 | [`RENDER.md`](RENDER.md) | Render Blueprint, Free plan, deploy sırası, log okuma. |
 | [`FREE_FLEET_ARASTIRMA_2026_11_30.md`](FREE_FLEET_ARASTIRMA_2026_11_30.md) | Ücretsiz sağlayıcı envanteri ve kota matematiği (araştırma). |
+| [`FREE_FLEET_ARASTIRMA_2027_01_01.md`](FREE_FLEET_ARASTIRMA_2027_01_01.md) | 2027-01 havuz araştırması: kartsız/kotalı 5 yeni sağlayıcı, elenen ölü rotalar, anahtar alma kılavuzu, doğrulama planı. |
+| [`CODE_REVIEW_2027_01_01.md`](CODE_REVIEW_2027_01_01.md) | Kod incelemesi: düzeltilen kök nedenler (probe TimeoutError, kota parmak izi, yuva tablosu) ve sıradaki öneriler. |
 | [`PLAN_REVIEW_2026_12_12.md`](PLAN_REVIEW_2026_12_12.md) | Eski sistemin sökümü (A) ve filo iyileştirmeleri (B) planının denetimi. |
 
 ## Arşiv (`docs/archive/`)

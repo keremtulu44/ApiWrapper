@@ -9,26 +9,78 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request
 
+from app.core.config import Settings
 from app.core.errors import InvalidRequestError
 from app.core.security import api_key_dependency
-from app.providers import build_fleet_router, output_cap
+from app.providers import (
+    FLEET_PROVIDER_KEYS,
+    FLEET_SLOTS,
+    build_fleet_router,
+    output_cap,
+    provider_daily_cap,
+    provider_rpm_limit,
+    slot_base_url,
+    slot_is_usable,
+)
+from app.providers.catalog import tier_counts
+from app.providers.openai_compat import OpenAICompatProvider
 from app.schemas.openai import ChatCompletionRequest, ChatMessage
 from app.schemas.upstream import EventType
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(api_key_dependency)])
 
-_ALL_LLM_PROVIDER_SLOTS = (
-    "groq-1",
-    "groq-2",
-    "nvidia-1",
-    "nvidia-2",
-    "cloudflare-1",
-    "cloudflare-2",
-    "gemini-1",
-    "gemini-2",
-    "openrouter-1",
-    "openrouter-2",
-)
+#: Canlı probe'un gezdiği yuvalar: `FLEET_SLOTS` ile **aynı** kaynak, elle sayılmaz.
+#: (`/testapi` ve `scripts/verify_fleet.py` bu listeyi kullanır.)
+_ALL_LLM_PROVIDER_SLOTS: tuple[str, ...] = tuple(spec.name for spec in FLEET_SLOTS)
+
+
+def _slot_state(settings: Settings) -> dict[str, tuple[bool, str | None]]:
+    """Yuva adı → (yapılandırıldı mı, etkin model). Anahtar değeri döndürmez.
+
+    Tek kaynak `FLEET_SLOTS` olduğu için yeni sağlayıcı eklemek burada iki sözlük
+    kopyasını elle güncellemeyi gerektirmez; davranış `build_fleet_router` ile
+    birebir aynı kapılardan geçer.
+    """
+    state: dict[str, tuple[bool, str | None]] = {}
+    for spec in FLEET_SLOTS:
+        raw_key = str(getattr(settings, spec.key_field, "") or "").strip()
+        model = ""
+        for field in spec.models:
+            value = str(getattr(settings, field, "") or "").strip()
+            if value:
+                model = value
+                break
+        account = (
+            str(getattr(settings, spec.account_field, "") or "").strip()
+            if spec.account_field
+            else ""
+        )
+        base_url = slot_base_url(settings, spec)
+        provider = OpenAICompatProvider(
+            name=spec.name,
+            base_url=base_url,
+            api_key=raw_key,
+            model=model,
+            allow_anonymous=spec.anonymous,
+        )
+        configured = bool(
+            slot_is_usable(settings, spec)
+            and provider.configured
+            and (not spec.account_field or account)
+            and not provider.base_url.rstrip("/").endswith("/accounts//ai/v1")
+        )
+        state[spec.name] = (configured, model or None)
+    return state
+
+
+def _configured_slots(settings: Settings) -> dict[str, int]:
+    """Sağlayıcı başına **yapılandırılmış yuva** sayısı (anahtar gösterilmez)."""
+    flags = _slot_state(settings)
+    counts = dict.fromkeys(FLEET_PROVIDER_KEYS, 0)
+    for spec in FLEET_SLOTS:
+        if flags[spec.name][0]:
+            counts[spec.provider] += 1
+    return counts
 
 
 @router.get("/providers", summary="Free fleet provider status")
@@ -39,62 +91,13 @@ async def provider_status(request: Request) -> dict[str, Any]:
     web_search = getattr(request.app.state, "web_search", None)
     ask_budget = getattr(request.app.state, "ask_budget", None)
     active = {item["name"]: item for item in (fleet.snapshot() if fleet else [])}
-    configured = {
-        "groq-1": bool(settings.groq_api_key and settings.groq_model),
-        "groq-2": bool(
-            settings.groq_api_key_2
-            and (settings.groq_model_2.strip() or settings.groq_model)
-        ),
-        "nvidia-1": bool(settings.nvidia_api_key and settings.nvidia_model),
-        "nvidia-2": bool(
-            settings.nvidia_api_key_2
-            and (settings.nvidia_model_2.strip() or settings.nvidia_model)
-        ),
-        "cloudflare-1": bool(
-            settings.cloudflare_api_key
-            and settings.cloudflare_account_id
-            and settings.cloudflare_model
-        ),
-        "cloudflare-2": bool(
-            settings.cloudflare_api_key_2
-            and settings.cloudflare_account_id_2
-            and (settings.cloudflare_model_2.strip() or settings.cloudflare_model)
-        ),
-        "gemini-1": bool(settings.gemini_api_key and settings.gemini_model),
-        "gemini-2": bool(
-            settings.gemini_api_key_2
-            and (settings.gemini_model_2.strip() or settings.gemini_model)
-        ),
-        "openrouter-1": bool(
-            settings.openrouter_api_key and settings.openrouter_model
-        ),
-        "openrouter-2": bool(
-            settings.openrouter_api_key_2
-            and (settings.openrouter_model_2.strip() or settings.openrouter_model)
-        ),
-    }
-    models_by_slot = {
-        "groq-1": settings.groq_model or None,
-        "groq-2": (settings.groq_model_2.strip() or settings.groq_model) or None,
-        "nvidia-1": settings.nvidia_model or None,
-        "nvidia-2": (settings.nvidia_model_2.strip() or settings.nvidia_model) or None,
-        "cloudflare-1": settings.cloudflare_model or None,
-        "cloudflare-2": (
-            settings.cloudflare_model_2.strip() or settings.cloudflare_model
-        )
-        or None,
-        "gemini-1": settings.gemini_model or None,
-        "gemini-2": (settings.gemini_model_2.strip() or settings.gemini_model) or None,
-        "openrouter-1": settings.openrouter_model or None,
-        "openrouter-2": (
-            settings.openrouter_model_2.strip() or settings.openrouter_model
-        )
-        or None,
-    }
+    slot_state = _slot_state(settings)
+    configured = {name: flags[0] for name, flags in slot_state.items()}
+    models_by_slot = {name: flags[1] for name, flags in slot_state.items()}
     providers: list[dict[str, Any]] = []
     order = list(settings.provider_order)
-    for slot_name in ("openrouter-1", "openrouter-2"):
-        if configured[slot_name] and slot_name not in order:
+    for slot_name in _ALL_LLM_PROVIDER_SLOTS:
+        if configured.get(slot_name) and slot_name not in order:
             order.append(slot_name)
     for name in order:
         if name not in configured or any(item["name"] == name for item in providers):
@@ -239,7 +242,8 @@ async def test_provider_slots(
                 answer = "".join(chunks).strip().replace("\n", " ")[:80]
                 return answer, finish_reasons
 
-            answer, finish_reasons = await asyncio.wait_for(collect_text(), timeout=12.0)
+            probe_timeout = max(0.5, float(settings.fleet_probe_timeout_seconds))
+            answer, finish_reasons = await asyncio.wait_for(collect_text(), timeout=probe_timeout)
             if answer:
                 results.append(
                     {
@@ -274,6 +278,26 @@ async def test_provider_slots(
                         ),
                     }
                 )
+        except (TimeoutError, asyncio.TimeoutError):
+            # Zaman aşımı = **ulaşılamıyor** değil, **geç** cevap veriyor. Ayırmak
+            # şart: aksi halde yavaş ama sağlıklı bir yuva ölü görünüyor.
+            results.append(
+                {
+                    "kind": "llm",
+                    "name": provider.name,
+                    "model": getattr(provider, "model", None),
+                    "routed": provider.name in active_names,
+                    "ok": False,
+                    "reachable": True,
+                    "status_code": None,
+                    "elapsed_ms": round((time.monotonic() - started) * 1000),
+                    "error_type": "probe_timeout",
+                    "detail": (
+                        f"No answer within {settings.fleet_probe_timeout_seconds:.0f}s; "
+                        "raise FLEET_PROBE_TIMEOUT_SECONDS for slow reasoning models."
+                    ),
+                }
+            )
         except Exception as exc:
             status_code = getattr(exc, "status_code", None)
             detail = " ".join(str(exc).split())[:180] or type(exc).__name__
@@ -311,6 +335,19 @@ async def test_provider_slots(
                     "status_code": 200,
                     "elapsed_ms": round((time.monotonic() - started) * 1000),
                     "result_count": len(found),
+                }
+            )
+        except (TimeoutError, asyncio.TimeoutError):
+            results.append(
+                {
+                    "kind": "web",
+                    "name": provider.name,
+                    "ok": False,
+                    "reachable": True,
+                    "status_code": None,
+                    "elapsed_ms": round((time.monotonic() - started) * 1000),
+                    "error_type": "probe_timeout",
+                    "detail": "Search did not answer within 8s.",
                 }
             )
         except Exception as exc:
@@ -354,75 +391,26 @@ async def effective_config(request: Request) -> dict[str, Any]:
             "enabled": settings.fleet_enabled,
             "order": list(settings.provider_order),
             "timeout_seconds": settings.fleet_timeout_seconds,
+            # Tüm değerler `FLEET_SLOTS`/katalogdan türetilir: elle sayılmaz,
+            # yeni sağlayıcı eklenince kendiliğinden görünür olur.
             "rpm_per_slot": {
-                "groq": settings.groq_rpm_per_slot,
-                "nvidia": settings.nvidia_rpm_per_slot,
-                "cloudflare": settings.cloudflare_rpm_per_slot,
-                "gemini": settings.gemini_rpm_per_slot,
-                "openrouter": settings.openrouter_rpm_per_slot,
+                provider: provider_rpm_limit(settings, provider)
+                for provider in FLEET_PROVIDER_KEYS
             },
             "max_output_tokens": settings.fleet_max_output_tokens,
             # Sağlayıcı tavanı ortak zarftan küçükse gerçek değer buradadır
             # (NVIDIA NIM: 4096). Kaynak: docs/MODELS.md
             "output_cap": {
-                "groq": output_cap(settings, "groq"),
-                "nvidia": output_cap(settings, "nvidia"),
-                "cloudflare": output_cap(settings, "cloudflare"),
-                "gemini": output_cap(settings, "gemini"),
-                "openrouter": output_cap(settings, "openrouter"),
+                provider: output_cap(settings, provider)
+                for provider in FLEET_PROVIDER_KEYS
             },
-            "configured_slots": {
-                "groq": int(bool(settings.groq_api_key and settings.groq_model))
-                + int(
-                    bool(
-                        settings.groq_api_key_2
-                        and (settings.groq_model_2.strip() or settings.groq_model)
-                    )
-                ),
-                "nvidia": int(bool(settings.nvidia_api_key and settings.nvidia_model))
-                + int(
-                    bool(
-                        settings.nvidia_api_key_2
-                        and (settings.nvidia_model_2.strip() or settings.nvidia_model)
-                    )
-                ),
-                "cloudflare": int(
-                    bool(
-                        settings.cloudflare_api_key
-                        and settings.cloudflare_account_id
-                        and settings.cloudflare_model
-                    )
-                )
-                + int(
-                    bool(
-                        settings.cloudflare_api_key_2
-                        and settings.cloudflare_account_id_2
-                        and (
-                            settings.cloudflare_model_2.strip()
-                            or settings.cloudflare_model
-                        )
-                    )
-                ),
-                "gemini": int(bool(settings.gemini_api_key and settings.gemini_model))
-                + int(
-                    bool(
-                        settings.gemini_api_key_2
-                        and (settings.gemini_model_2.strip() or settings.gemini_model)
-                    )
-                ),
-                "openrouter": int(
-                    bool(settings.openrouter_api_key and settings.openrouter_model)
-                )
-                + int(
-                    bool(
-                        settings.openrouter_api_key_2
-                        and (
-                            settings.openrouter_model_2.strip()
-                            or settings.openrouter_model
-                        )
-                    )
-                ),
+            "daily_cap": {
+                provider: provider_daily_cap(settings, provider)
+                for provider in FLEET_PROVIDER_KEYS
             },
+            "configured_slots": _configured_slots(settings),
+            "anonymous_slots_allowed": settings.fleet_allow_anonymous_slots,
+            "catalog": tier_counts(),
         },
         "rate_limit": {
             "enabled": settings.rate_limit_enabled,

@@ -78,9 +78,33 @@ def test_fixed_system_models_work_without_explicit_model_env() -> None:
         "groq-2": "openai/gpt-oss-20b",
         "nvidia-2": "nvidia/nemotron-3-ultra-550b-a55b",
         "cloudflare-2": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-        "gemini-2": "gemini-4-hydrogen",
+        "gemini-2": "gemini-3.5-flash-lite",
         "openrouter-1": "nvidia/nemotron-3.5-super-vl:free",
         "openrouter-2": "nvidia/nemotron-3-ultra-550b-a55b:free",
+    }
+
+
+def test_expanded_fleet_slots_attach_only_with_their_own_keys() -> None:
+    """2027-01 genişlemesi: her yeni yuva kendi anahtarıyla gelir, model koddan gelir."""
+    settings = Settings(
+        _env_file=None,
+        zai_api_key="z1",
+        zai_api_key_2="z2",
+        requesty_api_key="r1",
+        requesty_api_key_2="r2",
+        cohere_api_key="h1",
+    )
+    models = {
+        p.name: p.model
+        for p in build_fleet_router(settings).providers
+        if isinstance(p, OpenAICompatProvider)
+    }
+    assert models == {
+        "zai-1": "glm-4.7-flash",
+        "zai-2": "glm-4.6v-flash",
+        "requesty-1": "google/gemma-4-31b-it",
+        "requesty-2": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "cohere-1": "command-a-03-2025",
     }
 
 

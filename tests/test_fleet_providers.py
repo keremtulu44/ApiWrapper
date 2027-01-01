@@ -9,12 +9,16 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.config import MODEL_FIELDS, Settings, ignored_model_env
+from app.core.config import MODEL_FIELDS, Settings, ignored_model_env, slot_names
 from app.core.errors import APIWrapperError
 from app.main import create_app
 from app.providers import build_fleet_router, output_cap
 from app.providers.base import BaseProvider, ProviderError
-from app.providers.daily_quota import key_fingerprint, seconds_until_utc_midnight
+from app.providers.daily_quota import (
+    key_fingerprint,
+    seconds_until_utc_midnight,
+    slot_fingerprint,
+)
 from app.providers.openai_compat import OpenAICompatProvider
 from app.providers.router import FleetRouter
 from app.schemas.openai import ChatCompletionRequest
@@ -24,12 +28,73 @@ from tests.conftest import TEST_API_KEY, make_settings
 
 
 def test_default_models_replace_live_failed_ids() -> None:
+    """Kökü kanıtlanmış adı tutar: `/testapi` TimeoutError veren model varsayılan olamaz."""
     settings = Settings(_env_file=None)
 
     assert settings.nvidia_model == "nvidia/nemotron-3.5-super-vl-120b-a12b"
     assert settings.nvidia_model_2 == "nvidia/nemotron-3-ultra-550b-a55b"
     assert settings.gemini_model == "gemini-helium"
-    assert settings.gemini_model_2 == "gemini-4-hydrogen"
+    # `gemini-4-hydrogen` 2027-01-01 `/testapi` çıktısında TimeoutError verdi;
+    # aynı anahtarla çalışan ad: `gemini-3.5-flash-lite`.
+    assert settings.gemini_model_2 == "gemini-3.5-flash-lite"
+
+
+def test_fleet_slot_table_and_new_providers_are_registered() -> None:
+    """Yeni sağlayıcılar tek tabloda görünür: model alanları ve tavanlar bağlı."""
+    from app.core.config import MODEL_FIELDS, PROVIDER_SLOTS
+    from app.providers import (
+        FLEET_PROVIDER_KEYS,
+        FLEET_SLOTS,
+        PROVIDER_OUTPUT_CEILING,
+        SLOT_BY_NAME,
+    )
+
+    assert tuple(SLOT_BY_NAME) == tuple(spec.name for spec in FLEET_SLOTS)
+    assert set(PROVIDER_SLOTS) == set(FLEET_PROVIDER_KEYS)
+    for provider, slots in PROVIDER_SLOTS.items():
+        assert len(slot_names(provider)) == slots
+    for spec in FLEET_SLOTS:
+        for field in spec.models:
+            assert field in MODEL_FIELDS, f"{spec.name}: {field} MODEL_FIELDS dışında"
+        assert spec.provider in PROVIDER_OUTPUT_CEILING, spec.provider
+        assert spec.key_field in Settings.model_fields
+        assert f"{spec.provider}_rpm_per_slot" in Settings.model_fields
+        assert f"{spec.provider}_daily_per_slot" in Settings.model_fields
+
+
+def test_anonymous_slots_stay_closed_without_the_flag() -> None:
+    """Kilo/Pollinations varsayılan olarak kapalıdır: operatör izin vermeden trafik yok."""
+    from app.providers import FLEET_SLOTS, build_fleet_router
+
+    anonymous = {spec.name for spec in FLEET_SLOTS if spec.anonymous}
+    assert anonymous == {"kilo-1", "pollinations-1"}
+
+    names = {p.name for p in build_fleet_router(Settings(_env_file=None)).providers}
+    assert names == set()
+    off = build_fleet_router(Settings(_env_file=None, fleet_allow_anonymous_slots=False))
+    assert not anonymous & {p.name for p in off.providers}
+    on = build_fleet_router(Settings(_env_file=None, fleet_allow_anonymous_slots=True))
+    assert anonymous <= {p.name for p in on.providers}
+    # Anahtarsız yuvalar `Authorization` göndermez.
+    for provider in on.providers:
+        assert provider.api_key == "" and provider.allow_anonymous
+
+
+def test_new_provider_models_come_from_code_only() -> None:
+    from app.core.config import MODEL_FIELDS
+
+    new_names = (
+        "zai_model",
+        "zai_model_2",
+        "requesty_model",
+        "requesty_model_2",
+        "cohere_model",
+        "kilo_model",
+        "pollinations_model",
+    )
+    for name in new_names:
+        assert name in MODEL_FIELDS
+    assert "cohere_model_2" not in MODEL_FIELDS
 
 
 def test_model_names_come_only_from_code(
@@ -361,6 +426,59 @@ def test_admin_provider_status_lists_all_eight_slots() -> None:
         "openrouter-1",
     ]
     assert all(item["configured"] for item in providers)
+
+
+def test_admin_probe_timeout_is_reachable_and_configurable(monkeypatch) -> None:
+    """Yavaş yuva "ölü" değil `probe_timeout` olmalı: 2027-01-01 GEMINI-2 vakası."""
+
+    class SlowProvider(BaseProvider):
+        name = "groq-1"
+        model = "slow-reasoning-model"
+        api_key = "secret"
+
+        async def stream(self, _request: ChatCompletionRequest):
+            await asyncio.sleep(2.0)
+            yield StreamEvent(EventType.TEXT, text="geç geldi")
+
+        async def shutdown(self) -> None:
+            return None
+
+    app = create_app(
+        make_settings(provider_order="groq-1", fleet_probe_timeout_seconds=0.5)
+    )
+
+    def fake_router(settings: Settings, **_: object) -> FleetRouter:
+        return FleetRouter([SlowProvider()], ["groq-1"])
+
+    monkeypatch.setattr("app.api.v1.admin.build_fleet_router", fake_router)
+    with TestClient(app) as client:
+        results = client.post(
+            "/v1/admin/providers/test?group=llm",
+            headers={"authorization": f"Bearer {TEST_API_KEY}"},
+        ).json()["results"]
+    assert len(results) == 1
+    entry = results[0]
+    assert entry["error_type"] == "probe_timeout"
+    assert entry["ok"] is False
+    assert entry["reachable"] is True, "zaman aşımı = erişilemez değil, geç cevap"
+    assert "FLEET_PROBE_TIMEOUT_SECONDS" in entry["detail"]
+    assert entry["model"] == "slow-reasoning-model"
+
+
+def test_anonymous_slots_do_not_share_one_daily_budget() -> None:
+    """Boş anahtar parmak izi her yuvada aynıydı: Kilo sayacı Pollinations'a yazardı."""
+    settings = Settings(
+        _env_file=None,
+        fleet_allow_anonymous_slots=True,
+        kilo_daily_per_slot=7,
+        pollinations_daily_per_slot=91,
+    )
+    router = build_fleet_router(settings)
+    assert router is not None
+    caps = sorted(router.quota.caps.values())
+    assert caps == [7, 91], router.quota.caps
+    fingerprints = {router._fingerprints[name] for name in ("kilo-1", "pollinations-1")}
+    assert len(fingerprints) == 2
 
 
 def test_admin_provider_probe_tests_each_slot_without_exposing_keys(monkeypatch) -> None:
@@ -708,7 +826,8 @@ async def test_daily_cap_raises_429_with_retry_after_midnight() -> None:
     router = FleetRouter(
         [provider],
         ["groq"],
-        daily_caps={key_fingerprint(""): 1},
+        # Boş anahtarlı yuvanın kota kimliği sağlayıcı bazlıdır (2027-01-01).
+        daily_caps={slot_fingerprint(provider): 1},
     )
     router.quota.record(router._fingerprints["groq"], tokens=1)
 
@@ -763,9 +882,28 @@ async def test_daily_ledger_ignores_previous_day(tmp_path) -> None:
     assert ledger.exhausted("abc123") is False
 
 
+def test_slot_fingerprint_separates_keyless_providers() -> None:
+    """Anahtarsız yuvaların kotası sağlayıcıya göre bölünür, çamura batmaz."""
+    from app.providers.daily_quota import slot_fingerprint
+
+    class _Slot:
+        def __init__(self, name: str, api_key: str = "") -> None:
+            self.name = name
+            self.api_key = api_key
+
+    kilo = _Slot("kilo-1")
+    pollinations = _Slot("pollinations-1")
+    assert slot_fingerprint(kilo) != slot_fingerprint(pollinations)
+    # Aynı anahtarı paylaşan iki yuva ise TEK sayaç kullanır (sağlayıcı da sayar).
+    a, b = _Slot("groq-1", "gsk_same"), _Slot("groq-2", "gsk_same")
+    assert slot_fingerprint(a) == slot_fingerprint(b)
+    # Farklı sağlayıcı, aynı (yanlışlıkla paylaşılan) anahtar: yine tek kimlik.
+    assert slot_fingerprint(_Slot("zai-1", "k")) == slot_fingerprint(_Slot("kilo-1", "k"))
+    assert "gsk_same" not in slot_fingerprint(a)
+
+
 @pytest.mark.asyncio
 async def test_key_fingerprint_never_leaks_the_key() -> None:
-    from app.providers.daily_quota import key_fingerprint
 
     fingerprint = key_fingerprint("gsk_super_secret_value")
     assert fingerprint.startswith("k_")
@@ -870,7 +1008,7 @@ async def test_empty_stream_provider_is_quarantined_after_threshold() -> None:
     24 upstream çağrısına çıkıyordu.
     """
     empty = FakeProvider("groq")  # hiç event yok → boş akış
-    router = FleetRouter([empty], ["groq"], daily_caps={key_fingerprint(""): 0})
+    router = FleetRouter([empty], ["groq"], daily_caps={slot_fingerprint(empty): 0})
 
     for _ in range(4):
         with pytest.raises(APIWrapperError):
