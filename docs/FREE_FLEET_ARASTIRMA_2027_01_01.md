@@ -96,11 +96,29 @@ Render → Environment'daki adlarla birebir eşleştir.
 
 ### 3.3 Kilo AI Gateway → `KILO_API_KEY` (opsiyonel)
 1. **Anahtarsız deneme:** hiçbir şey yapmana gerek yok —
-   `FLEET_ALLOW_ANONYMOUS_SLOTS=true` yeter (200 istek/saat, IP başına).
-2. Daha istikrarlı kimlik için: `https://kilo.ai/gateway` → **Sign up** (kart yok)
-   → **API Keys** → **Create key** → `KILO_API_KEY`.
-3. Ücretsiz katalog: `GET https://ai-gateway.kilo.ai/api/v1/models` (auth
-   gerektirmez), `:free` sonekli satırlar.
+   `FLEET_ALLOW_ANONYMOUS_SLOTS=true` yeter (200 istek/saat, IP başına; anonim
+   istekler yalnız `:free` modelleri alabilir).
+2. Daha istikrarlı kimlik için: `https://app.kilo.ai/profile` →
+   **Personal access tokens** → **New token** (kart istenmez) → `KILO_API_KEY`.
+   Alanların doğrusu:
+   - **Name:** `apiwrapper` (fark etmez).
+   - **Expiration:** 1–365 gün, varsayılan 90 → **365 gün** seç; süre dolan
+     anahtar sessizce 401 üretir.
+   - **Context:** **Personal account**. Organizasyon seçilirse token yalnız
+     `X-KiloCode-OrganizationId` başlığıyla gelen isteklerde geçerli faturalanır;
+     bu servis o başlığı **göndermiyor**, personal bağlam doğru seçimdir.
+   - **Scopes:** `kilo-gateway:inference` (varsayılan, yeterli). Sandbox
+     (`cloud-agent-next:sandboxes.*`) kapsamı **gereksiz**.
+   - Token `kilo_pat_...` ile başlar ve **yalnız bir kez** gösterilir.
+3. **Kullanma:** **Support** kartındaki **Legacy API key** (30 günlük JWT) eski
+   istemciler için tutuluyor; yeni entegrasyon PAT ister. Paneldeki
+   **Reset API Token** tüm PAT'leri ve oturumları birlikte iptal eder — tek anahtar
+   döndürme yolu değildir. Organizasyon için tek tip anahtar gerekir ise
+   `app.kilo.ai/organizations/<org-id>/service-accounts` → **Mint Bot Key**
+   (`kilo_bot_...`, yalnız inference).
+4. Base URL doğrulaması: dokümanın güncel ucu `https://ai-gateway.kilo.ai/api/v1`
+   (kodda bu); pazarlama sayfasındaki `https://api.kilo.ai/api/gateway` eski adres.
+   Ücretsiz katalog auth istemez: `GET https://ai-gateway.kilo.ai/api/v1/models`.
 4. **Gizlilik:** Kilo'nun `kilo-auto/free` ve NVIDIA uçları prompt'ları
    kaydedebildiğini kendisi söylüyor; kişisel/gizli metni bu yuvaya gönderme.
 
