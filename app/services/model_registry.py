@@ -25,6 +25,20 @@ class ModelEntry:
     aliases: list[str] = field(default_factory=list)
     description: str = ""
     created: int = field(default_factory=lambda: int(time.time()))
+    # Yetenek sınıflandırması (yalnız katalog modellerinde dolu): `fast`/`strong`,
+    # görsel girdi, kod önceliği. `config/models.yaml` sanal modelleri boştur.
+    tier: str = ""
+    vision: bool = False
+    code: bool = False
+
+    @property
+    def capabilities(self) -> list[str]:
+        tags = [self.tier] if self.tier else []
+        if self.vision:
+            tags.append("vision")
+        if self.code:
+            tags.append("code")
+        return tags
 
 
 class ModelRegistry:

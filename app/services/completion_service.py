@@ -26,7 +26,7 @@ from app.core.errors import (
 )
 from app.core.logging import get_logger
 from app.core.metrics import metrics
-from app.providers.catalog import BY_ID
+from app.providers.catalog import BY_ID, VISION_SLOTS
 from app.providers.router import FleetRouter
 from app.schemas.openai import ChatCompletionRequest, ChatCompletionResponse
 from app.schemas.upstream import EventType, StreamEvent
@@ -126,16 +126,26 @@ class StopSequenceTracker:
         return pending
 
 
+#: Görev profilinin yuva sırası. **Kural:** listede olmayan yuva bu profilde hiç
+#: denenmez; yapılandırılmamış yuva `FleetRouter`da zaten elenir. Sıra, ölçülen
+#: gecikme + ücretsiz kota büyüklüğüne göre verilir: hızlı profilde Groq/Cloudflare
+#: (0,1-1,4 sn) önde, derin/kod profilde NIM ve Qwen ailesi önde.
 _TASK_PREFERRED_ORDER: dict[str, tuple[str, ...]] = {
     "fast": (
         "groq-1",
         "groq-2",
         "cloudflare-1",
         "cloudflare-2",
+        "requesty-2",
+        "kilo-1",
         "gemini-2",
+        "zai-1",
         "nvidia-2",
         "nvidia-1",
+        "cohere-1",
+        "zai-2",
         "gemini-1",
+        "pollinations-1",
         "openrouter-2",
         "openrouter-1",
     ),
@@ -144,23 +154,36 @@ _TASK_PREFERRED_ORDER: dict[str, tuple[str, ...]] = {
         "nvidia-1",
         "gemini-1",
         "cloudflare-1",
+        "requesty-1",
+        "cohere-1",
+        "zai-1",
         "openrouter-1",
         "groq-2",
         "nvidia-2",
         "gemini-2",
+        "zai-2",
         "cloudflare-2",
+        "kilo-1",
+        "requesty-2",
         "openrouter-2",
     ),
     "code": (
         "groq-1",
         "nvidia-1",
         "cloudflare-1",
+        "requesty-2",
+        "zai-1",
         "openrouter-1",
         "groq-2",
         "nvidia-2",
         "cloudflare-2",
+        "cohere-1",
         "gemini-1",
+        "zai-2",
         "gemini-2",
+        "kilo-1",
+        "pollinations-1",
+        "requesty-1",
         "openrouter-2",
     ),
     "vision": (
@@ -170,9 +193,7 @@ _TASK_PREFERRED_ORDER: dict[str, tuple[str, ...]] = {
         "openrouter-1",
     ),
 }
-_MULTIMODAL_SLOTS: frozenset[str] = frozenset(
-    {"gemini-1", "gemini-2", "openrouter-1", "openrouter-2"}
-)
+_MULTIMODAL_SLOTS: frozenset[str] = VISION_SLOTS
 
 
 def _has_image_attachment(request: ChatCompletionRequest) -> bool:

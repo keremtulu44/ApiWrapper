@@ -1,17 +1,18 @@
 # ApiWrapper
 
 Ücretsiz LLM sağlayıcılarını (Groq, NVIDIA NIM, Cloudflare Workers AI, Gemini,
-OpenRouter) tek bir **OpenAI uyumlu** REST API arkasında toplayan FastAPI servisi.
+OpenRouter, Z.ai, Requesty, Cohere, Kilo, Pollinations) tek bir **OpenAI uyumlu**
+REST API arkasında toplayan FastAPI servisi.
 OpenAI SDK, LangChain, Open WebUI, Cursor, Continue gibi istemciler `base_url` ve
 `api_key` değiştirerek çalışır.
 
 ```
-İstemci ──(OpenAI şeması)──▶ ApiWrapper ──(OpenAI şeması)──▶ Groq / NVIDIA / Cloudflare / Gemini / OpenRouter
+İstemci ──(OpenAI şeması)──▶ ApiWrapper ──(OpenAI şeması)──▶ Groq / NVIDIA / Cloudflare / Gemini / OpenRouter / Z.ai / Requesty / Cohere / Kilo / Pollinations
         ◀──(SSE chat.completion.chunk)──            ◀──(SSE)──
 ```
 
-Filo, sağlayıcı başına **iki hesap yuvası** (10 yuva) ve `round_robin_with_cooldown`
-ile çalışır: bir yuva 429/5xx verirse soğumaya alınır, istek **ilk bayttan önce**
+Filo, sağlayıcı başına bir-iki **hesap yuvası** (17 yuva; tek tanım
+`app/providers/__init__.py: FLEET_SLOTS`) ve `round_robin_with_cooldown` ile çalışır: bir yuva 429/5xx verirse soğumaya alınır, istek **ilk bayttan önce**
 sıradaki sağlıklı yuvaya devredilir. Ayrıca canlı web arama (`model=web`) ve Groq
 Whisper ile ses çözümleme vardır.
 
@@ -70,6 +71,8 @@ Yalnız iki şey gerekir: `API_KEYS` ve **en az bir** sağlayıcı anahtarı.
 | `API_KEYS` | İstemcilerin kullanacağı anahtarlar (virgülle). `/v1/admin/*` uçlarını da açar. |
 | `ASK_API_KEYS` | Yalnız `/v1/ask` için geçerli ek anahtarlar (boşsa devre dışı). |
 | `GROQ_API_KEY` / `GROQ_API_KEY_2` | Groq yuvaları; birinci yuva `qwen/qwen3.8-27b`, ikinci `openai/gpt-oss-20b`. |
+| `ZAI_API_KEY(_2)` · `REQUESTY_API_KEY(_2)` · `COHERE_API_KEY` | 2027-01 eklemeleri: kartsız ücretsiz katmanlar (Z.ai görsel yuvası, Requesty 200/gün, Cohere 1.000/ay). |
+| `KILO_API_KEY` · `POLLINATIONS_API_KEY` · `FLEET_ALLOW_ANONYMOUS_SLOTS` | Anahtar **gerektirmeyen** yuvalar. Bayrak `false` iken filo iznin olmadan üçüncü tarafa gitmez. |
 | `NVIDIA_API_KEY` / `NVIDIA_API_KEY_2` | NVIDIA NIM yuvaları (çıktı tavanı 4096). |
 | `CLOUDFLARE_API_KEY` (+ `_ACCOUNT_ID`) | Cloudflare Workers AI; hesap kimliği zorunlu. |
 | `GEMINI_API_KEY` / `GEMINI_API_KEY_2` | Google Gemini (OpenAI uyumlu uç). |
@@ -208,6 +211,7 @@ make docker    # docker compose up --build
 | | `hint` | Prompt'a doğal dil ipucu olarak eklenir |
 | | `error` | 400 ile reddedilir |
 | `FLEET_TIMEOUT_SECONDS` | 60 | Sağlayıcı başına toplam zaman aşımı |
+| `FLEET_PROBE_TIMEOUT_SECONDS` | 30 | `/testapi` ve `/v1/admin/providers/test` bekleme tavanı (yavaş yuva "ölü" görünmesin) |
 | `FLEET_MAX_OUTPUT_TOKENS` | 8192 | Ortak çıktı zarfı; sağlayıcı tavanı daha küçükse o kullanılır |
 | `RATE_LIMIT_RPM` / `_BURST` | 120 / 30 | Anahtar başına yerel hız sınırı |
 

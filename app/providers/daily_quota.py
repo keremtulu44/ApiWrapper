@@ -55,6 +55,19 @@ def key_fingerprint(api_key: str) -> str:
     return f"k_{digest}"
 
 
+def slot_fingerprint(provider: object) -> str:
+    """Bir yuvanın **kota kimliği**: anahtar varsa o, yoksa sağlayıcı bazlı imza.
+
+    Boş anahtar iki farklı sağlayıcıda aynı SHA-256 üretimine yol açıyordu
+    (anahtarsız Kilo + anahtarsız Pollinations): sayaçlar birbirine yazılırdı.
+    """
+    key = str(getattr(provider, "api_key", "") or "").strip()
+    if key:
+        return key_fingerprint(key)
+    name = str(getattr(provider, "name", "") or "")
+    return key_fingerprint(f"anonymous:{name.rsplit('-', 1)[0] or name}")
+
+
 @dataclass(slots=True)
 class SlotUsage:
     """Bir **anahtar** için bugünkü kullanım."""

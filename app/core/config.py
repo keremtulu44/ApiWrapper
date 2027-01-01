@@ -27,15 +27,44 @@ DEFAULT_STATE_DIR = "/tmp/apiwrapper-state"
 
 UnsupportedParamPolicy = Literal["ignore", "hint", "error"]
 
+#: Sağlayıcı başına **yuva sayısı**. Model alan adlarını ve filo yuvalarını bu
+#: tablo belirler: tek yuvalı sağlayıcıda `*_model_2` yoktur (olursa okunmaz).
+#: Sıra, `provider_order` varsayılanının da sırasıdır.
+PROVIDER_SLOTS: dict[str, int] = {
+    "groq": 2,
+    "nvidia": 2,
+    "cloudflare": 2,
+    "gemini": 2,
+    "openrouter": 2,
+    "zai": 2,
+    "requesty": 2,
+    "cohere": 1,
+    "kilo": 1,
+    "pollinations": 1,
+}
+
 #: Model adı alanları. Panelde unutulan eski bir `NVIDIA_MODEL` / `GEMINI_MODEL`
 #: değeri kapanmış modeli çağırıp yuvayı 410/404 ile düşürüyordu; bu yüzden bu
 #: alanlar ortamdan ve `.env` dosyasından okunmaz. Model değiştirmek = bu dosyayı
 #: değiştirmek.
 MODEL_FIELDS: frozenset[str] = frozenset(
-    f"{provider}_model{suffix}"
-    for provider in ("groq", "nvidia", "cloudflare", "gemini", "openrouter")
-    for suffix in ("", "_2")
+    f"{provider}_model" if suffix == "" else f"{provider}_model_{suffix}"
+    for provider, slots in PROVIDER_SLOTS.items()
+    for suffix in ("", *(str(index) for index in range(2, slots + 1)))
 )
+
+
+def slot_names(provider: str, *, primary_only: bool = False) -> tuple[str, ...]:
+    """Bir sağlayıcının yuva adları: `groq` → `("groq-1", "groq-2")`."""
+    slots = PROVIDER_SLOTS.get(provider.strip().lower(), 1)
+    if primary_only:
+        return (f"{provider}-1",)
+    return tuple(f"{provider}-{index}" for index in range(1, slots + 1))
+
+
+def all_slot_names() -> tuple[str, ...]:
+    """Tüm filo yuvaları, `PROVIDER_SLOTS` sırasıyla."""
+    return tuple(name for provider in PROVIDER_SLOTS for name in slot_names(provider))
 
 
 class _WithoutModelNames(PydanticBaseSettingsSource):
@@ -116,6 +145,9 @@ class Settings(BaseSettings):
     #: Sohbet, `/v1/ask` ve Telegram trafiğini ücretsiz OpenAI-uyumlu
     #: sağlayıcılara yönlendir. Sağlayıcı yapılandırılmadıysa açık hata verir.
     fleet_enabled: bool = True
+    #: Sıra = öncelik. Ana filo (hız + güç) önde, kartsız/yedek yuvalar arkada.
+    #: Yapılandırılmamış yuva `build_fleet_router`da elenir; anahtarsız yuvalar
+    #: yalnız `FLEET_ALLOW_ANONYMOUS_SLOTS=true` ile var olur.
     provider_order: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: [
             "groq-1",
@@ -126,10 +158,23 @@ class Settings(BaseSettings):
             "nvidia-2",
             "cloudflare-2",
             "gemini-2",
+            "zai-1",
+            "requesty-1",
+            "zai-2",
+            "cohere-1",
+            "requesty-2",
+            "kilo-1",
+            "pollinations-1",
         ]
     )
     # Sağlayıcı başına bağlantı/okuma hareketsizlik sınırı; toplam deadline değildir.
     fleet_timeout_seconds: float = 60.0
+    #: `/testapi` ve `POST /v1/admin/providers/test` için **istek başına** bekleme
+    #: sınırı. 2027-01-01'de bu değer sabit 12 sn'ydi ve düşünerek üreten güçlü bir
+    #: model (gemini-4-hydrogen) henüz ölü olmadan `TimeoutError` aldı: yavaşlık,
+    #: ölüm gibi raporlandı. Artık tavan verili ve hata `probe_timeout` adıyla,
+    #: `reachable: true` ile ayrılıyor.
+    fleet_probe_timeout_seconds: float = 30.0
     #: Resmî limitler modele/hesaba göre değişir; hesap yuvası başına yerel tavan.
     fleet_rpm_per_slot: int = 20
     #: Sağlayıcıların ücretsiz katmanları aynı değildir; yuva başına dakikalık tavan.
@@ -191,13 +236,71 @@ class Settings(BaseSettings):
     gemini_api_key_2: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
     gemini_model: str = "gemini-helium"
-    gemini_model_2: str = "gemini-4-hydrogen"
+    # `gemini-4-hydrogen` 2027-01-01 `/testapi` çıktısında 60 sn içinde hiç
+    # yanıt vermedi (TimeoutError). Aynı anahtarla daha önce **çalıştığı görülen**
+    # ad `gemini-3.5-flash-lite`; sağlık, güçten önce gelir. Hydrogen katalogda
+    # kalır: yedek olarak denenebilir, ama yuvanın varsayılanı değildir.
+    gemini_model_2: str = "gemini-3.5-flash-lite"
 
     openrouter_api_key: str = ""
     openrouter_api_key_2: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     openrouter_model: str = "nvidia/nemotron-3.5-super-vl:free"
     openrouter_model_2: str = "nvidia/nemotron-3-ultra-550b-a55b:free"
+
+    # ------------------------------------------------ 2027-01 filosu (yeni yuvalar)
+    # Kaynak denetimi ve anahtar alma adımları: `docs/FREE_FLEET_ARASTIRMA_2027_01_01.md`.
+    # Model adları sağlayıcının **yayımladığı** ücretsiz listeden alındı; her yuva
+    # deploy sonrası `/testapi` (veya `scripts/verify_fleet.py`) ile doğrulanmalı.
+    #: Z.ai / Zhipu: kartsız kayıt, flash modeller `0$`; **model başına eşzamanlı
+    #: ~1 istek** yayımlanır → dakikalık tavan düşük tutulur.
+    zai_api_key: str = ""
+    zai_api_key_2: str = ""
+    zai_base_url: str = "https://api.z.ai/api/paas/v4"
+    zai_rpm_per_slot: int = 8
+    zai_daily_per_slot: int = 0  # günlük sayı yayımlanmıyor; eşzamanlılık asıl kısıt
+    zai_model: str = "glm-4.7-flash"
+    zai_model_2: str = "glm-4.6v-flash"  # görsel girdi
+
+    #: Requesty: kartsız organizasyon, 200 istek/gün + 20 RPM (tüm ücretsiz
+    #: modellerde ortak havuz) → yerel tavan pay bırakarak 180/gün.
+    requesty_api_key: str = ""
+    requesty_api_key_2: str = ""
+    requesty_base_url: str = "https://router.requesty.ai/v1"
+    requesty_rpm_per_slot: int = 15
+    requesty_daily_per_slot: int = 180
+    requesty_model: str = "google/gemma-4-31b-it"
+    requesty_model_2: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+
+    #: Cohere trial anahtarı: 1.000 çağrı/**ay** + model başına 20 RPM, kartsız.
+    #: Aylık hak günlük paya çevrildi (1000/30 ≈ 33) → 30.
+    #: Trial anahtarı ticari/üretim kullanımına kapalıdır; kişisel asistan trafiği.
+    cohere_api_key: str = ""
+    cohere_base_url: str = "https://api.cohere.ai/compatibility/v1"
+    cohere_rpm_per_slot: int = 12
+    cohere_daily_per_slot: int = 30
+    cohere_model: str = "command-a-03-2025"
+
+    #: Kilo AI Gateway: ücretsiz hesap kartsız; anonim istek de kabul eder
+    #: (200 istek/saat, IP başına). Üst akış OpenRouter `:free` aynasıdır.
+    kilo_api_key: str = ""
+    kilo_base_url: str = "https://ai-gateway.kilo.ai/api/v1"
+    kilo_rpm_per_slot: int = 15
+    kilo_daily_per_slot: int = 0  # saatlik pencere; günlük tavan yayımlanmadı
+    kilo_model: str = "nvidia/nemotron-3.5-super-vl:free"
+
+    #: Pollinations "Classic": anahtar, hesap ve kart istemez; IP başına **45 sn
+    #: aralıkla** en fazla 100 yanıt/gün. Yalnız kuyruk düşürücü yedek.
+    pollinations_api_key: str = ""
+    pollinations_base_url: str = "https://text.pollinations.ai/openai"
+    pollinations_rpm_per_slot: int = 1
+    pollinations_daily_per_slot: int = 90
+    pollinations_model: str = "openai"
+
+    #: Anahtarsız çalışan yuvalar (kilo-1, pollinations-1) varsayılan olarak
+    #: kapalıdır: filo, operatör açıkça izin vermeden üçüncü taraflara trafik
+    #: göndermez. `true` → kimlik/kart gerektirmeyen ek kapasite devreye girer.
+    fleet_allow_anonymous_slots: bool = False
 
     # ------------------------------------------------------------ web search
     #: `model="web"` (ve Telegram `/web`) için ücretsiz gerçek zamanlı web arama.

@@ -208,11 +208,24 @@ class ChatCompletionChunk(BaseModel):
 
 
 class ModelCard(BaseModel):
+    """OpenAI model kartı.
+
+    `tier`/`vision`/`code`/`capabilities` ApiWrapper'ın eklediği sınıflandırma
+    alanlarıdır (istemci `?tier=fast&vision=true` ile süzebilir). Doldurulmamış
+    alanlar yanıttan düşürülür (`response_model_exclude_none`), böylece standart
+    OpenAI istemcileri alıştığı şekli görür.
+    """
+
     model_config = ConfigDict(extra="allow")
     id: str
     object: Literal["model"] = "model"
     created: int
     owned_by: str = "apiwrapper"
+    description: str | None = None
+    tier: str | None = None
+    vision: bool | None = None
+    code: bool | None = None
+    capabilities: list[str] = Field(default_factory=list)
 
 
 class ModelList(BaseModel):

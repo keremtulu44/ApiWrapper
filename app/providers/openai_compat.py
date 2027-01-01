@@ -35,11 +35,15 @@ class OpenAICompatProvider(BaseProvider):
         timeout: float = 300.0,
         max_output_tokens: int = 8192,
         client: httpx.AsyncClient | None = None,
+        allow_anonymous: bool = False,
     ) -> None:
         self.name = name.strip().lower()
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key.strip()
         self.model = model.strip()
+        #: Kartsız çalışan uçlar (Kilo, Pollinations Classic) için: anahtar
+        #: olmadan da "yapılandırılmış" sayılır ve `Authorization` gönderilmez.
+        self.allow_anonymous = bool(allow_anonymous)
         #: Ortak havuz verilirse kapanış onun sorumluluğundadır (`FleetRouter`).
         self._owns_client = client is None
         self._timeout = httpx.Timeout(timeout)
@@ -76,7 +80,9 @@ class OpenAICompatProvider(BaseProvider):
 
     @property
     def configured(self) -> bool:
-        return bool(self.base_url and self.api_key and self.model)
+        if not (self.base_url and self.model):
+            return False
+        return bool(self.api_key) or self.allow_anonymous
 
     def _has_optional_params(self, request: ChatCompletionRequest) -> bool:
         return any(getattr(request, field, None) is not None for field in self._OPTIONAL_FIELDS)
@@ -175,7 +181,9 @@ class OpenAICompatProvider(BaseProvider):
         self, request: ChatCompletionRequest, *, minimal: bool = False, model: str | None = None
     ) -> AsyncIterator[StreamEvent]:
         url = f"{self.base_url}/chat/completions"
-        headers = {"authorization": f"Bearer {self.api_key}", "accept": "text/event-stream"}
+        headers = {"accept": "text/event-stream"}
+        if self.api_key:
+            headers["authorization"] = f"Bearer {self.api_key}"
         metrics.inc("apiwrapper_upstream_requests_total", labels={"provider": self.name})
         if self._client is None:
             # Havuz verilmediyse (testler, tek seferlik araçlar) kendi istemcisini

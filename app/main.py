@@ -137,7 +137,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         id=item.id,
                         upstream_id=item.model,
                         owned_by=item.provider,
-                        description=f"{item.tier} text model; may fail over",
+                        description=(
+                            f"{item.tier} model"
+                            + (" + vision;" if item.vision else ";")
+                            + (" code-priority;" if item.code else "")
+                            + " may fail over"
+                        ),
+                        tier=item.tier,
+                        vision=item.vision,
+                        code=item.code,
                     )
                 )
     web_search = build_web_search_router(settings)

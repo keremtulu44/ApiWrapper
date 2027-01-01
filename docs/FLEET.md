@@ -38,6 +38,16 @@ CLOUDFLARE_API_KEY_2=...
 CLOUDFLARE_ACCOUNT_ID_2=...
 GEMINI_API_KEY=...
 GEMINI_API_KEY_2=...
+# 2027-01 genişlemesi (hepsi kartsız alınabilir):
+ZAI_API_KEY=...
+ZAI_API_KEY_2=...
+REQUESTY_API_KEY=...
+REQUESTY_API_KEY_2=...
+COHERE_API_KEY=...
+# Anahtarsız da çalışan yuvalar (200 istek/saat, IP başına):
+KILO_API_KEY=
+POLLINATIONS_API_KEY=
+FLEET_ALLOW_ANONYMOUS_SLOTS=false
 ```
 
 Model adları ortam değişkeni **değildir**; tek kaynak `app/core/config.py`:
@@ -47,16 +57,27 @@ Model adları ortam değişkeni **değildir**; tek kaynak `app/core/config.py`:
 | Groq | `qwen/qwen3.8-27b` | `openai/gpt-oss-20b` |
 | NVIDIA | `nvidia/nemotron-3.5-super-vl-120b-a12b` | `nvidia/nemotron-3-ultra-550b-a55b` |
 | Cloudflare | `@cf/zai-org/glm-4.7-flash` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` |
-| Gemini | `gemini-helium` | `gemini-4-hydrogen` |
+| Gemini | `gemini-helium` | `gemini-3.5-flash-lite` |
 | OpenRouter (opsiyonel) | `nvidia/nemotron-3.5-super-vl:free` | `nvidia/nemotron-3-ultra-550b-a55b:free` |
+| Z.ai (2027-01) | `glm-4.7-flash` | `glm-4.6v-flash` (görsel) |
+| Requesty (2027-01) | `google/gemma-4-31b-it` (görsel) | `nvidia/nemotron-3.5-lightning-30b-a3b` |
+| Cohere (2027-01, tek yuva) | `command-a-03-2025` | — |
+| Kilo (2027-01, anahtarsız olabilir) | `nvidia/nemotron-3.5-super-vl:free` | — |
+| Pollinations (2027-01, anahtarsız) | `openai` | — |
 
 Panelde kalmış bir `*_MODEL` / `*_MODEL_2` değeri okunmaz; açılışta adı
 `model_env_ignored` uyarısıyla loglanır ve silinebilir. Seçim gerekçeleri, sınırlar
 ve canlı doğrulama durumu: [`MODELS.md`](MODELS.md).
 
-`PROVIDER_ORDER` ise hâlâ ortamdan okunur ve kod varsayılanını ezer. `-2` yuvaları
-sırada yoksa normal trafiğe katılmaz. Sıra katı ana/yedek değil, round-robin ve
-görev profillerine göre tercih sırasıdır.
+`PROVIDER_ORDER` hâlâ ortamdan okunur ve kod varsayılanını ezer; o bir **izin
+listesidir**: listelenmeyen yuva normal trafiğe katılmaz (istisna `auto_attach`
+bayraklı OpenRouter yuvaları). `POST /v1/admin/providers/test` ve
+`scripts/verify_fleet.py --all` bundan bağımsız olarak **tüm** yuvaları dener.
+Sıra katı ana/yedek değil, round-robin ve görev profillerine göre tercih sırasıdır.
+
+Yuvaların tek kaynağı `app/providers/__init__.py: FLEET_SLOTS`; `PROVIDER_SLOTS`
+kaç yuva olduğunu, `VISION_SLOTS` hangi yuvaların **canlı doğrulanmış** görsel
+trafik aldığını söyler. Yeni sağlayıcı eklemek = `Settings`a alanlar + bir satır.
 
 Canlı haber/durum araması (`model="web"` ve Telegram `/web <soru>`):
 
@@ -190,12 +211,20 @@ python scripts/verify_fleet.py            # tüm yuvaları gerçek istekle dene
 python scripts/verify_fleet.py --status   # ağa çıkmadan cooldown + günlük kota
 python scripts/verify_fleet.py --json     # makine okunur çıktı (CI)
 python scripts/verify_fleet.py --name groq-1 --route
+python scripts/verify_fleet.py --all      # PROVIDER_ORDER'da olmayan yuvaları da dene
+python scripts/verify_fleet.py --catalog  # her yuvada katalogdaki TÜM model kimlikleri
+python scripts/verify_fleet.py --vision   # doğrulanmış multimodal yuvalarda görsel girdi
 python scripts/test_client.py             # uçtan uca duman testi
 ```
 
 `--status` hiç istek atmaz: hangi yuva hazır, cooldown ne kadar, günlük tavan ne
 durumda. `--route` ayrıca `model=fleet` yolunu dener — yuvalar sağlamken
-yönlendirme bozuk olabileceği için ikisi ayrı ölçülür. Çıkış kodu `0` sağlıklı,
+yönlendirme bozuk olabileceği için ikisi ayrı ölçülür.
+
+**Yeni sağlayıcı kabul döngüsü:** anahtar girildikten sonra
+`--all --catalog` çalıştırılır; 404/410 veren model kimliği katalogdan çıkarılır
+veya düzeltilir, sonra `--vision` ile görsel yuvalar teyit edilir ve başarılı
+yuvalar `VISION_SLOTS`a eklenir. Doğrulanmadan yuva varsayılan sıraya alınmaz. Çıkış kodu `0` sağlıklı,
 `1` en az bir yuva hatalı, `2` hiç yuva yapılandırılmamış.
 
 Yönetim ucuyla kota harcamadan yapılandırma bakışı:

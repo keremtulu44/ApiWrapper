@@ -1,18 +1,28 @@
 # Model listesi ve sınırları
 
-Her yapılandırılmış yuva tek model kullanır; dört ana sağlayıcıda ikişer yuva
-ve isteğe bağlı OpenRouter yuvaları vardır. Model kimliklerinin **tek kaynağı koddur**:
-`app/core/config.py` içindeki `*_model` / `*_model_2` alanları. Aynı adlı ortam
-değişkenleri (`NVIDIA_MODEL`, `GEMINI_MODEL`, …) okunmaz; tanımlıysa açılışta yalnız
-adları `model_env_ignored` uyarısıyla loglanır.
+Her yapılandırılmış yuva tek model kullanır. Filo on sağlayıcıdan oluşur: dört
+**ana** yuvada ikişer yuva (Groq, NVIDIA, Cloudflare, Gemini), ikişer yuva
+OpenRouter / Z.ai / Requesty ve tek yuva Cohere / Kilo / Pollinations. Yuvaların
+tek tanımı `app/providers/__init__.py: FLEET_SLOTS`tur — panel, probe ve
+`/readyz` aynı tabloyu okur.
+
+Model kimliklerinin **tek kaynağı koddur**: `app/core/config.py` içindeki
+`*_model` / `*_model_2` alanları (`PROVIDER_SLOTS` kaç yuva olduğunu söyler). Aynı
+adlı ortam değişkenleri (`NVIDIA_MODEL`, `GEMINI_MODEL`, …) okunmaz; tanımlıysa
+açılışta yalnız adları `model_env_ignored` uyarısıyla loglanır.
 
 | Yuva | Sağlayıcı | 1. Yuva Modeli (`*_model`) | 2. Yuva Modeli (`*_model_2`, boşsa 1. ile aynı) | Rol |
 |---|---|---|---|---|
 | `groq-1/2` | Groq | `qwen/qwen3.8-27b` | `openai/gpt-oss-20b` | Güçlü birinci yuva + hızlı ikinci yuva (model başına `10 RPM · 100 RPD · 8K TPM · 200K TPD`) |
-| `nvidia-1/2` | NVIDIA NIM | `nvidia/nemotron-3.5-super-vl-120b-a12b` | `nvidia/nemotron-3-ultra-550b-a55b` | Güçlü genel model + ikinci güçlü model |
+| `nvidia-1/2` | NVIDIA NIM | `nvidia/nemotron-3.5-super-vl-120b-a12b` | `nvidia/nemotron-3-ultra-550b-a55b` | Güçlü genel model + ikinci güçlü model; Super VL görsel de alır |
 | `cloudflare-1/2` | Cloudflare Workers AI | `@cf/zai-org/glm-4.7-flash` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Kota verimli (`10.000 neuron/gün/hesap`, 131K / 24K bağlam) |
-| `gemini-1/2` | Google Gemini | `gemini-helium` | `gemini-4-hydrogen` | Filonun en güçlü iki modeli; ücretsiz günlük hak düşüktür (Hydrogen ~20 RPD, Helium'unki yayımlanmadı) |
+| `gemini-1/2` | Google Gemini | `gemini-helium` | `gemini-3.5-flash-lite` | En güçlü model + **aynı anahtarla doğrulanmış** hızlı yedek (Hydrogen TimeoutError verdiği için varsayılan değil) |
 | `openrouter-1/2` *(opsiyonel)* | OpenRouter `:free` | `nvidia/nemotron-3.5-super-vl:free` | `nvidia/nemotron-3-ultra-550b-a55b:free` | Kartsız ek yedek (50 RPD/anahtar, 20 RPM) |
+| `zai-1/2` *(2027-01)* | Z.ai / Zhipu | `glm-4.7-flash` | `glm-4.6v-flash` | Kartsız kayıt, flash modeller `0$`; 2. yuva görsel girdi için |
+| `requesty-1/2` *(2027-01)* | Requesty | `google/gemma-4-31b-it` | `nvidia/nemotron-3.5-lightning-30b-a3b` | Kartsız 200 istek/gün + 20 RPM; 1. yuva görsel |
+| `cohere-1` *(2027-01)* | Cohere trial | `command-a-03-2025` | — | Aylık yenilenen 1.000 çağrı hakki (ticari kullanıma kapalı) |
+| `kilo-1` *(2027-01, anahtarsız olabilir)* | Kilo AI Gateway | `nvidia/nemotron-3.5-super-vl:free` | — | 200 istek/saat, IP başına; OpenRouter `:free` aynası |
+| `pollinations-1` *(2027-01, anahtarsız)* | Pollinations Classic | `openai` | — | Kimlik/kart istemeyen son yedek: 45 sn aralık, 100 yanıt/gün |
 | `web` *(sanal model)* | Exa + Tavily + Serper | Arama sonucu → `fleet` özeti | `EXA_API_KEY_2`, `TAVILY_API_KEY_2` | Canlı haber / güncel durum araması (`/web`, `/takip`) |
 | `fast` / `deep` / `code` / `vision` | Görev profilleri | En uygun yuva sırası seçilir | Otomatik failover korunur | Hız, derin analiz, kod ve görsel (`image_url`) işleri |
 
@@ -26,7 +36,12 @@ adları `model_env_ignored` uyarısıyla loglanır.
 | `openai/gpt-oss-120b` (Groq) | 131.072 | 65.536 (bu serviste **4.096**, §2) | metin | reasoning (dahili), JSON mode, function calling, ~500 tok/sn |
 | `nvidia/nemotron-3.5-super-vl-120b-a12b` / `nvidia/nemotron-3-ultra-550b-a55b` | NVIDIA kataloğu | **4.096** (muhafazakâr) | metin (Super VL görsel de alır) | Ultra'yı kullanıcı kendi anahtarıyla doğruladı; Super VL deploy sonrası `/testapi` ile kontrol edilecek |
 | `@cf/zai-org/glm-4.7-flash` | 131.072 | 131.072 (üst sınır = bağlam; pratikte `max_completion_tokens` ile) | metin | reasoning, multi-turn tool calling, JSON şema, 100+ dil, zero data retention |
-| `gemini-helium` / `gemini-4-hydrogen` | Güncel model/project dokümanı esas alınır | Kod tavanı 65.536 | metin, görsel | Düşünme kapatılamaz ve çıktı tavanından yer; deploy sonrası `/testapi` ile kontrol edilecek |
+| `gemini-helium` / `gemini-3.5-flash-lite` | Güncel model/project dokümanı esas alınır | Kod tavanı 65.536 | metin, görsel | Düşünme kapatılamaz ve çıktı tavanından yer; Helium 2027-01-01 `/testapi` çıktısında 4,8 sn, flash-lite aynı yuvada daha önce başarılıydı |
+| `glm-4.7-flash` / `glm-4.6v-flash` (Z.ai) | 128K–200K | 16.384 (kod tavanı) | metin / görsel (`4.6v`) | Ücretsiz flash ailesi; **model başına ~1 eşzamanlı istek** → `ZAI_RPM_PER_SLOT=8` |
+| `google/gemma-4-31b-it`, `nvidia/nemotron-3.5-lightning-30b-a3b` (Requesty) | 262K / 1M | 4.096 | metin, görsel (Gemma, Nano Omni) | 200 istek/gün **tüm ücretsiz modellerde ortak** → tek günlük tavan |
+| `command-a-03-2025` (Cohere) | 256K | 4.096 | metin | Trial anahtarı: 20 RPM/model + **1.000 çağrı/ay**; üretim/ticari kullanım yasak |
+| `nvidia/nemotron-3.5-super-vl:free` (Kilo) | 1M | 4.096 | metin, görsel | Anonim kullanılabilir (200 istek/saat/IP); NVIDIA uçları prompt kaydedebilir |
+| `openai` (Pollinations Classic) | 16.000 karakter prompt | **1.500** | metin | Anahtarsız; 45 sn aralık, 100 yanıt/gün/IP, 402 + `Retry-After` |
 
 Kaynaklar (yeni modeller 2026-12-23, diğerleri 2026-12-01):
 
@@ -65,6 +80,10 @@ Kod, istemci ne isterse istesin isteği şu zarfa sokar:
 | NVIDIA | **4.096** | sağlayıcı tavanı ortak zarftan küçük |
 | Cloudflare | 8.192 | tavan 131.072 |
 | Gemini | 8.192 | tavan 65.536 |
+| Z.ai | 8.192 | tavan 16.384 |
+| Requesty / Kilo | 4.096 | üst akış NIM tavanı |
+| Cohere | 4.096 | Command A çıktı tavanı |
+| Pollinations | **1.536** | uç 1.500 token yanıt verir; üstü 413 |
 | Prompt zarfı | 240.000 karakter | `app/core/config.py` (prompt envelope) |
 | Görünen model kimliği | `fleet` (+ `max`, `max-auto`, `free` takma adları) | `config/models.yaml` |
 
@@ -119,6 +138,16 @@ sözleşme değil gözlemdir: sağlayıcı değiştirirse env ile güncellenir.
 | Gemini (flash-lite) | 15 RPM · 250K TPM | 500 RPD | **Proje** (Pasifik gece yarısı sıfırlanır) | `GEMINI_RPM_PER_SLOT=10` · `GEMINI_DAILY_PER_SLOT=500` |
 | Gemini (3.x flash / preview) | 5 RPM | **20 RPD** | Proje | aynı env, yuva bazlı istisna yok → küçük tavanı olan yuvayı ayrı anahtar/projeye koyun |
 | OpenRouter (`:free`) | 20 RPM | 50 RPD (ömür boyu ≥$10 kredide 1.000) | Hesap, UTC sıfırlama | `OPENROUTER_RPM_PER_SLOT=15` · `OPENROUTER_DAILY_PER_SLOT=50` |
+| Z.ai (GLM flash) | yayımlanmadı; **model başına ~1 eşzamanlı** | yayımlanmadı | Hesap (kartsız kayıt) | `ZAI_RPM_PER_SLOT=8` · `ZAI_DAILY_PER_SLOT=0` |
+| Requesty (free) | 20 RPM | 200 RPD (tüm ücretsiz modellerde ortak) | Organizasyon | `REQUESTY_RPM_PER_SLOT=15` · `REQUESTY_DAILY_PER_SLOT=180` |
+| Cohere (trial) | 20 RPM / model | — (aylık) | Hesap; **1.000 çağrı/ay** | `COHERE_RPM_PER_SLOT=12` · `COHERE_DAILY_PER_SLOT=30` |
+| Kilo AI Gateway | 200 istek/**saat** (IP) | saatlik pencere | IP (anonim) / hesap | `KILO_RPM_PER_SLOT=15` · `KILO_DAILY_PER_SLOT=0` |
+| Pollinations Classic | 1 istek / 45 sn (IP) | 100 yanıt/gün (00:00 UTC) | IP | `POLLINATIONS_RPM_PER_SLOT=1` · `POLLINATIONS_DAILY_PER_SLOT=90` |
+
+> **2027-01-01:** Satırlar sağlayıcı belgelerinden ve 2026-11/12 tarihli canlı
+> denetimlerden okundu; kaynağı ve şüphe derecesi
+> `docs/FREE_FLEET_ARASTIRMA_2027_01_01.md` dosyasında. Kilo ve Pollinations
+> anahtarsız çalışabildiği için `FLEET_ALLOW_ANONYMOUS_SLOTS` ile açılır.
 
 **Neden kod varsayılanı belgeden düşük?** Aynı anahtar iki yuvada
 kullanılabildiği ve iki yuva aynı süreçte koştuğu için toplam hız
@@ -151,6 +180,7 @@ gelir, yoksa kısa bir bekleme uygulanır.
 
 | Tarih | Değişiklik |
 |---|---|
+| 2027-01-01 | **Arızalı yuva düzeltmesi:** `gemini-2` varsayılanı `gemini-4-hydrogen` → `gemini-3.5-flash-lite` (2027-01-01 `/testapi`: TimeoutError). **Filo genişlemesi:** Z.ai (`zai-1/2`), Requesty (`requesty-1/2`), Cohere (`cohere-1`), Kilo (`kilo-1`), Pollinations (`pollinations-1`) eklendi; hepsi kartsız ve kotası yenilenen katmanlar. Yuvalar tek tabloya (`FLEET_SLOTS`) taşındı; `/v1/models` `tier`/`vision`/`code` alanları + `?tier=&vision=&provider=` filtreleri; `verify_fleet.py` artık `--catalog`, `--vision`, `--all` bayraklarıyla **model bazlı** doğrulama yapıyor. Anahtarsız yuvalar `FLEET_ALLOW_ANONYMOUS_SLOTS=false` varsayılanıyla kapalı. Kaynak: `docs/FREE_FLEET_ARASTIRMA_2027_01_01.md`. |
 | 2026-12-23 | Model adlarının tek kaynağı kod oldu; `*_MODEL` ortam değişkenleri okunmuyor. Yeni varsayılanlar: groq-1 Qwen 3.8 27B, nvidia-1 Nemotron 3.5 Super VL, nvidia-2 Nemotron 3 Ultra, gemini-1 Helium, gemini-2 4 Hydrogen, openrouter-1 Super VL, openrouter-2 Ultra. `groq-2` ve Cloudflare modelleri değişmedi. Groq çıktı tavanı 4.096 oldu. `/testapi` ve `verify_fleet.py` 1.024 token ister. |
 | 2026-12-12 | §5 eklendi: sağlayıcı limitleri belgeden okundu, `*_RPM_PER_SLOT` ve `*_DAILY_PER_SLOT` varsayılanları buna göre kalibre edildi; günlük tavan anahtar parmak izine bağlandı. NVIDIA kredi satırı güncellendi. |
 | 2026-12-08 | Gemini ikinci yuvası için kullanıcı tarafından iki anahtarda test edilen `gemini-3-flash-preview` seçildi. NVIDIA Ultra ve Lightning doğrulanan güçlü/hızlı adaylar olarak korundu. |

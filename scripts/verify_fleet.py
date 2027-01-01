@@ -13,6 +13,9 @@ Seçenekler:
     --group    llm | web | all  (varsayılan: all)
     --name     Tek yuva (örn. groq-1, exa-2).
     --route    Ayrıca router'ın gerçek yolunu dene (`model=fleet`).
+    --all      PROVIDER_ORDER'da olmasa bile tüm yuvaları dene (kota harcar).
+    --catalog  Yuva başına **katalogdaki her modeli** dene (kota harcar!).
+    --vision   Küçük bir görselle multimodal yuvaların görsel yolunu dene.
 
 Çıkış kodu: 0 = hepsi sağlıklı, 1 = en az bir yuva başarısız, 2 = yapılandırma yok.
 """
@@ -32,17 +35,33 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.core.config import Settings  # noqa: E402
+from app.core.config import Settings, all_slot_names  # noqa: E402
 from app.providers import build_fleet_router  # noqa: E402
+from app.providers.catalog import VISION_SLOTS, models_for  # noqa: E402
 from app.schemas.openai import ChatCompletionRequest, ChatMessage  # noqa: E402
 from app.schemas.upstream import EventType  # noqa: E402
 from app.services.web_search import build_web_search_router  # noqa: E402
 
+#: İnsan çıktısında deneme türünün etiketi.
+_KIND_LABEL = {"catalog": "katalog", "vision": "görsel", "llm": "LLM", "web": "arama"}
 
-def _request() -> ChatCompletionRequest:
+#: 1x1 şeffaf PNG — görsel yolu kanıtlamak için en küçük geçerli yük.
+_PIXEL_PNG = (
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
+    "AAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="
+)
+
+
+def _request(*, with_image: bool = False) -> ChatCompletionRequest:
+    content: str | list[dict[str, Any]] = "Reply with exactly: OK"
+    if with_image:
+        content = [
+            {"type": "text", "text": "Reply with exactly: OK"},
+            {"type": "image_url", "image_url": {"url": _PIXEL_PNG}},
+        ]
     return ChatCompletionRequest(
         model="fleet",
-        messages=[ChatMessage(role="user", content="Reply with exactly: OK")],
+        messages=[ChatMessage(role="user", content=content)],
         stream=True,
         max_tokens=1024,  # düşünen modeller küçük tavanda boş cevap döner
         temperature=0,
@@ -93,6 +112,71 @@ async def _probe_llm(router: Any, selected: list[str]) -> list[dict[str, Any]]:
                 ok=False,
                 error_type=type(exc).__name__,
                 status_code=status,
+                detail=str(exc)[:180],
+            )
+        results.append(entry)
+    return results
+
+
+async def _probe_catalog(router: Any, selected: list[str]) -> list[dict[str, Any]]:
+    """Yuva başına katalogdaki **tüm** modelleri dener (kota harcar).
+
+    Amaç: `/testapi` yalnız varsayılan adı doğrular; bu mod kapatılmış/yeniden
+    adlandırılmış model kimliğini (404/410) ayıklar.
+    """
+    results: list[dict[str, Any]] = []
+    for provider in router.providers:
+        kind = provider.name.rsplit("-", 1)[0]
+        if selected and provider.name not in selected:
+            continue
+        for entry in models_for(kind):
+            item: dict[str, Any] = {
+                "kind": "catalog",
+                "name": provider.name,
+                "model": entry.model,
+                "tier": entry.tier,
+                "vision": entry.vision,
+            }
+            try:
+                text: list[str] = []
+                async for event in provider.stream_model(_request(), entry.model):
+                    if event.type is EventType.TEXT:
+                        text.append(event.text)
+                answer = "".join(text).strip().replace("\n", " ")[:60]
+                item.update(ok=bool(answer), detail=answer or "empty_response")
+            except Exception as exc:
+                item.update(
+                    ok=False,
+                    error_type=type(exc).__name__,
+                    status_code=getattr(exc, "status_code", None),
+                    detail=str(exc)[:180],
+                )
+            results.append(item)
+    return results
+
+
+async def _probe_vision(router: Any, selected: list[str]) -> list[dict[str, Any]]:
+    """Görsel girdiyi yalnız **doğrulanmış** multimodal yuvalarda dener."""
+    results: list[dict[str, Any]] = []
+    for provider in router.providers:
+        if provider.name not in VISION_SLOTS:
+            continue
+        if selected and provider.name not in selected:
+            continue
+        entry: dict[str, Any] = {"kind": "vision", "name": provider.name,
+                                 "model": getattr(provider, "model", "?")}
+        try:
+            text: list[str] = []
+            async for event in provider.stream(_request(with_image=True)):
+                if event.type is EventType.TEXT:
+                    text.append(event.text)
+            answer = "".join(text).strip().replace("\n", " ")[:60]
+            entry.update(ok=bool(answer), detail=answer or "empty_response")
+        except Exception as exc:
+            entry.update(
+                ok=False,
+                error_type=type(exc).__name__,
+                status_code=getattr(exc, "status_code", None),
                 detail=str(exc)[:180],
             )
         results.append(entry)
@@ -166,12 +250,14 @@ def _print_human(results: list[dict[str, Any]], status_rows: list[dict[str, Any]
         label = f"{entry.get('name')}"
         if entry.get("ok"):
             extra = entry.get("detail") or f"{entry.get('results')} sonuç"
-            print(f"OK   {label} ({entry.get('model') or 'web'}): {extra}")
+            kind = _KIND_LABEL.get(str(entry.get("kind") or ""), "")
+            print(f"OK   {label} [{kind}] ({entry.get('model') or '-'}): {extra}")
         else:
             status = entry.get("status_code")
             hint = f" HTTP {status}" if status else ""
+            kind = _KIND_LABEL.get(str(entry.get("kind") or ""), "")
             print(
-                f"HATA {label} ({entry.get('model') or 'web'}): "
+                f"HATA {label} [{kind}] ({entry.get('model') or '-'}): "
                 f"{entry.get('error_type') or entry.get('error')}{hint}"
                 f" — {entry.get('detail', '')}",
                 file=sys.stderr,
@@ -191,9 +277,22 @@ async def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--group", choices=("llm", "web", "all"), default="all")
     parser.add_argument("--name", action="append", default=[], help="tek yuva (tekrarlanabilir)")
     parser.add_argument("--route", action="store_true", help="router yolunu da dene")
+    parser.add_argument("--all", action="store_true",
+                        help="PROVIDER_ORDER dışındaki yuvaları da dene")
+    parser.add_argument("--catalog", action="store_true",
+                        help="her yuvada katalogdaki tüm modelleri dene (kota harcar)")
+    parser.add_argument("--vision", action="store_true",
+                        help="doğrulanmış multimodal yuvalarda görsel girdiyi dene")
     args = parser.parse_args(argv)
 
     settings = Settings()
+    if args.all:
+        # `PROVIDER_ORDER` bir izin listesidir; denetimde tüm yuvalar sıraya girer.
+        order = list(settings.provider_order) + [
+            name for name in all_slot_names() if name not in settings.provider_order
+        ]
+        settings = settings.model_copy(update={"provider_order": order,
+                                               "fleet_enabled": True})
     router = build_fleet_router(settings, state_dir=settings.state_dir)
     if router is None or not router.providers:
         payload = {"ok": False, "error": "no_llm_provider_configured"}
@@ -226,6 +325,14 @@ async def main(argv: list[str] | None = None) -> int:
                         {"kind": "web", "name": "web", "ok": True,
                          "detail": "yapılandırılmadı (EXA/TAVILY/SERPER anahtarı yok)"}
                     )
+            if args.catalog:
+                catalog = await _probe_catalog(router, selected)
+                results.extend(catalog)
+                failed += sum(1 for item in catalog if not item.get("ok"))
+            if args.vision:
+                vision = await _probe_vision(router, selected)
+                results.extend(vision)
+                failed += sum(1 for item in vision if not item.get("ok"))
             if args.route:
                 route_result = await _probe_route(router)
                 if not route_result.get("ok"):
