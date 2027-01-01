@@ -34,7 +34,7 @@ def _to_card(entry: ModelEntry) -> ModelCard:
 
 
 def _matches(entry: ModelEntry, *, tier: str | None, vision: bool | None,
-             provider: str | None) -> bool:
+             code: bool | None, provider: str | None) -> bool:
     """Yetenek filtresi: boş parametre hiçbir şeyi elemeler."""
     want_tier = (tier or "").strip().lower()
     want_provider = (provider or "").strip().lower()
@@ -42,6 +42,11 @@ def _matches(entry: ModelEntry, *, tier: str | None, vision: bool | None,
         not want_tier or entry.tier == want_tier
     ) and (
         vision is None or entry.vision is bool(vision)
+    ) and (
+        # `code` kartta **var** ama filtre yoktu: `?code=true` bilinmeyen bir
+        # sorgu parametresi olarak sessizce yutuluyor ve 41 kartın tamamı
+        # dönüyordu — istemci süzülmüş sanıyordu.
+        code is None or entry.code is bool(code)
     ) and (
         not want_provider or entry.owned_by == want_provider
     )
@@ -57,12 +62,13 @@ async def list_models(
     registry: ModelRegistry = Depends(get_registry),
     tier: str | None = Query(None, description="fast | strong (yalnız katalog modelleri)"),
     vision: bool | None = Query(None, description="Görsel girdi alabilenler"),
+    code: bool | None = Query(None, description="Kod için önerilen modeller"),
     provider: str | None = Query(None, description="Sağlayıcı anahtarı: groq, zai, ..."),
 ) -> ModelList:
     entries = [
         entry
         for entry in registry.list_models()
-        if _matches(entry, tier=tier, vision=vision, provider=provider)
+        if _matches(entry, tier=tier, vision=vision, code=code, provider=provider)
     ]
     return ModelList(data=[_to_card(entry) for entry in entries])
 

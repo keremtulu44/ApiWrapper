@@ -78,7 +78,7 @@ bayraklı OpenRouter yuvaları (eskisi gibi). Denetim amaçlı tam liste gezinti
 ### 1.7 Yetenek sınıflandırması koda işlendi (hızlı / güçlü / görsel)
 `CatalogModel` artık `tier` + `vision` + `code` taşıyor; `/v1/models`
 kartlarında `tier`, `vision`, `code`, `capabilities` alanları var ve
-`GET /v1/models?tier=fast&vision=true&provider=zai` ile **istemci tarafında**
+`GET /v1/models?tier=fast&vision=true&code=true&provider=zai` ile **istemci tarafında**
 filtrelenebiliyor (doldurulmamış alanlar yanıttan düşer, OpenAI istemcileri
 bozulmaz). `/v1/admin/config` katalog dağılımını (`tier_counts`) ve
 `anonymous_slots_allowed` bayrağını gösterir.
@@ -182,3 +182,28 @@ Düzeltildi:
 - Gizlilik: hata gövdelerinde anahtar temizliği (`_scrub`, `[redacted]`) ve
   probe sonuçlarında anahtar dönmemesi korunuyor; eklenen
   `probe_timeout` detayı da secret içermiyor.
+
+
+---
+
+## 4. 2027-01-01 (2): sessiz başarısızlık üreten beş ayar hatası
+
+Kullanıcı "kod sorunu varsa onu çöz" dedi; yeni özellik yok, yalnız mevcut
+sözleşmelerin koda doğru işlenmesi. Beşinin de ortak yanı: **hiç log vermeden**
+filoyu topal bırakıyorlardı.
+
+| # | Hata | Etkisi | Düzeltme |
+|---|---|---|---|
+| 1 | `FLEET_MAX_ATTEMPTS_PER_REQUEST=0` belgede "0 = sınırsız", kodda `budget == 0` ile **hiç denemeden** dönüyor | O değeri giren kurulumda her istek 503 | `stream()` ve `_stream_catalog()`ta `0` gerçekten sınırsız; test: `test_max_attempts_zero_means_unlimited` |
+| 2 | `PROVIDER_ORDER`daki çıplak/eski adlar (`groq`) `FleetRouter`da sessizce eleniyor | 2026-12 öncesi panel değeri = **sıfır yuva**, filo tamamen durur; `/testapi` bunu gizliyor (probe tüm yuvaları kendisi ekliyor) | `normalize_slot_name()`: `groq`→`groq-1`, `groq 2`→`groq-2`; eşleşmeyen ad `fleet_provider_order_ignored` uyarısı + `provider_order_ignored` alanı |
+| 3 | `PROVIDER_ORDER=` boş → izin listesi boş | Aynı sessiz outage | Boş değer `DEFAULT_PROVIDER_ORDER`a düşer (trafiği kapatmak = `FLEET_ENABLED=false`) |
+| 4 | Mükerrer ad sıraya iki kez giriyor | Round-robin ağırlığı iki kat, panelde iki satır, `/readyz` iki sayar | Router'da tekilleştirme (sıra korunur) |
+| 5 | `FLEET_BUSY_RETRY=3` router'da `min(2,...)` ile kırpılıyor; `/v1/models?code=true` filtresi **hiç yok** (kartta alan var, sorgu FastAPI'de yutuluyor) | Belgelenen ayar sessizce farklı değer; istemci "kod modeli" süzdüğünü sanıp 41 kartın tamamını alıyor | Clamp tek kaynak (0–3); `code` sorgu parametresi eklendi; `busy_retry`/`slot_concurrency`/`provider_order_ignored` artık `/v1/admin/config`te |
+
+Ayrıca `/readyz` yeni bir sorun kodu veriyor: **`fleet_provider_order_excludes_all`** —
+anahtarlar duruyor ama sıra hiçbir yuvayı bırakmıyorsa, operatör yanlış yere
+(anahtarlara) bakmasın.
+
+Kilit: `tests/test_config_traps.py` (18 test). `docs/FLEET.md`'deki bayat 8 yuvalık
+`PROVIDER_ORDER` örneği de gerçek 15 yuvayla değiştirildi — kopyalayan kişi beş yeni
+sağlayıcıyı filodan düşürüyordu.
