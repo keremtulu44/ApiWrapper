@@ -100,7 +100,9 @@ def test_expanded_fleet_slots_attach_only_with_their_own_keys() -> None:
         if isinstance(p, OpenAICompatProvider)
     }
     assert models == {
-        "zai-1": "glm-4.7-flash",
+        # `glm-4.7-flash` 2027-01-01'de canlıda 1305 (uç yükü) verdiği için varsayılan
+        # kardeş modele alındı; 4.7 katalog kartı olarak denenmeye devam eder.
+        "zai-1": "glm-4.5-flash",
         "zai-2": "glm-4.6v-flash",
         "requesty-1": "google/gemma-4-31b-it",
         "requesty-2": "nvidia/nemotron-3.5-lightning-30b-a3b",

@@ -456,8 +456,9 @@ def test_admin_probe_timeout_is_reachable_and_configurable(monkeypatch) -> None:
             "/v1/admin/providers/test?group=llm",
             headers={"authorization": f"Bearer {TEST_API_KEY}"},
         ).json()["results"]
-    assert len(results) == 1
-    entry = results[0]
+    # `probed: false` satırları (yapılandırılmamış yuvalar) bilinçli olarak
+    # listelenir; zaman aşımı iddiası yalnız denenmiş yuva içindir.
+    entry = next(item for item in results if item.get("probed", True))
     assert entry["error_type"] == "probe_timeout"
     assert entry["ok"] is False
     assert entry["reachable"] is True, "zaman aşımı = erişilemez değil, geç cevap"
@@ -524,11 +525,17 @@ def test_admin_provider_probe_tests_each_slot_without_exposing_keys(monkeypatch)
         assert data["tested"] == 3
         assert data["passed"] == 2
         assert data["reachable"] == 3
-        assert [item["name"] for item in data["results"]] == [
-            "groq-1",
-            "cloudflare-1",
-            "exa-1",
-        ]
+        probed = [item for item in data["results"] if item.get("probed", True)]
+        assert [item["name"] for item in probed] == ["groq-1", "cloudflare-1", "exa-1"]
+        # Yapılandırılmamış yuvalar sessizce düşmüyor: neden yok oldukları yazılı.
+        skipped = [item for item in data["results"] if not item.get("probed", True)]
+        assert data["skipped"] == len(skipped) > 0
+        assert all(item["error_type"] == "not_probed" for item in skipped)
+        assert "groq-1" not in {item["name"] for item in skipped}
+        assert any(
+            "FLEET_ALLOW_ANONYMOUS_SLOTS" in item["detail"] or "tanımlı değil" in item["detail"]
+            for item in skipped
+        )
         assert data["results"][0]["routed"] is True
         empty_result = data["results"][1]
         assert empty_result["routed"] is False

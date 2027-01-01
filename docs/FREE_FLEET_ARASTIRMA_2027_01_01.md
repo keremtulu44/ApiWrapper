@@ -230,7 +230,7 @@ yuvalara gider).
 
 | Sağlayıcı | Kayıt | **API anahtarı sayfası** | Base URL | Env adı |
 |---|---|---|---|---|
-| Z.ai (GLM) | `https://z.ai/model-api` | `https://z.ai/manage-apikey/apikey-list` | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY`, `ZAI_API_KEY_2` |
+| Z.ai (GLM) | `https://z.ai/model-api` | `https://z.ai/manage-apikey/apikey-list` (+ kota durumu: `https://z.ai/manage-apikey/rate-limits`) | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY`, `ZAI_API_KEY_2` |
 | Requesty | `https://app.requesty.ai` | `https://app.requesty.ai/api-keys` | `https://router.requesty.ai/v1` | `REQUESTY_API_KEY`, `REQUESTY_API_KEY_2` |
 | Cohere (trial) | `https://dashboard.cohere.com/welcome/login` | `https://dashboard.cohere.com/api-keys` (**New Trial Key**) | `https://api.cohere.ai/compatibility/v1` | `COHERE_API_KEY` |
 | Kilo AI Gateway | `https://kilo.ai/gateway` | `https://app.kilo.ai` → profil → API key (kişisel hesap, organizasyon değil) | `https://ai-gateway.kilo.ai/api/v1` | `KILO_API_KEY` (boş bırakılabilir) |
@@ -251,10 +251,55 @@ Canlı model kimliği kontrolü (anahtarsız çalışabilenler):
 
 ---
 
-## 8. Kaynaklar
+## 8. Canlı doğrulama sonucu (2027-01-01, merge sonrası) ve Z.ai `1305`
+
+Deploy edilmiş sürümde `/testapi`: **13/14 yuva cevap verdi** (GROQ-1/2, NVIDIA-1/2,
+CLOUDFLARE-1/2, GEMINI-1/2, REQUESTY-1, COHERE-1, KILO-1, EXA-1/2). `GEMINI-2`
+düzeltmesi çalıştı (`gemini-3.5-flash-lite`, 0,5 sn). Tek hata:
+
+```text
+ZAI-1 · glm-4.7-flash · HTTP 429 ·
+{"error":{"code":"1305","message":"The service may be temporarily overloaded, please try again later"}}
+```
+
+**Kök neden (kod değil, uç):** `1305` Z.ai'nin **platform yükü** yanıtıdır; resmi
+doküman "该模型当前访问量过大" der ve "平台服务过载, 与单一账户的调用行为无直接关系"
+notunu düşer — yani bizim eşzamanlılığımızı düşürmek 1305'i çözmez
+(`docs.bigmodel.cn/cn/faq/api-code`, `docs.bigmodel.cn/cn/api/rate-limit`).
+Hesabımızın limiti **`1302`**, dönemsel tavan **`1308`**tir; ikisi de farklı
+davranır. Ek saha gözlemleri: bedava flash modeller **model başına ~1 eşzamanlı**
+istek alıyor (`shahriarlabs.com` Z.ai notları), ve Aralık 2026 raporlarında
+`glm-4.7-flash` ile `glm-4.6v-flash` ısrarla 1305 verirken `glm-4.5-flash`
+yanıtlıyordu; `User-Agent` göndermeyen istekler de 1305 alabiliyor.
+
+Koda işlenen sonuç (bu commit):
+
+1. `zai-1` varsayılanı `glm-4.5-flash`; `glm-4.7-flash` katalog kartı olarak denenir.
+2. Sağlayıcının iş kodu artık hatanın üstünde (`ProviderError.upstream_code`) ve
+   `is_busy_error()` ile sınıflandırılıyor → 1305 yuvayı 60 sn dövmek yerine yalnız
+   **O modeli** 15 sn çekiyor, kardeş modeller/ yuvalar denenmeye devam ediyor.
+3. `FLEET_BUSY_RETRY=1` ile aynı yuvada tek ek deneme; 1302/1308 eski davranışta.
+4. `FLEET_SLOT_CONCURRENCY=zai-1=1,zai-2=1` ile Z.ai'ye eşzamanlılık 1.
+5. Z.ai dahil tüm OpenAI-uyumlu istekler düzgün `User-Agent` taşıyor.
+6. `/testapi` ve `scripts/verify_fleet.py` artık `upstream_code` +
+   `transient/upstream_busy` alanlarını yazıyor → panel "ölü API"demiyor.
+
+Listede **olmayan** yuvalar: `zai-2`, `requesty-2` (ikinci anahtar/organizasyon yok)
+ve `pollinations-1` (`FLEET_ALLOW_ANONYMOUS_SLOTS=false`). Panelde görünmeleri için
+ikinci anahtarlar + o bayrak yeterli; sıra `PROVIDER_ORDER` kod varsayılanında hazır.
+
+---
+
+## 9. Kaynaklar
 
 - Z.ai fiyat/eşzamanlılık: `https://docs.z.ai/guides/overview/pricing` ·
   `https://api.z.ai/api/paas/v4` (OpenAI uyumlu uç)
+- Z.ai/BigModel hata kodları: `https://docs.z.ai/api-reference/api-code` (1305 = 429,
+  1302 = hesap limiti, 1308 = dönemsel tavan) · `https://docs.bigmodel.cn/cn/faq/api-code` ·
+  eşzamanlılık birimi ve 1305'in "tek hesapla ilgisi yok" notu:
+  `https://docs.bigmodel.cn/cn/api/rate-limit`
+- Z.ai 1305 saha raporları (Aralık 2026): `https://shahriarlabs.com/.../zai/` ·
+  `glm-ai.chat/docs/glm-api-rate-limits/` · `github.com/zai-org/feedback/issues/1630`
 - Requesty free plan: `https://www.requesty.ai/free-models` ·
   `https://docs.requesty.ai/features/free-models` · limits 200/gün + 20 RPM
 - Kilo AI Gateway: `https://kilo.ai/docs/gateway/models-and-providers` ·

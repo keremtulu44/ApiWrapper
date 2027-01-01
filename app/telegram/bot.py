@@ -955,11 +955,19 @@ class TelegramBot:
             elapsed = float(item.get("elapsed_ms") or 0) / 1000
             model = str(item.get("model") or "").strip()
             model_tag = f" · {model}" if model else ""
+            detail0 = " ".join(str(item.get("detail") or "").split())[:120]
             route_tag = (
                 " · aktif filoda değil"
                 if kind == "llm" and item.get("routed") is False
                 else ""
             )
+            if item.get("probed") is False:
+                # Yuva hiç denenmedi (anahtar yok / anahtarsız trafik kapalı):
+                # başarısızlık değil, eksik yapılandırma.
+                lines.append(
+                    f"⏭️ {name}{model_tag}{route_tag} · test edilmedi · {detail0}"
+                )
+                continue
             if item.get("ok"):
                 if kind == "web":
                     detail = f"{int(item.get('result_count') or 0)} sonuç"
@@ -975,19 +983,29 @@ class TelegramBot:
                     "API erişilebilir ama görünür metin yok "
                     f"(finish={finish})"
                 )
+            elif item.get("error_type") == "upstream_busy":
+                # Kota değil: uç geçici yüklü (Z.ai 1305). Anahtar sağlam, tekrar
+                # denenebilir — kırmızı "bozuk API" satırı yanlış bilgilendirirdi.
+                code = f"HTTP {item.get('status_code')}" if item.get("status_code") else "meşgul"
+                lines.append(
+                    f"🕐 {name}{model_tag}{route_tag} · {code} · geçici uç yükü"
+                    + (f" · {detail0}" if detail0 else "")
+                )
             else:
                 status = item.get("status_code")
                 code = f"HTTP {status}" if status else str(item.get("error_type") or "hata")
-                detail = " ".join(str(item.get("detail") or "").split())[:140]
+                detail = detail0[:140]
                 lines.append(
                     f"❌ {name}{model_tag}{route_tag} · {code}"
                     + (f" · {detail}" if detail else "")
                 )
 
+        skipped = int(data.get("skipped") or 0)
         lines.append(
             f"Özet: yanıt üreten {int(data.get('passed') or 0)}/"
             f"{int(data.get('tested') or 0)} · HTTP 200 {int(data.get('reachable') or 0)}/"
             f"{int(data.get('tested') or 0)}"
+            + (f" · denenmedi {skipped}" if skipped else "")
         )
         await self.send_text(chat_id, "\n".join(lines))
 

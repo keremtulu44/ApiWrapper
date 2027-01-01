@@ -37,6 +37,7 @@ if str(ROOT) not in sys.path:
 
 from app.core.config import Settings, all_slot_names  # noqa: E402
 from app.providers import build_fleet_router  # noqa: E402
+from app.providers.base import is_busy_error  # noqa: E402
 from app.providers.catalog import VISION_SLOTS, models_for  # noqa: E402
 from app.schemas.openai import ChatCompletionRequest, ChatMessage  # noqa: E402
 from app.schemas.upstream import EventType  # noqa: E402
@@ -89,6 +90,21 @@ def _status_rows(router: Any) -> list[dict[str, Any]]:
     return rows
 
 
+def _failure_fields(exc: BaseException) -> dict[str, Any]:
+    """Hata kaydını zenginleştir: HTTP durumu + sağlayıcının **iş kodu** + geçicilik.
+
+    `transient: true` = Z.ai `1305` gibi uç yükü — anahtar sağlam, tekrar denenebilir.
+    Kota yanıtlarından (`1302`/`1308`) ayrımı olmadan canlı çıktı yanlış okunuyordu.
+    """
+    return {
+        "error_type": type(exc).__name__,
+        "status_code": getattr(exc, "status_code", None),
+        "upstream_code": (str(getattr(exc, "upstream_code", "") or "") or None),
+        "transient": bool(is_busy_error(exc)),
+        "detail": " ".join(str(exc).split())[:180],
+    }
+
+
 async def _probe_llm(router: Any, selected: list[str]) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for provider in router.providers:
@@ -107,13 +123,7 @@ async def _probe_llm(router: Any, selected: list[str]) -> list[dict[str, Any]]:
             else:
                 entry.update(ok=True, detail=answer)
         except Exception as exc:  # operatör aracı: bütün yuvaları denemeye devam et
-            status = getattr(exc, "status_code", None)
-            entry.update(
-                ok=False,
-                error_type=type(exc).__name__,
-                status_code=status,
-                detail=str(exc)[:180],
-            )
+            entry.update(ok=False, **_failure_fields(exc))
         results.append(entry)
     return results
 
@@ -145,12 +155,7 @@ async def _probe_catalog(router: Any, selected: list[str]) -> list[dict[str, Any
                 answer = "".join(text).strip().replace("\n", " ")[:60]
                 item.update(ok=bool(answer), detail=answer or "empty_response")
             except Exception as exc:
-                item.update(
-                    ok=False,
-                    error_type=type(exc).__name__,
-                    status_code=getattr(exc, "status_code", None),
-                    detail=str(exc)[:180],
-                )
+                item.update(ok=False, **_failure_fields(exc))
             results.append(item)
     return results
 
@@ -173,12 +178,7 @@ async def _probe_vision(router: Any, selected: list[str]) -> list[dict[str, Any]
             answer = "".join(text).strip().replace("\n", " ")[:60]
             entry.update(ok=bool(answer), detail=answer or "empty_response")
         except Exception as exc:
-            entry.update(
-                ok=False,
-                error_type=type(exc).__name__,
-                status_code=getattr(exc, "status_code", None),
-                detail=str(exc)[:180],
-            )
+            entry.update(ok=False, **_failure_fields(exc))
         results.append(entry)
     return results
 
@@ -193,13 +193,7 @@ async def _probe_web(web_router: Any, selected: list[str]) -> list[dict[str, Any
             found = await provider.search("Python FastAPI")
             entry.update(ok=True, results=len(found))
         except Exception as exc:
-            status = getattr(exc, "status_code", None)
-            entry.update(
-                ok=False,
-                error_type=type(exc).__name__,
-                status_code=status,
-                detail=str(exc)[:180],
-            )
+            entry.update(ok=False, **_failure_fields(exc))
         results.append(entry)
     return results
 
@@ -220,13 +214,7 @@ async def _probe_route(router: Any) -> dict[str, Any]:
             "elapsed_ms": round(elapsed),
         }
     except Exception as exc:
-        status = getattr(exc, "status_code", None)
-        return {
-            "ok": False,
-            "error_type": type(exc).__name__,
-            "status_code": status,
-            "detail": str(exc)[:180],
-        }
+        return {"ok": False, **_failure_fields(exc)}
 
 
 def _print_human(results: list[dict[str, Any]], status_rows: list[dict[str, Any]],
@@ -259,7 +247,9 @@ def _print_human(results: list[dict[str, Any]], status_rows: list[dict[str, Any]
             print(
                 f"HATA {label} [{kind}] ({entry.get('model') or '-'}): "
                 f"{entry.get('error_type') or entry.get('error')}{hint}"
-                f" — {entry.get('detail', '')}",
+                + (f" · kod {entry['upstream_code']}" if entry.get("upstream_code") else "")
+                + (" · geçici (uç yükü)" if entry.get("transient") else "")
+                + f" — {entry.get('detail', '')}",
                 file=sys.stderr,
             )
     if route is not None:

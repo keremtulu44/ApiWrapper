@@ -299,8 +299,12 @@ def build_fleet_router(
         daily_caps=daily_caps,
         quota_ledger=ledger,
         concurrency_per_slot=settings.fleet_concurrency_per_slot,
+        # Yuva bazlı istisna: Z.ai bedava flash modeli ~1 eşzamanlı istek alıyor
+        # (`FLEET_SLOT_CONCURRENCY`), ortak tavan onu ezmiyor.
+        concurrency_limits=settings.slot_concurrency(),
         shared_client=client,
         max_attempts_per_request=settings.fleet_max_attempts_per_request,
+        busy_retry_max=settings.busy_retry(),
     )
     return router
 

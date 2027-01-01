@@ -31,7 +31,7 @@ import httpx
 from app.core.errors import APIWrapperError, UpstreamError
 from app.core.logging import get_logger
 from app.core.metrics import metrics
-from app.providers.base import BaseProvider, ProviderError
+from app.providers.base import BaseProvider, ProviderError, is_busy_error
 from app.providers.catalog import MODELS, CatalogModel
 from app.providers.daily_quota import (
     DailyQuotaLedger,
@@ -87,9 +87,12 @@ class FleetRouter:
         daily_caps: dict[str, int] | None = None,
         quota_ledger: DailyQuotaLedger | None = None,
         concurrency_per_slot: int = 0,
+        concurrency_limits: dict[str, int] | None = None,
         shared_client: httpx.AsyncClient | None = None,
         cooldown_seconds: float = 60.0,
         max_attempts_per_request: int = 6,
+        busy_retry_max: int = 1,
+        busy_retry_seconds: float = 1.5,
     ) -> None:
         by_name = {provider.name: provider for provider in providers}
         self.providers = [by_name[name] for name in order if name in by_name]
@@ -117,6 +120,12 @@ class FleetRouter:
             merged.update(self._daily_caps)
             quota_ledger.caps = merged
         self._concurrency_limit = max(0, int(concurrency_per_slot))
+        #: Yuva başına eşzamanlılık istisnası. Z.ai ücretsiz flash modeli **tek**
+        #: eşzamanlı istek kabul ediyor; 3 göndermek 429 (1302/1305) üretiyordu.
+        #: 0 = o yuvada eşzamanlılık sınırı yok, `None` = ortak değer.
+        self._concurrency_limits = {
+            name: max(0, int(value)) for name, value in (concurrency_limits or {}).items()
+        }
         self._semaphores: dict[str, asyncio.Semaphore] = {}
         #: Tüm yuvaların paylaştığı HTTP havuzu; kapanışı router yapar.
         self._shared_client = shared_client
@@ -124,6 +133,10 @@ class FleetRouter:
         self._default_cooldown = max(1.0, float(cooldown_seconds))
         #: İstek başına deneme tavanı (0 = sınırsız). Aşağıdaki gerekçeye bakın.
         self._max_attempts = max(0, int(max_attempts_per_request))
+        #: Sağlayıcı "uç geçici yüklü" (Z.ai 1305) derse aynı (yuva, model) kaç kez
+        #: daha denenir. 1305'te `Retry-After` gelmiyor ve kota bizim değil.
+        self._busy_retry_max = max(0, min(2, int(busy_retry_max)))
+        self._busy_retry_seconds = max(0.05, float(busy_retry_seconds))
         self._cursor = 0
         self._model_cooldowns: dict[tuple[str, str], float] = {}
 
@@ -148,6 +161,10 @@ class FleetRouter:
                 return default
 
     def _cooldown_seconds(self, error: ProviderError) -> float:
+        if is_busy_error(error) and error.status_code == 429 and not error.retry_after:
+            # Uç "şu an meşgul" diyor: hesabımız bitmedi. Kısa bekle yeterli;
+            # 60 sn'lik kota cezası sağlıklı bir yuvayı gereksiz yere döver.
+            return min(15.0, self._default_cooldown)
         if error.status_code == 429:
             return self._retry_after_seconds(error.retry_after, self._default_cooldown)
         if error.status_code in {401, 403, 404}:
@@ -156,12 +173,18 @@ class FleetRouter:
             return 120.0
         return min(30.0, self._default_cooldown)
 
+    def _concurrency_for(self, name: str) -> int:
+        """Yuva için geçerli eşzamanlılık tavanı (0 = sınırsız)."""
+        override = self._concurrency_limits.get(name)
+        return self._concurrency_limit if override is None else override
+
     def _semaphore(self, name: str) -> asyncio.Semaphore | None:
-        if self._concurrency_limit <= 0:
+        limit = self._concurrency_for(name)
+        if limit <= 0:
             return None
         semaphore = self._semaphores.get(name)
         if semaphore is None:
-            semaphore = asyncio.Semaphore(self._concurrency_limit)
+            semaphore = asyncio.Semaphore(limit)
             self._semaphores[name] = semaphore
         return semaphore
 
@@ -599,6 +622,20 @@ class FleetRouter:
     ) -> None:
         # Auth, rate and transport errors affect the slot. Model errors (including
         # 403, 404, 410 and empty output) must not suppress its other models.
+        # İSTİSNA (2027-01-01, Z.ai 1305): 429 her zaman hesap kotası değildir.
+        # Sağlayıcı "şu an yüklüyüm" dediğinde yalnız O model çekilir; yuvanın
+        # diğer modelleri denenmeye devam eder.
+        if is_busy_error(exc):
+            state.last_status = exc.status_code
+            state.last_error = f"http_{exc.status_code}_busy"
+            self._model_cooldowns[(provider.name, model_id)] = (
+                time.monotonic() + self._cooldown_seconds(exc)
+            )
+            metrics.inc("apiwrapper_fleet_failures_total",
+                        labels={"provider": provider.name, "reason": state.last_error})
+            logger.warning("fleet_model_busy", provider=provider.name, model=model_id,
+                           code=exc.upstream_code, status=exc.status_code)
+            return
         if exc.status_code in {401, 429} or (
             exc.status_code is None and "network" in str(exc).lower()
         ):
@@ -648,9 +685,14 @@ class FleetRouter:
                     if p.name.rsplit("-", 1)[0] == m.provider]
         last_error: ProviderError | None = None
         budget = self._max_attempts
-        for provider, model in attempts:
+        #: Kalan geçici-yük (1305) tekrar bütçesi; istek boyunca bir kez kullanılır.
+        busy_tries = self._busy_retry_max
+        index = 0
+        while index < len(attempts):
             if budget == 0:
                 break
+            provider, model = attempts[index]
+            index += 1
             budget -= 1
             state = self._states[provider.name]
             now = time.monotonic()
@@ -688,6 +730,25 @@ class FleetRouter:
                 self._record_catalog_failure(provider, state, model.id, exc)
                 if visible or not exc.retryable:
                     raise self._api_error(exc) from exc
+                if busy_tries > 0 and is_busy_error(exc):
+                    # 1305 = modelin genel yükü; yuvayı cezalandırmıyoruz, o hâlde bu
+                    # modeli bir kez daha deneyebiliriz. Kota sayılmadığı için bütçe
+                    # yalnız `budget`ten düşer.
+                    busy_tries -= 1
+                    self._model_cooldowns.pop((provider.name, model.id), None)
+                    metrics.inc(
+                        "apiwrapper_fleet_busy_retry_total",
+                        labels={"provider": provider.name},
+                    )
+                    logger.warning(
+                        "fleet_busy_retry",
+                        provider=provider.name,
+                        model=model.id,
+                        upstream_code=getattr(exc, "upstream_code", None),
+                        wait_seconds=self._busy_retry_seconds,
+                    )
+                    await asyncio.sleep(self._busy_retry_seconds)
+                    index -= 1
         if last_error:
             raise self._api_error(last_error) from last_error
         exhaustion = self._exhaustion_error(allowed_names)
@@ -728,7 +789,7 @@ class FleetRouter:
                     "minute_attempts": len([t for t in state.minute_attempts
                                             if now - t < 60.0]),
                     "rpm_limit": self._rpm_limits[provider.name],
-                    "concurrency_limit": self._concurrency_limit or None,
+                    "concurrency_limit": self._concurrency_for(provider.name) or None,
                     "successes": state.successes,
                     "failures": state.failures,
                     "last_status": state.last_status,
