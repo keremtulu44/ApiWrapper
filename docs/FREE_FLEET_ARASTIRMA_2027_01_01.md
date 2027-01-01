@@ -208,7 +208,32 @@ yuvalara gider).
 
 ---
 
-## 7. Kaynaklar
+## 7. Hızlı bağlantılar (anahtar alma sayfaları)
+
+| Sağlayıcı | Kayıt | **API anahtarı sayfası** | Base URL | Env adı |
+|---|---|---|---|---|
+| Z.ai (GLM) | `https://z.ai/model-api` | `https://z.ai/manage-apikey/apikey-list` | `https://api.z.ai/api/paas/v4` | `ZAI_API_KEY`, `ZAI_API_KEY_2` |
+| Requesty | `https://app.requesty.ai` | `https://app.requesty.ai/api-keys` | `https://router.requesty.ai/v1` | `REQUESTY_API_KEY`, `REQUESTY_API_KEY_2` |
+| Cohere (trial) | `https://dashboard.cohere.com/welcome/login` | `https://dashboard.cohere.com/api-keys` (**New Trial Key**) | `https://api.cohere.ai/compatibility/v1` | `COHERE_API_KEY` |
+| Kilo AI Gateway | `https://kilo.ai/gateway` | `https://app.kilo.ai` → profil → API key (kişisel hesap, organizasyon değil) | `https://ai-gateway.kilo.ai/api/v1` | `KILO_API_KEY` (boş bırakılabilir) |
+| Pollinations Classic | hesap gerekmez | `https://enter.pollinations.ai/keys` (**önerilmez**: Pollen kredisi harcar) | `https://text.pollinations.ai/openai` | yalnız `FLEET_ALLOW_ANONYMOUS_SLOTS=true` |
+| Groq (mevcut) | `https://console.groq.com` | `https://console.groq.com/keys` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY`, `GROQ_API_KEY_2` |
+| NVIDIA NIM (mevcut) | `https://build.nvidia.com` | `https://org.ngc.nvidia.com/setup/api-keys` → **Generate Personal Key** | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY`, `NVIDIA_API_KEY_2` |
+| Google Gemini (mevcut) | `https://aistudio.google.com` | `https://aistudio.google.com/apikey` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY`, `GEMINI_API_KEY_2` |
+| Cloudflare (mevcut) | `https://dash.cloudflare.com` | profil menüsü → **My Profile → API Tokens** + hesap kimliği URL'de | `https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1` | `CLOUDFLARE_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` (×2) |
+| OpenRouter (mevcut) | `https://openrouter.ai` | `https://openrouter.ai/settings/keys` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY`, `OPENROUTER_API_KEY_2` |
+| Exa (arama, mevcut) | `https://exa.ai` | `https://dashboard.exa.ai/api-keys` | — | `EXA_API_KEY`, `EXA_API_KEY_2` |
+| **2. dalga:** SambaNova | `https://cloud.sambanova.ai` | `https://cloud.sambanova.ai/apis` | `https://api.sambanova.ai/v1` | (kodda yok; `402` riski) |
+| **2. dalga:** FLOPMesh | yok | `POST https://api.flopmesh.com/v1/free/keys` | `https://api.flopmesh.com/v1` | (kodda yok) |
+| **2. dalga:** llm.kiwi | `https://llm.kiwi/login` | `https://llm.kiwi` → dashboard → key (`sk_kiwi_`) | `https://api.llm.kiwi/v1` | (kodda yok) |
+
+Canlı model kimliği kontrolü (anahtarsız çalışabilenler):
+`GET https://ai-gateway.kilo.ai/api/v1/models` · `GET https://router.requesty.ai/v1/models` ·
+`GET https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/models` (OVH, kota için değil katalog için).
+
+---
+
+## 8. Kaynaklar
 
 - Z.ai fiyat/eşzamanlılık: `https://docs.z.ai/guides/overview/pricing` ·
   `https://api.z.ai/api/paas/v4` (OpenAI uyumlu uç)
